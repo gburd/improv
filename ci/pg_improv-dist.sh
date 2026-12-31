@@ -41,7 +41,7 @@ work=$(mktemp -d)
 trap 'find "$work" -delete' EXIT
 cd "$crate"
 cargo pgrx init "--pg$pg" "$pgc"
-cargo pgrx package --no-default-features --features "pg$pg" --pg-config "$pgc" --out-dir "$work/pgrx"
+cargo pgrx package --cargo=--locked --no-default-features --features "pg$pg" --pg-config "$pgc" --out-dir "$work/pgrx"
 lib=$work/pgrx$("$pgc" --pkglibdir) ext=$work/pgrx$("$pgc" --sharedir)/extension
 dlib=$work/dist/usr/lib/postgresql/$pg/lib dext=$work/dist/usr/share/postgresql/$pg/extension
 mkdir -p "$dlib" "$dext"

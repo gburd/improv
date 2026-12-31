@@ -80,10 +80,10 @@ jobs:
           --all-targets --all-features -- -D warnings
       - name: Build
         working-directory: improv
-        run: cargo build --workspace --all-features
+        run: cargo build --locked --workspace --all-features
       - name: Test
         working-directory: improv
-        run: cargo test --workspace --all-features
+        run: cargo test --locked --workspace --all-features
 
   # Mirrors the GitHub verify job: the Verus proofs of crates/verified.
   verify:

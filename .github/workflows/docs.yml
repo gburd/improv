@@ -36,7 +36,7 @@ jobs:
         run: mdbook build docs
       - name: Build rustdoc API
         working-directory: improv
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --locked --workspace --no-deps
       - name: Assemble site
         working-directory: improv
         run: |

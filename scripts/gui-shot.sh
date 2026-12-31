@@ -69,7 +69,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-cargo build --quiet -p improv_cli -p improv_gui
+cargo build --quiet --locked -p improv_cli -p improv_gui
 bin=${CARGO_TARGET_DIR:-$root/target}/debug
 
 # Demo model: fixed ids, fixed values.

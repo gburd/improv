@@ -215,7 +215,7 @@ Every Linux artifact is built in the manylinux_2_28 container (AlmaLinux
 later distribution. The same steps run locally with podman:
 
 ```sh
-ci/manylinux.sh cargo build --release --target x86_64-unknown-linux-gnu \
+ci/manylinux.sh cargo build --locked --release --target x86_64-unknown-linux-gnu \
   -p improv_cli -p improv_tui -p improv_server -p improv_gui
 ci/manylinux.sh ci/pg_improv-dist.sh 17 dist      # pg_improv for PG 17
 ci/manylinux.sh make configure release test_release   # the DuckDB extension

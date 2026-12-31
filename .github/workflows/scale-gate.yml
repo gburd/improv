@@ -91,9 +91,9 @@ jobs:
           chown -R pgi . "$CARGO_HOME"
           as_pgi() { sudo -u pgi env PATH="$PATH" CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" "$@"; }
           as_pgi cargo pgrx init --pg17 /usr/lib/postgresql/17/bin/pg_config >/dev/null
-          (cd crates/pg_improv && as_pgi cargo pgrx install --release --no-default-features --features pg17 --pg-config /usr/lib/postgresql/17/bin/pg_config)
-          as_pgi cargo build --release -p improv_cli
-          as_pgi cargo test --release -p improv_engine --test probe --test stress --no-run
+          (cd crates/pg_improv && as_pgi cargo pgrx install --cargo=--locked --release --no-default-features --features pg17 --pg-config /usr/lib/postgresql/17/bin/pg_config)
+          as_pgi cargo build --locked --release -p improv_cli
+          as_pgi cargo test --locked --release -p improv_engine --test probe --test stress --no-run
       - name: Run the probes
         working-directory: improv
         # initdb refuses root: the probes run as pgi.

@@ -29,7 +29,7 @@ end
 cd "$crate"
 step "fmt + clippy"
 cargo fmt -- --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 end
 
 step "build (release) + SQLLogicTest under duckdb 1.5.6"
@@ -61,6 +61,6 @@ for v in v1.5.6 v2.0.0; do
 done
 
 step "improv(...) matches \`improv eval\`"
-(cd "$root" && cargo build -q -p improv_cli)
+(cd "$root" && cargo build --locked -q -p improv_cli)
 EXT="$ext" DUCKDB="$cli/v1.5.6/duckdb" IMPROV="$root/target/debug/improv" bash test/compare_cli.sh
 end

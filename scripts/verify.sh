@@ -19,4 +19,4 @@ command -v cargo-verus >/dev/null || {
     echo "cargo-verus not found: set VERUS_DIR or put the Verus release on PATH" >&2
     exit 1
 }
-exec cargo-verus verify -p improv_verified "$@"
+exec cargo-verus verify --locked -p improv_verified "$@"

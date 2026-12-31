@@ -67,7 +67,7 @@ jobs:
       - name: Test (release)
         if: matrix.test
         working-directory: improv
-        run: cargo test --workspace --release --target ${{ matrix.target }}
+        run: cargo test --locked --workspace --release --target ${{ matrix.target }}
       # Linux: build in manylinux_2_28 (EL8), so the binaries need at most
       # glibc 2.28 and GLIBCXX_3.4.25 (ci/manylinux.sh). Its target dir,
       # target/manylinux, is nested in improv/target, so rust-cache keeps it
@@ -79,7 +79,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          build=(cargo build --release --target "$TARGET"
+          build=(cargo build --locked --release --target "$TARGET"
             -p improv_cli -p improv_tui -p improv_server -p improv_gui)
           case "$TARGET" in
             *linux*)
@@ -268,6 +268,9 @@ jobs:
           set -euo pipefail
           ver=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/duckdb_improv/Cargo.toml | head -1)
           if [ "$GITHUB_REF_TYPE" = tag ]; then test "${REF_NAME#v}" = "$ver"; fi
+          # The registry's makefile runs cargo without --locked: check first.
+          ci/manylinux.sh cargo metadata --locked --format-version 1 \
+            --manifest-path crates/duckdb_improv/Cargo.toml >/dev/null
           ci/manylinux.sh make configure release test_release
           ext="$PWD/build/release/extension/improv/improv.duckdb_extension"
           ci/glibc-floor.sh 2.28 3.4.25 "$ext"

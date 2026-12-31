@@ -27,15 +27,14 @@ sed "s/@VERSION@/$ver/g" crates/pg_improv/META.json.in >META.json
 python3 -c 'import json,sys; m=json.load(open("META.json")); assert m["version"]==sys.argv[1], m["version"]; assert m["provides"]["pg_improv"]["version"]==sys.argv[1]' "$ver"
 
 sql="crates/pg_improv/sql/pg_improv--$ver.sql"
-(cd crates/pg_improv && cargo pgrx schema "$feature" --out "sql/pg_improv--$ver.sql" >/dev/null)
+(cd crates/pg_improv && cargo pgrx schema --cargo=--locked "$feature" --out "sql/pg_improv--$ver.sql" >/dev/null)
 [ -s "$sql" ] || { echo "pgxn-dist: $sql was not generated" >&2; exit 1; }
 if command -v pgspot >/dev/null; then
 	pgspot --ignore PS001 --ignore PS016 "$sql" crates/pg_improv/sql/pg_improv--*--"$ver".sql
 fi
 
 # The crates the extension builds from (cargo metadata: path dependencies).
-crates=$(cd crates/pg_improv && cargo metadata --format-version 1 --no-deps 2>/dev/null >/dev/null &&
-	cargo metadata --format-version 1 | python3 -c '
+crates=$(cd crates/pg_improv && cargo metadata --locked --format-version 1 | python3 -c '
 import json, os, sys
 m = json.load(sys.stdin)
 for p in m["packages"]:

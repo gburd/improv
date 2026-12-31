@@ -68,23 +68,23 @@ cd "$crate"
 feat=(--no-default-features --features "pg$pg")
 step "fmt + clippy (pg$pg)"
 cargo fmt --check
-run cargo clippy "${feat[@]}" --all-targets -- -D warnings
+run cargo clippy --locked "${feat[@]}" --all-targets -- -D warnings
 end
 
 step "pg_test (pg$pg)"
-run cargo pgrx test "pg$pg" "${feat[@]}"
+run cargo pgrx test --cargo=--locked "pg$pg" "${feat[@]}"
 end
 
 step "pgspot"
 ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-run cargo pgrx schema "pg$pg" "${feat[@]}" --out "/tmp/pg_improv--$ver.sql" >/dev/null
+run cargo pgrx schema --cargo=--locked "pg$pg" "${feat[@]}" --out "/tmp/pg_improv--$ver.sql" >/dev/null
 # PS001/PS016 (unqualified operators and built-in calls in CHECK constraints and
 # defaults) are noise for objects created in the extension's own schema.
 pgspot --ignore PS001 --ignore PS016 "/tmp/pg_improv--$ver.sql" sql/pg_improv--*--*.sql
 end
 
 step "install, tests/txn.sh (pg$pg)"
-run cargo pgrx install --release "${feat[@]}" --pg-config "$PG_CONFIG"
+run cargo pgrx install --cargo=--locked --release "${feat[@]}" --pg-config "$PG_CONFIG"
 run env PG_BIN="/usr/lib/postgresql/$pg/bin" ./tests/txn.sh
 end
 
@@ -94,7 +94,7 @@ end
 
 step "tests/privileges.sh (pg$pg)"
 # The improv CLI, to check the Postgres model store against this catalog.
-(cd "$root" && run cargo build -q -p improv_cli)
+(cd "$root" && run cargo build --locked -q -p improv_cli)
 run env PG_BIN="/usr/lib/postgresql/$pg/bin" IMPROV="$root/target/debug/improv" ./tests/privileges.sh
 end
 
@@ -147,7 +147,7 @@ if [ "$pg" -ge 18 ]; then
 		chmod -R a+w "/usr/share/postgresql/$old_major/extension" "/usr/lib/postgresql/$old_major/lib"
 	fi
 	run cargo pgrx init "--pg$old_major" "$old/pg_config" >/dev/null
-	run cargo pgrx install --release --no-default-features --features "pg$old_major" --pg-config "$old/pg_config"
+	run cargo pgrx install --cargo=--locked --release --no-default-features --features "pg$old_major" --pg-config "$old/pg_config"
 	run env OLD_BIN="$old" NEW_BIN="/usr/lib/postgresql/$pg/bin" ./tests/pg_upgrade.sh
 	end
 fi

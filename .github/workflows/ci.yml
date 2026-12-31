@@ -198,13 +198,13 @@ jobs:
         run: find improv -path '*/target/duckdb-sources' -prune -type d -exec rm -r {} + 2>/dev/null || true
       - name: Build
         working-directory: improv
-        run: cargo build --workspace ${{ matrix.features }}
+        run: cargo build --locked --workspace ${{ matrix.features }}
       - name: Test
         working-directory: improv
-        run: cargo nextest run --workspace ${{ matrix.features }}
+        run: cargo nextest run --locked --workspace ${{ matrix.features }}
       - name: Doctests
         working-directory: improv
-        run: cargo test --workspace --doc ${{ matrix.features }}
+        run: cargo test --locked --workspace --doc ${{ matrix.features }}
       # The CLI under Windows' 1 MiB main-thread stack, on Linux too, so a
       # stack overflow there fails the fast Linux job, not only Windows.
       - name: CLI under a 1 MiB main stack
@@ -212,7 +212,7 @@ jobs:
         working-directory: improv
         env:
           IMPROV_TEST_STACK_KB: "1024"
-        run: cargo nextest run -p improv_cli
+        run: cargo nextest run --locked -p improv_cli
 
   # Coverage gate: every crate >= 90% functions AND >= 90% branches (inline
   # test modules excluded; see CONTRIBUTING.md "Coverage"). Branch coverage
@@ -665,7 +665,7 @@ jobs:
         working-directory: improv
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/improv/target
-        run: cargo test -p improv_android_ffi
+        run: cargo test --locked -p improv_android_ffi
       # The app's JVM unit tests (ModelStore, ViewModel) load the host-built
       # FFI cdylib through JNA from $CARGO_TARGET_DIR/debug. `cargo test` builds
       # a test harness, not the cdylib, so build the .so explicitly first.
@@ -673,7 +673,7 @@ jobs:
         working-directory: improv
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/improv/target
-        run: cargo build -p improv_android_ffi
+        run: cargo build --locked -p improv_android_ffi
       - name: App unit tests (ModelStore, ViewModel)
         working-directory: improv/android
         env:
@@ -704,7 +704,7 @@ jobs:
           toolchain: "1.97.0"
       - name: Build (MSRV)
         working-directory: improv
-        run: cargo build --workspace
+        run: cargo build --locked --workspace
 
   docs:
     name: Doc build
@@ -722,7 +722,7 @@ jobs:
         working-directory: improv
         env:
           RUSTDOCFLAGS: -Dwarnings
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --locked --workspace --no-deps
       - name: Install mdBook
         run: |
           # Pinned as a set: mdbook-linkcheck has no mdbook 0.5 release, and
