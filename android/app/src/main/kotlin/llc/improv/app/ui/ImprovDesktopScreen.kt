@@ -255,6 +255,7 @@ fun ImprovDesktopScreen(
             pageCategories = uiState.pageCategories,
             onSelectPageItem = viewModel::selectPageItem,
         )
+        WhatIfStrip(measures = uiState.measures, onReset = viewModel::resetWhatIf)
         SemanticCoordinateBar(
             uiState = uiState,
             onEditBufferChanged = viewModel::onSelectedCellEditBufferChanged,

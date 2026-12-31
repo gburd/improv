@@ -39,8 +39,8 @@ devices that run Android apps, on current and last-generation Android.
   presets derived from the model's own categories, page slicing, input and
   derived measures, natural-language and symbolic formula editing with
   autocomplete, slice analytics (sum / mean / median / min / max / stddev with
-  distribution bars), what-if multipliers over the model's input measures, and
-  CSV import/export.
+  distribution bars), what-if multipliers over the model's input measures
+  (shown until reset, never saved), and CSV import/export.
 
 ## Not in this cut
 

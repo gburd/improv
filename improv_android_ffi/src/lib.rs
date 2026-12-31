@@ -15,6 +15,7 @@
 // non-test coverage build would otherwise warn that the feature is unused.
 #![cfg_attr(coverage_nightly, allow(unused_features))]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -84,12 +85,14 @@ pub struct CategoryTile {
     pub selected_page_item_id: Option<String>,
 }
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct MeasureSummary {
     pub id: String,
     pub name: String,
     pub is_derived: bool,
     pub formula_text: Option<String>,
+    /// What the running what-if multiplies this measure by (`1.0`: nothing).
+    pub what_if_multiplier: f64,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
@@ -165,9 +168,44 @@ struct EngineState {
     page_items: BTreeMap<CategoryId, ItemId>,
     /// Currently focused measure (when `show_all_measures_on_rows` is false, or for single-measure slice).
     active_measure: Option<MeasureId>,
+    /// The running what-if: input measures and what each is multiplied by.
+    /// It changes what is shown, computed, and exported, never `model`, so no
+    /// save can store it.
+    what_if: BTreeMap<MeasureId, f64>,
 }
 
 impl EngineState {
+    /// `n`, a stored value of input `measure`, as the what-if has it.
+    fn under_what_if(&self, measure: MeasureId, n: f64) -> f64 {
+        n * self.what_if.get(&measure).copied().unwrap_or(1.0)
+    }
+
+    /// The stored model with the what-if applied to its input cells.
+    fn shown_model(&self) -> Cow<'_, Model> {
+        if self.what_if.is_empty() {
+            return Cow::Borrowed(&self.model);
+        }
+        let mut shown = self.model.clone();
+        for ((measure, _), value) in shown.inputs.iter_mut() {
+            if let Value::Number(n) = value {
+                *n = self.under_what_if(*measure, *n);
+            }
+        }
+        Cow::Owned(shown)
+    }
+
+    /// Refuses to change the cells of a measure the what-if covers: the
+    /// numbers on screen are not the stored ones.
+    fn check_not_under_what_if(&self, measure: &Measure) -> Result<(), ImprovFfiError> {
+        if self.what_if.contains_key(&measure.id) {
+            return Err(ImprovFfiError::Message(format!(
+                "'{}' shows a what-if: reset it to change the stored values",
+                measure.name.0
+            )));
+        }
+        Ok(())
+    }
+
     fn rebuild_engine(&mut self) -> Result<(), ImprovFfiError> {
         self.engine = None;
         self.snapshot = Snapshot::default();
@@ -180,7 +218,7 @@ impl EngineState {
             .collect();
         derived.sort_by_key(|m| m.0);
         if !derived.is_empty() {
-            let (eng, snap) = Engine::new(&self.model, &derived)
+            let (eng, snap) = Engine::new(&self.shown_model(), &derived)
                 .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
             self.engine = Some(eng);
             self.snapshot = snap;
@@ -416,13 +454,11 @@ impl EngineState {
             }
         } else if let Some(val) = self.model.input(measure_id, &coord) {
             match val {
-                Value::Number(n) => (
-                    *n,
-                    format_number(*n, measure.format.as_ref(), &locale),
-                    1,
-                    false,
-                    false,
-                ),
+                Value::Number(n) => {
+                    let n = self.under_what_if(measure_id, *n);
+                    let formatted = format_number(n, measure.format.as_ref(), &locale);
+                    (n, formatted, 1, false, false)
+                }
                 Value::Error(e) => (f64::NAN, format!("{:?}", e.kind), 4, false, false),
                 other => (f64::NAN, format!("{other:?}"), 3, false, false),
             }
@@ -617,6 +653,7 @@ impl ImprovMobileEngine {
             page_cats: Vec::new(),
             page_items: BTreeMap::new(),
             active_measure: None,
+            what_if: BTreeMap::new(),
         };
         state.sync_axes_with_model();
         let _ = state.rebuild_engine();
@@ -643,6 +680,7 @@ impl ImprovMobileEngine {
         state.page_cats.clear();
         state.page_items.clear();
         state.active_measure = None;
+        state.what_if.clear();
         state.sync_axes_with_model();
         state.rebuild_engine()?;
         state.save_full_model()?;
@@ -688,14 +726,15 @@ impl ImprovMobileEngine {
         state.page_cats.clear();
         state.page_items.clear();
         state.active_measure = None;
+        state.what_if.clear();
         state.sync_axes_with_model();
         state.rebuild_engine()?;
         state.save_full_model()?;
         Ok(())
     }
 
-    /// Exports the current model to a CSV file at `output_path` for `measure_name`
-    /// using `improv_storage_csv`.
+    /// Exports `measure_name`, as shown (under the what-if, if one runs), to a
+    /// CSV file at `output_path` using `improv_storage_csv`.
     pub fn export_measure_csv(
         &self,
         measure_name: String,
@@ -707,7 +746,7 @@ impl ImprovMobileEngine {
             .measure_by_name(&measure_name)
             .ok_or_else(|| ImprovFfiError::Message(format!("unknown measure '{measure_name}'")))?;
         let count = improv_storage_csv::export_measure_csv(
-            &state.model,
+            &state.shown_model(),
             measure.id,
             std::path::Path::new(&output_path),
             b',',
@@ -716,7 +755,8 @@ impl ImprovMobileEngine {
         Ok(count as u32)
     }
 
-    /// Exports any measure (input or derived) to an in-memory UTF-8 CSV string.
+    /// Exports any measure (input or derived), as shown, to an in-memory UTF-8
+    /// CSV string.
     pub fn export_measure_csv_text(&self, measure_name: String) -> Result<String, ImprovFfiError> {
         let state = self.state.lock().unwrap();
         let measure = state
@@ -725,7 +765,7 @@ impl ImprovMobileEngine {
             .or_else(|| state.model.measures.values().min_by_key(|m| m.id.0))
             .ok_or_else(|| ImprovFfiError::Message(format!("unknown measure '{measure_name}'")))?;
         let mut buf: Vec<u8> = Vec::new();
-        improv_storage_csv::export_measure_csv_to(&state.model, measure.id, &mut buf, b',')
+        improv_storage_csv::export_measure_csv_to(&state.shown_model(), measure.id, &mut buf, b',')
             .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
         String::from_utf8(buf).map_err(|e| ImprovFfiError::Message(e.to_string()))
     }
@@ -801,16 +841,18 @@ impl ImprovMobileEngine {
             });
         }
 
-        let measure_id = state
+        let existing = state
             .model
             .measures
             .values()
-            .find(|m| m.name.0.eq_ignore_ascii_case(&target_measure_name))
-            .map(|m| m.id)
-            .unwrap_or_else(|| {
-                let next_mid = state.model.measures.keys().map(|m| m.0).max().unwrap_or(99) + 1;
-                MeasureId(next_mid)
-            });
+            .find(|m| m.name.0.eq_ignore_ascii_case(&target_measure_name));
+        if let Some(m) = existing {
+            state.check_not_under_what_if(m)?;
+        }
+        let measure_id = existing.map(|m| m.id).unwrap_or_else(|| {
+            let next_mid = state.model.measures.keys().map(|m| m.0).max().unwrap_or(99) + 1;
+            MeasureId(next_mid)
+        });
 
         let item_id_base = state.model.items.keys().map(|i| i.0).max().unwrap_or(500) + 1;
 
@@ -952,6 +994,7 @@ impl ImprovMobileEngine {
             name: trimmed.to_string(),
             is_derived: false,
             formula_text: None,
+            what_if_multiplier: 1.0,
         })
     }
 
@@ -993,6 +1036,7 @@ impl ImprovMobileEngine {
         }
 
         state.model.measures.remove(&target_id);
+        state.what_if.remove(&target_id);
         state.model.inputs.retain(|(mid, _), _| *mid != target_id);
         state.sync_axes_with_model();
         state.rebuild_engine()?;
@@ -1000,9 +1044,10 @@ impl ImprovMobileEngine {
         Ok(())
     }
 
-    /// Applies a multiplicative What-If shock (`multiplier`, e.g. `1.10` for `+10%`) to all
-    /// input cells of `measure_name`, recalculates all derived measures via `improv_engine`,
-    /// and persists the updated model.
+    /// Shows the model as if every input cell of `measure_name` were multiplied by
+    /// `multiplier` (e.g. `1.10` for `+10%`) and returns how many cells that is.
+    /// Repeated what-ifs compound, until [`Self::reset_what_if`]. The stored cells do
+    /// not change, and closing the workbook ends the what-if.
     pub fn apply_what_if_multiplier(
         &self,
         measure_name: String,
@@ -1025,18 +1070,18 @@ impl ImprovMobileEngine {
             )));
         }
 
-        let mut updated = 0u32;
-        for ((mid, _), val) in state.model.inputs.iter_mut() {
-            if *mid == measure.id {
-                if let Value::Number(n) = val {
-                    *n = (*n * multiplier * 100.0).round() / 100.0;
-                    updated += 1;
-                }
-            }
-        }
+        let cells = state.model.inputs.keys().filter(|(m, _)| *m == measure.id);
+        let cells = cells.count() as u32;
+        *state.what_if.entry(measure.id).or_insert(1.0) *= multiplier;
         state.rebuild_engine()?;
-        state.save_full_model()?;
-        Ok(updated)
+        Ok(cells)
+    }
+
+    /// Ends the what-if: every measure shows its stored values again.
+    pub fn reset_what_if(&self) -> Result<(), ImprovFfiError> {
+        let mut state = self.state.lock().unwrap();
+        state.what_if.clear();
+        state.rebuild_engine()
     }
 
     /// Computes statistical summary metrics (count, sum, mean, median, min, max, standard
@@ -1350,6 +1395,7 @@ impl ImprovMobileEngine {
                     name: m.name.0.clone(),
                     is_derived: m.is_derived(),
                     formula_text,
+                    what_if_multiplier: state.under_what_if(m.id, 1.0),
                 }
             })
             .collect()
@@ -1527,6 +1573,7 @@ impl ImprovMobileEngine {
                 measure.name.0
             )));
         }
+        state.check_not_under_what_if(measure)?;
 
         let mut coord_map = BTreeMap::new();
         for (c, i) in &state.page_items {
@@ -2500,6 +2547,53 @@ mod tests {
     }
 
     #[test]
+    fn a_what_if_changes_what_is_shown_and_never_what_is_stored() {
+        let db = TempDb::new("what_if");
+        let eng = db.open();
+        eng.create_blank_model().unwrap();
+        eng.set_cell_value(0, 0, 0.0375).unwrap();
+        eng.set_cell_value(0, 1, 0.004).unwrap();
+        eng.upsert_formula("Double = Budget * 2".to_string())
+            .unwrap();
+        // Rows are P1's Budget and Double, then P2's.
+        let shown = |eng: &ImprovMobileEngine| {
+            let cells = eng.get_viewport(0, 2, 0, 2).cells;
+            cells
+                .iter()
+                .map(|c| c.formatted.clone())
+                .collect::<Vec<_>>()
+        };
+        let stored = ["0.0375", "0.004", "0.075", "0.008"];
+        assert_eq!(shown(&eng), stored);
+
+        eng.apply_what_if_multiplier("Budget".to_string(), 1.1)
+            .unwrap();
+        assert_eq!(shown(&eng), ["0.04125", "0.0044", "0.0825", "0.0088"]);
+        assert_eq!(eng.get_measures()[0].what_if_multiplier, 1.1);
+        // An export has what the screen has.
+        let csv = eng.export_measure_csv_text("Budget".to_string()).unwrap();
+        assert!(csv.contains("P1,Core,0.04125"), "{csv}");
+        // The covered measure takes no new values, typed or imported.
+        let typed = eng.set_cell_value(0, 0, 9.0).unwrap_err();
+        assert!(typed.to_string().contains("what-if"), "{typed}");
+        let imported = eng.import_csv_text(csv, String::new()).unwrap_err();
+        assert!(imported.to_string().contains("what-if"), "{imported}");
+
+        eng.reset_what_if().unwrap();
+        assert_eq!(shown(&eng), stored);
+        assert_eq!(eng.get_measures()[0].what_if_multiplier, 1.0);
+
+        // A save while a what-if runs stores the model without it.
+        eng.apply_what_if_multiplier("Budget".to_string(), 1.1)
+            .unwrap();
+        eng.add_category_item("Period".to_string(), "P3".to_string())
+            .unwrap();
+        assert_eq!(shown(&eng)[0], "0.04125");
+        drop(eng);
+        assert_eq!(shown(&db.open()), stored);
+    }
+
+    #[test]
     fn set_cell_value_paths() {
         let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
@@ -2824,6 +2918,7 @@ mod tests {
             page_cats: Vec::new(),
             page_items: BTreeMap::new(),
             active_measure: None,
+            what_if: BTreeMap::new(),
         }
     }
 

@@ -762,6 +762,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -827,6 +829,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_improv_android_ffi_fn_method_improvmobileengine_populate_viewport_buffer(`ptr`: Pointer,`bufferPtr`: Long,`bufferCapacity`: Int,`startRow`: Int,`rowCount`: Int,`startCol`: Int,`colCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Int
+    fun uniffi_improv_android_ffi_fn_method_improvmobileengine_reset_what_if(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_improv_android_ffi_fn_method_improvmobileengine_select_page_item(`ptr`: Pointer,`categoryId`: RustBuffer.ByValue,`itemId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_improv_android_ffi_fn_method_improvmobileengine_set_cell_value(`ptr`: Pointer,`rowIndex`: Int,`colIndex`: Int,`value`: Double,uniffi_out_err: UniffiRustCallStatus, 
@@ -985,6 +989,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_improv_android_ffi_checksum_method_improvmobileengine_populate_viewport_buffer(
     ): Short
+    fun uniffi_improv_android_ffi_checksum_method_improvmobileengine_reset_what_if(
+    ): Short
     fun uniffi_improv_android_ffi_checksum_method_improvmobileengine_select_page_item(
     ): Short
     fun uniffi_improv_android_ffi_checksum_method_improvmobileengine_set_cell_value(
@@ -1019,7 +1025,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_add_input_measure() != 30438.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_apply_what_if_multiplier() != 57896.toShort()) {
+    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_apply_what_if_multiplier() != 35391.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_autocomplete_formula() != 1845.toShort()) {
@@ -1031,10 +1037,10 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_delete_measure() != 27791.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_export_measure_csv() != 44600.toShort()) {
+    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_export_measure_csv() != 10726.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_export_measure_csv_text() != 35192.toShort()) {
+    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_export_measure_csv_text() != 6753.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_get_categories() != 28476.toShort()) {
@@ -1068,6 +1074,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_populate_viewport_buffer() != 42003.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_reset_what_if() != 6571.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_select_page_item() != 15282.toShort()) {
@@ -1478,9 +1487,10 @@ public interface ImprovMobileEngineInterface {
     fun `addInputMeasure`(`name`: kotlin.String, `defaultValue`: kotlin.Double): MeasureSummary
     
     /**
-     * Applies a multiplicative What-If shock (`multiplier`, e.g. `1.10` for `+10%`) to all
-     * input cells of `measure_name`, recalculates all derived measures via `improv_engine`,
-     * and persists the updated model.
+     * Shows the model as if every input cell of `measure_name` were multiplied by
+     * `multiplier` (e.g. `1.10` for `+10%`) and returns how many cells that is.
+     * Repeated what-ifs compound, until [`Self::reset_what_if`]. The stored cells do
+     * not change, and closing the workbook ends the what-if.
      */
     fun `applyWhatIfMultiplier`(`measureName`: kotlin.String, `multiplier`: kotlin.Double): kotlin.UInt
     
@@ -1502,13 +1512,14 @@ public interface ImprovMobileEngineInterface {
     fun `deleteMeasure`(`measureIdOrName`: kotlin.String)
     
     /**
-     * Exports the current model to a CSV file at `output_path` for `measure_name`
-     * using `improv_storage_csv`.
+     * Exports `measure_name`, as shown (under the what-if, if one runs), to a
+     * CSV file at `output_path` using `improv_storage_csv`.
      */
     fun `exportMeasureCsv`(`measureName`: kotlin.String, `outputPath`: kotlin.String): kotlin.UInt
     
     /**
-     * Exports any measure (input or derived) to an in-memory UTF-8 CSV string.
+     * Exports any measure (input or derived), as shown, to an in-memory UTF-8
+     * CSV string.
      */
     fun `exportMeasureCsvText`(`measureName`: kotlin.String): kotlin.String
     
@@ -1577,6 +1588,11 @@ public interface ImprovMobileEngineInterface {
      * Returns the total number of bytes written (0 if `buffer_ptr == 0` or capacity < 16).
      */
     fun `populateViewportBuffer`(`bufferPtr`: kotlin.ULong, `bufferCapacity`: kotlin.UInt, `startRow`: kotlin.UInt, `rowCount`: kotlin.UInt, `startCol`: kotlin.UInt, `colCount`: kotlin.UInt): kotlin.UInt
+    
+    /**
+     * Ends the what-if: every measure shows its stored values again.
+     */
+    fun `resetWhatIf`()
     
     /**
      * Selects the active page item for a `Page`-oriented category.
@@ -1731,9 +1747,10 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
 
     
     /**
-     * Applies a multiplicative What-If shock (`multiplier`, e.g. `1.10` for `+10%`) to all
-     * input cells of `measure_name`, recalculates all derived measures via `improv_engine`,
-     * and persists the updated model.
+     * Shows the model as if every input cell of `measure_name` were multiplied by
+     * `multiplier` (e.g. `1.10` for `+10%`) and returns how many cells that is.
+     * Repeated what-ifs compound, until [`Self::reset_what_if`]. The stored cells do
+     * not change, and closing the workbook ends the what-if.
      */
     @Throws(ImprovFfiException::class)override fun `applyWhatIfMultiplier`(`measureName`: kotlin.String, `multiplier`: kotlin.Double): kotlin.UInt {
             return FfiConverterUInt.lift(
@@ -1796,8 +1813,8 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
 
     
     /**
-     * Exports the current model to a CSV file at `output_path` for `measure_name`
-     * using `improv_storage_csv`.
+     * Exports `measure_name`, as shown (under the what-if, if one runs), to a
+     * CSV file at `output_path` using `improv_storage_csv`.
      */
     @Throws(ImprovFfiException::class)override fun `exportMeasureCsv`(`measureName`: kotlin.String, `outputPath`: kotlin.String): kotlin.UInt {
             return FfiConverterUInt.lift(
@@ -1813,7 +1830,8 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
 
     
     /**
-     * Exports any measure (input or derived) to an in-memory UTF-8 CSV string.
+     * Exports any measure (input or derived), as shown, to an in-memory UTF-8
+     * CSV string.
      */
     @Throws(ImprovFfiException::class)override fun `exportMeasureCsvText`(`measureName`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
@@ -2001,6 +2019,21 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
     }
     )
     }
+    
+
+    
+    /**
+     * Ends the what-if: every measure shows its stored values again.
+     */
+    @Throws(ImprovFfiException::class)override fun `resetWhatIf`()
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(ImprovFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_improv_android_ffi_fn_method_improvmobileengine_reset_what_if(
+        it, _status)
+}
+    }
+    
     
 
     
@@ -2237,7 +2270,11 @@ data class MeasureSummary (
     var `id`: kotlin.String, 
     var `name`: kotlin.String, 
     var `isDerived`: kotlin.Boolean, 
-    var `formulaText`: kotlin.String?
+    var `formulaText`: kotlin.String?, 
+    /**
+     * What the running what-if multiplies this measure by (`1.0`: nothing).
+     */
+    var `whatIfMultiplier`: kotlin.Double
 ) {
     
     companion object
@@ -2253,6 +2290,7 @@ public object FfiConverterTypeMeasureSummary: FfiConverterRustBuffer<MeasureSumm
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterDouble.read(buf),
         )
     }
 
@@ -2260,7 +2298,8 @@ public object FfiConverterTypeMeasureSummary: FfiConverterRustBuffer<MeasureSumm
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterBoolean.allocationSize(value.`isDerived`) +
-            FfiConverterOptionalString.allocationSize(value.`formulaText`)
+            FfiConverterOptionalString.allocationSize(value.`formulaText`) +
+            FfiConverterDouble.allocationSize(value.`whatIfMultiplier`)
     )
 
     override fun write(value: MeasureSummary, buf: ByteBuffer) {
@@ -2268,6 +2307,7 @@ public object FfiConverterTypeMeasureSummary: FfiConverterRustBuffer<MeasureSumm
             FfiConverterString.write(value.`name`, buf)
             FfiConverterBoolean.write(value.`isDerived`, buf)
             FfiConverterOptionalString.write(value.`formulaText`, buf)
+            FfiConverterDouble.write(value.`whatIfMultiplier`, buf)
     }
 }
 

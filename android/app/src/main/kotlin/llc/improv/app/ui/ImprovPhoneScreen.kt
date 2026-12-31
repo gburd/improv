@@ -192,6 +192,7 @@ fun ImprovPhoneScreen(
                 pageCategories = uiState.pageCategories,
                 onSelectPageItem = viewModel::selectPageItem,
             )
+            WhatIfStrip(measures = uiState.measures, onReset = viewModel::resetWhatIf)
 
             // Semantic Coordinate & Cell Value Bar
             SemanticCoordinateBar(

@@ -102,6 +102,7 @@ fun ImprovFoldableTabletopScreen(
                 pageCategories = uiState.pageCategories,
                 onSelectPageItem = viewModel::selectPageItem,
             )
+            WhatIfStrip(measures = uiState.measures, onReset = viewModel::resetWhatIf)
 
             SemanticCoordinateBar(
                 uiState = uiState,

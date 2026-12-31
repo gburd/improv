@@ -653,8 +653,18 @@ class ImprovViewModel(
         try {
             val updatedCells = engine.applyWhatIfMultiplier(measureName, multiplier)
             refreshFromEngine(
-                status = "Applied What-If '$scenarioLabel' ($measureName × $multiplier across $updatedCells cells)",
+                status = "What-If '$scenarioLabel' ($measureName × $multiplier across $updatedCells cells), not saved",
             )
+        } catch (e: Exception) {
+            _uiState.update { it.copy(statusMessage = "What-If error: ${e.message}") }
+        }
+    }
+
+    fun resetWhatIf() {
+        val engine = engine ?: return
+        try {
+            engine.resetWhatIf()
+            refreshFromEngine(status = "What-If reset: these are the stored values")
         } catch (e: Exception) {
             _uiState.update { it.copy(statusMessage = "What-If error: ${e.message}") }
         }

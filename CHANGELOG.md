@@ -30,6 +30,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   listed.
 - **Android: selecting a cell far down a large sheet no longer crashes.**
   In a sheet 50 columns wide, any cell past row 54 closed the app.
+- **Android: a what-if no longer changes the stored values.** Each "+10%"
+  tap multiplied every cell of the measure for good, rounded it to two
+  decimals (a rate of 0.004 became 0), and could not be undone. A what-if
+  now only changes what is shown, computed, and exported. A strip above the
+  grid names the measures it covers and has a Reset button; those measures
+  take no edits until then. Closing the workbook ends the what-if.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

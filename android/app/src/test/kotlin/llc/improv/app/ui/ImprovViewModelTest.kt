@@ -286,6 +286,29 @@ class ImprovViewModelTest {
         assertTrue(vm.uiState.value.measures.any { it.name == "TargetQuota" })
     }
 
+    @Test
+    fun aWhatIfIsResetAndNeverStored() {
+        val vm = newViewModel()
+        vm.createSampleWorkbook("Work")
+        val id = vm.uiState.value.activeModelId!!
+        assertEquals("1299", vm.uiState.value.selectedCellFormatted)
+
+        vm.applyWhatIfMultiplier("Price", 1.1, "+10% Price")
+        assertEquals("1428.9", vm.uiState.value.selectedCellFormatted)
+        assertEquals(
+            listOf("Price"),
+            vm.uiState.value.measures.filter { it.whatIfMultiplier != 1.0 }.map { it.name },
+        )
+        vm.resetWhatIf()
+        assertEquals("1299", vm.uiState.value.selectedCellFormatted)
+        assertTrue(vm.uiState.value.measures.all { it.whatIfMultiplier == 1.0 })
+
+        vm.applyWhatIfMultiplier("Price", 1.1, "+10% Price")
+        vm.closeModel()
+        vm.openModel(id)
+        assertEquals("1299", vm.uiState.value.selectedCellFormatted)
+    }
+
     /** Opens a workbook showing 60 customers x 2 measures on rows and 50 months on columns. */
     private fun largeGrid(): ImprovViewModel {
         val vm = newViewModel()

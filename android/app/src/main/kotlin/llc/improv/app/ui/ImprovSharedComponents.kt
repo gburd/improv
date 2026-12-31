@@ -66,6 +66,8 @@ import androidx.compose.ui.unit.sp
 import uniffi.improv_android_ffi.AxisOrientation
 import uniffi.improv_android_ffi.CategoryTile
 import uniffi.improv_android_ffi.FormulaEntry
+import uniffi.improv_android_ffi.MeasureSummary
+
 // Classic NeXTSTEP & Lotus Improv palette
 val NextDarkChrome = Color(0xFF23272E)
 val NextMidChrome = Color(0xFF343A44)
@@ -734,9 +736,49 @@ fun PageCategoryFilterStrip(
 }
 
 /**
+ * Says that the grid shows a what-if rather than the stored values, and ends it.
+ */
+@Composable
+fun WhatIfStrip(
+    measures: List<MeasureSummary>,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val changed = measures.filter { it.whatIfMultiplier != 1.0 }
+    if (changed.isEmpty()) return
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xFFFEF3C7))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "What-If, not saved: " + changed.joinToString {
+                String.format(java.util.Locale.US, "%s × %.4g", it.name, it.whatIfMultiplier)
+            },
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF92400E),
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedButton(
+            onClick = onReset,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier
+                .pointerHoverIcon(PointerIcon.Hand)
+                .semantics { contentDescription = "Reset the What-If to the stored values" },
+        ) {
+            Text("Reset", fontSize = 11.sp)
+        }
+    }
+}
+
+/**
  * Full Analytical Studio panel providing:
  * 1. Real-time Statistical Slice Summary (Sum, Mean, Median, Min, Max, StdDev) + visual bar distribution
- * 2. One-tap What-If Scenario & Sensitivity Shocks
+ * 2. One-tap What-If Scenario & Sensitivity Shocks, never saved ([WhatIfStrip] resets them)
  * 3. Dynamic Schema Authoring (add category items, add/delete input measures, create blank workbook)
  * 4. CSV Data Import / Export powered by `improv_storage_csv`
  */
@@ -890,7 +932,7 @@ fun AnalyticalStudioSection(
         val inputMeasures = uiState.measures.filter { !it.isDerived }
         if (inputMeasures.isNotEmpty()) {
             Text(
-                text = "What-If Scenario Shocks (+10%)",
+                text = "What-If Scenario Shocks (+10%, not saved)",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF0F172A),

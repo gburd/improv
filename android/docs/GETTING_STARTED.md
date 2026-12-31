@@ -49,7 +49,7 @@ cannot be read, the library says why and leaves its file as it is.
    - `GrossMarginPct equals (Margin divided by Revenue) times 100`
    - `NetProfit = Margin - 5000`
 3. Tap **Evaluate** to compile and compute the new measure across every dimension.
-4. Open **Analytics** (Phone) or scroll the **Model Inspector** (Desktop) and tap a **What-If Scenario Shock** button (one per input measure, e.g. **`+10% Price`**) to see the entire P&L react. To return to the library, tap **Library**.
+4. Open **Analytics** (Phone) or scroll the **Model Inspector** (Desktop) and tap a **What-If Scenario Shock** button (one per input measure, e.g. **`+10% Price`**) to see the entire P&L react. A what-if is never saved: the strip above the grid names the measures it covers, which take no edits until you tap **Reset**. To return to the library, tap **Library**.
 
 ---
 
@@ -102,7 +102,7 @@ Once your dataset is loaded, build cross-dimensional KPIs in the **Formula Pane*
 
 ### 3. Analyze Slices in the Statistical Studio
 - Under **SLICE ANALYTICS**, tap any measure chip (`Margin`, `Revenue`, `TargetQuota`, etc.) to inspect live **Sum**, **Mean**, **Median**, **Min**, **Max**, **StdDev**, cell count (`n`), and per-row horizontal distribution bars.
-- Use the **What-If Scenario Shocks** (one `+10%` button per input measure) to stress-test how the whole model reacts. To switch workbooks, tap **Library**.
+- Use the **What-If Scenario Shocks** (one `+10%` button per input measure) to stress-test how the whole model reacts, and **Reset** above the grid to see the stored values again. An export has the numbers on screen, what-if included. To switch workbooks, tap **Library**.
 
 > On-device AI formula synthesis, stylus handwriting, camera / OCR table
 > capture, and sensor-telemetry ingestion are not part of this first cut.
