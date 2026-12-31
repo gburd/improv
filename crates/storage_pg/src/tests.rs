@@ -450,6 +450,22 @@ fn load_partial_loads_only_the_closure_cells() {
     assert!(s.load_partial(&[]).unwrap().inputs.is_empty());
 }
 
+/// A partial load reads only the bound columns its measures need.
+#[test]
+fn load_partial_skips_the_bound_columns_it_does_not_need() {
+    let Some(url) = live("partial_bound") else {
+        return;
+    };
+    let table = format!("partial_bound_{}", std::process::id());
+    let mut s = bound_model(&url, &table);
+    let p = s.load_partial(&[MeasureId(100)]).unwrap();
+    assert_eq!(p.inputs.len(), 3, "the three prices");
+    assert!(p.inputs.keys().all(|(m, _)| m.0 == 100));
+    client()
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .unwrap();
+}
+
 #[test]
 fn concurrent_writers_conflict() {
     let Some(url) = live("conflict") else { return };
@@ -1498,10 +1514,15 @@ fn an_item_of_a_bound_table_is_renamed_in_the_table() {
     );
     assert_eq!(s.load_model().unwrap(), m, "nothing was written");
 
+    // An item no row names is the model's own, and so is one of a category
+    // the table has no column for, even with a name the table holds.
     let mut m = m;
     m.add_item(ItemId(500), P, "Loose");
+    m.add_category(CategoryId(9), "Scenario");
+    m.add_item(ItemId(501), CategoryId(9), "Widget");
     s.save_model(&m).unwrap();
     m.items.get_mut(&ItemId(500)).unwrap().name = Name("Spare".into());
+    m.items.get_mut(&ItemId(501)).unwrap().name = Name("Base".into());
     s.save_model(&m).unwrap();
     assert_eq!(s.load_model().unwrap(), m);
     client()

@@ -1259,6 +1259,10 @@ fn add_refuses_a_taken_id_or_name_and_open_refuses_a_missing_model() {
         &["add-measure", d, "101", "Month", "number", "input"],
         "taken by category 1",
     );
+    fails_with(
+        &["add-measure", d, "101", "Spent", "number", "input"],
+        "the name \"Spent\" is taken by measure 100",
+    );
     ok(&["add-derived", d, "200", "Left", "Spent * 2"]);
     fails_with(
         &["define", d, "300", "Left = 1"],
@@ -2203,6 +2207,12 @@ fn stream_refuses_a_bad_line_and_keeps_the_rest() {
             "value must be a finite number",
         );
     }
+    ok(&["add-measure", &db, "105", "Note", "text", "input", "Time"]);
+    let o = improv_stdin(&["stream", &db, "Revenue"], b"Note late Time=Q1\n");
+    stdout_has(
+        &String::from_utf8_lossy(&o.stderr),
+        "stream: line 1: stream currently supports Number-valued input cells only",
+    );
 
     // The store refuses 666, as a bound table's constraint would.
     rusqlite::Connection::open(&db)
@@ -2224,6 +2234,44 @@ fn stream_refuses_a_bad_line_and_keeps_the_rest() {
     );
     assert_eq!(stored(&db, 100, &[(2, 20)]), Some(14.0));
     assert_eq!(stored(&db, 100, &[(2, 21)]), Some(13.0), "line 1 is kept");
+}
+
+/// Another program holds the file's lock for longer than a save waits: the
+/// feed says so, goes on, and saves once the lock is gone.
+#[test]
+fn stream_keeps_its_edits_while_the_file_is_locked() {
+    use std::io::BufRead;
+    let (_dir, db) = model("stream-locked");
+    let mut feed = Feed::start(&db);
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    feed.apply("Price 12 Product=WidgetA");
+    let mut err = std::io::BufReader::new(feed.child.stderr.take().unwrap());
+    let mut why = String::new();
+    err.read_line(&mut why).unwrap();
+    stdout_has(&why, "stream: not saved yet, trying again: ");
+    stdout_has(&why, "database is locked");
+    lock.execute_batch("ROLLBACK").unwrap();
+    feed.send("Price 13 Product=WidgetB");
+    feed.stdin = None;
+    let (_, _, status) = feed.end();
+    assert!(status.success());
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0));
+    assert_eq!(stored(&db, 100, &[(2, 21)]), Some(13.0));
+}
+
+/// A feed longer than one save takes: the lines before and after are stored.
+#[test]
+fn stream_saves_more_lines_than_one_save_takes() {
+    let (_dir, db) = model("stream-long");
+    // One value over and over prints once: `improv_stdin` reads what the
+    // feed prints only after it wrote every line.
+    let mut lines = "Price 12 Product=WidgetA\n".repeat(improv_store::SEEK_SAVE_LIMIT);
+    lines.push_str("Price 13 Product=WidgetB\n");
+    let o = improv_stdin(&["stream", &db, "Revenue"], lines.as_bytes());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0));
+    assert_eq!(stored(&db, 100, &[(2, 21)]), Some(13.0));
 }
 
 /// Another program breaks a formula the feed computes: the feed ends with
