@@ -218,6 +218,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   the measure's decimals, and in a German locale 1234 with thousands
   separators came back as 1.234. They now write every digit, with the
   locale's decimal separator and no thousands separators.
+- **A large paste in `improv-gui` recalculates once.** It recalculated the
+  model and asked for a save after every pasted cell, so pasting thousands
+  of cells into a model with formulas froze the window. A paste, a cut and
+  their undo are now one recalculation and one save.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

@@ -721,9 +721,12 @@ enum Step {
     /// a full rebuild; this undoes incrementally.
     Cell(MeasureId, CoordKey, Option<Value>),
     /// Several input cells' values, before one change to them all (a
-    /// paste): one undo step, applied cell by cell as [`Step::Cell`] is.
-    Cells(MeasureId, Vec<(CoordKey, Option<Value>)>),
+    /// paste): one undo step, applied in one engine round.
+    Cells(MeasureId, CellValues),
 }
+
+/// Input cells of one measure and the value each has or gets (`None`: empty).
+type CellValues = Vec<(CoordKey, Option<Value>)>;
 
 /// An engine build running off the UI thread (see
 /// [`ImprovApp::rebuild_engine`]).
@@ -2287,44 +2290,69 @@ impl ImprovApp {
         saved
     }
 
-    /// Set (or, with `None`, clear) one input cell in the model and the
-    /// engine, and queue its save. Returns the cell's prior value, and the
-    /// save's failure if it failed at once. Records no history (undo and
-    /// redo use it too).
-    ///
-    /// A failed engine update puts the cell back (`Err`). A failed save does
-    /// not: the edit stays, marked unsaved (•), and the next save writes it
-    /// (H3, see [`Self::save_changes`]).
+    /// [`Self::put_cells`] for one cell: its prior value, and the save's
+    /// outcome.
     fn put_cell(
         &mut self,
         measure: MeasureId,
         coord: CoordKey,
         value: Option<Value>,
     ) -> Result<(Option<Value>, Result<(), String>), String> {
-        // Precise rollback rather than publish()'s clone-and-swap: a single cell
-        // edit goes through the INCREMENTAL engine (`engine.set`), so cloning the
-        // whole model and rebuilding the graph per keystroke would throw away the
-        // very thing that makes editing cheap.
-        let key = decode(&coord);
-        let prior = self.input(measure, &key).cloned();
-        self.write_input(measure, key.clone(), value.clone());
-        if let Err(e) = self.push_engine(measure, &coord, value.as_ref()) {
-            // Restore the model, then push the restored value back through the
+        let (mut prior, saved) = self.put_cells(measure, &[(coord, value)])?;
+        Ok((prior.pop().and_then(|(_, v)| v), saved))
+    }
+
+    /// Set (or, with `None`, clear) input cells in the model and the engine,
+    /// in one engine round, and queue one save of them. Returns what puts
+    /// them back, and the save's failure if it failed at once. Records no
+    /// history (undo and redo use it too).
+    ///
+    /// A failed engine update puts the cells back (`Err`). A failed save does
+    /// not: the edit stays, marked unsaved (•), and the next save writes it
+    /// (H3, see [`Self::save_changes`]).
+    fn put_cells(
+        &mut self,
+        measure: MeasureId,
+        cells: &[(CoordKey, Option<Value>)],
+    ) -> Result<(CellValues, Result<(), String>), String> {
+        // Precise rollback rather than publish()'s clone-and-swap: a cell edit
+        // goes through the INCREMENTAL engine (`engine.apply`), so cloning the
+        // whole model and rebuilding the graph per keystroke would throw away
+        // the very thing that makes editing cheap.
+        if cells.len() > 1 {
+            // Every read of a cell looks through the edits held back while a
+            // build shares the model: for many cells, wait for it instead.
+            let _ = self.model_mut();
+        }
+        let mut prior = Vec::with_capacity(cells.len());
+        let mut changes = improv_store::ChangeSet::default();
+        for (coord, value) in cells {
+            let key = decode(coord);
+            prior.push((coord.clone(), self.input(measure, &key).cloned()));
+            self.write_input(measure, key.clone(), value.clone());
+            changes.cells.push((measure, key));
+        }
+        // Last first, so a cell given twice gets its first value back.
+        prior.reverse();
+        if let Err(e) = self.push_engine(measure, cells) {
+            // Restore the model, then push the restored values back through the
             // engine so its graph and our snapshot agree with the model again.
-            self.write_input(measure, key, prior.clone());
-            if self.push_engine(measure, &coord, prior.as_ref()).is_err() {
+            for (coord, value) in &prior {
+                self.write_input(measure, decode(coord), value.clone());
+            }
+            if self.push_engine(measure, &prior).is_err() {
                 // The engine is gone: a fresh one agrees with the model.
                 self.rebuild_engine();
             }
             return Err(e);
         }
-        let saved = self.save_changes(&improv_store::ChangeSet::cell(measure, key));
+        let saved = self.save_changes(&changes);
         Ok((prior, saved))
     }
 
-    /// Push one input-cell edit through the live engine and adopt the recomputed
+    /// Push input-cell edits through the live engine and adopt the recomputed
     /// snapshot. No engine (no derived measures) -> nothing to do. While an
-    /// engine builds, the edit waits for it ([`Self::rebuild_engine`]).
+    /// engine builds, the edits wait for it ([`Self::rebuild_engine`]).
     ///
     /// A value of the measure's type (number, boolean, text, date) enters the
     /// engine as that cell; anything else (text in a number measure, an
@@ -2335,22 +2363,22 @@ impl ImprovApp {
     fn push_engine(
         &mut self,
         measure: MeasureId,
-        coord: &CoordKey,
-        value: Option<&Value>,
+        cells: &[(CoordKey, Option<Value>)],
     ) -> Result<(), String> {
         let ty = self.model.measures.get(&measure).map(|m| m.value_type);
-        let cell = ty
-            .zip(value)
-            .and_then(|(t, v)| improv_engine::session::input_cell(t, v));
-        let edit = improv_engine::session::Edit {
-            measure,
-            coord: coord.clone(),
-            value: cell,
-        };
+        let edits = cells
+            .iter()
+            .map(|(coord, value)| improv_engine::session::Edit {
+                measure,
+                coord: coord.clone(),
+                value: ty
+                    .zip(value.as_ref())
+                    .and_then(|(t, v)| improv_engine::session::input_cell(t, v)),
+            });
         if let Some(b) = &mut self.building {
-            // A stale build is built again from the model, edit and all.
+            // A stale build is built again from the model, edits and all.
             if !b.stale {
-                b.edits.push(edit);
+                b.edits.extend(edits);
             }
             return Ok(());
         }
@@ -2361,8 +2389,7 @@ impl ImprovApp {
         // results in place, O(the change), where one still held is copied
         // whole (52 ms an edit at 1M cells).
         self.snapshot = Snapshot::default();
-        let snapshot = engine.apply(vec![edit]).map_err(|e| e.to_string())?;
-        self.snapshot = snapshot;
+        self.snapshot = engine.apply(edits.collect()).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -3300,27 +3327,11 @@ impl ImprovApp {
                 .swap_structure(m)
                 .map(|(m, saved)| (Step::Structure(m), saved))
                 .map_err(|(e, m)| (e, Step::Structure(m))),
-            Step::Cells(measure, cells) => {
-                // All or nothing: a failure part way puts the done ones back.
-                let mut inverse = Vec::with_capacity(cells.len());
-                let mut saved = Ok(());
-                for (coord, value) in &cells {
-                    match self.put_cell(measure, coord.clone(), value.clone()) {
-                        Ok((now, s)) => {
-                            inverse.push((coord.clone(), now));
-                            saved = saved.and(s);
-                        }
-                        Err(e) => {
-                            for (c, v) in inverse.into_iter().rev() {
-                                let _ = self.put_cell(measure, c, v);
-                            }
-                            return Err((e, Step::Cells(measure, cells)));
-                        }
-                    }
-                }
-                inverse.reverse();
-                Ok((Step::Cells(measure, inverse), saved))
-            }
+            // All or nothing.
+            Step::Cells(measure, cells) => match self.put_cells(measure, &cells) {
+                Ok((inverse, saved)) => Ok((Step::Cells(measure, inverse), saved)),
+                Err(e) => Err((e, Step::Cells(measure, cells))),
+            },
             Step::Cell(measure, coord, value) => {
                 match self.put_cell(measure, coord.clone(), value.clone()) {
                     Ok((now, saved)) => Ok((Step::Cell(measure, coord, now), saved)),
@@ -18240,6 +18251,39 @@ mod tests {
         assert!(app.paste_cells("1").unwrap_err().contains("derived"));
     }
 
+    /// A paste is one change to the engine and the store, however many cells
+    /// it has: one save, as one cell's edit is.
+    #[test]
+    fn a_paste_is_one_engine_round_and_one_save() {
+        let db = temp_db("paste_once");
+        let _cleanup = Cleanup(db.clone());
+        Store::open(&db)
+            .and_then(|mut s| s.save_model(&grid_2x2_model()))
+            .expect("seed");
+        let mut app = ImprovApp::load(&db).expect("load");
+        select(&mut app, MeasureId(101));
+        app.sync_axis_state();
+        let tx = |app: &ImprovApp| app.save_token.tx().expect("saved");
+        let t0 = tx(&app);
+        app.paste_cells("1").unwrap();
+        let one = tx(&app) - t0;
+        assert_eq!(
+            app.paste_cells("5\t6\n7\t8").as_deref(),
+            Ok("pasted 4 cells")
+        );
+        assert_eq!(tx(&app) - t0 - one, one, "four cells, one save");
+        select(&mut app, MeasureId(102));
+        app.sync_axis_state();
+        app.run_command(&egui::Context::default(), Command::SelectAll);
+        let revenue = "50\t120\n70\t160\n";
+        assert_eq!(app.copy_selection().as_deref(), Some(revenue));
+        app.undo().unwrap();
+        assert_eq!(stored_model(&db), *app.model, "undone, and stored");
+        app.redo().unwrap();
+        assert_eq!(app.copy_selection().as_deref(), Some(revenue));
+        assert_eq!(stored_model(&db), *app.model);
+    }
+
     /// Cut and pasted back in place, a value is what it was, whatever the
     /// number format shows of it, in every locale.
     #[test]
@@ -22099,7 +22143,7 @@ mod tests {
         println!("H3 edit part: model clone (the undo point) {:.0} ms", ms(t));
         drop(clone);
         let t = Instant::now();
-        app.push_engine(MeasureId(100), &key, Some(&Value::Number(5.0)))
+        app.push_engine(MeasureId(100), &[(key.clone(), Some(Value::Number(5.0)))])
             .expect("engine");
         println!("H3 edit part: incremental recalc {:.1} ms", ms(t));
         let t = Instant::now();
