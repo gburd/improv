@@ -308,6 +308,31 @@ class ImprovViewModelTest {
     }
 
     @Test
+    fun goingOnEntersTheTypedValue() {
+        val vm = newViewModel()
+        vm.createBlankWorkbook("Typing")
+        val id = vm.uiState.value.activeModelId!!
+        vm.onSelectedCellEditBufferChanged("500")
+        vm.selectCell(0, 1)
+        vm.selectCell(0, 0)
+        assertEquals("500", vm.uiState.value.selectedCellFormatted)
+
+        // What is not a number is refused once, and does not keep the user there.
+        vm.onSelectedCellEditBufferChanged("5oo")
+        vm.selectCell(1, 1)
+        assertEquals(0 to 0, vm.uiState.value.run { selectedRow to selectedCol })
+        assertTrue(vm.uiState.value.statusMessage.contains("'5oo' is not a number"))
+        vm.selectCell(1, 1)
+        assertEquals(1 to 1, vm.uiState.value.run { selectedRow to selectedCol })
+
+        vm.onSelectedCellEditBufferChanged("7")
+        vm.closeModel()
+        vm.openModel(id)
+        assertEquals("500", vm.uiState.value.viewport.cellAt(0, 0)!!.formatted)
+        assertEquals("7", vm.uiState.value.viewport.cellAt(1, 1)!!.formatted)
+    }
+
+    @Test
     fun aWhatIfIsResetAndNeverStored() {
         val vm = newViewModel()
         vm.createSampleWorkbook("Work")

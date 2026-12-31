@@ -58,6 +58,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   an item to it failed, and every later category, item, and pivot of that
   session went unsaved, some without a word. A pivot or page choice that
   cannot be saved now says so.
+- **Android: a typed value is entered when you go on to something else.**
+  Tapping another cell, or anything else but Set or the keyboard's Done key,
+  dropped it. Text that is not a number is refused with a message.
 - **Android: `NaN` and `Infinity` are refused as cell values**, typed or
   imported. No store can hold them, so one stopped later saves.
 

@@ -30,7 +30,7 @@ cannot be read, the library says why and leaves its file as it is.
 1. **Tap any cell** in the grid (or use **Arrow keys** / **Tab** / **Shift+Tab** on a hardware keyboard).
 2. Look at the dark **Semantic Coordinate Bar** above the grid; instead of `B4`, it displays the exact multidimensional coordinate, such as:
    `Time:Q1|Product:PixelBook|Region:Americas|Measure:Price`
-3. Select an **input cell** (e.g., `Q1 · Price` for `PixelBook`), type a new number into the coordinate bar's value editor, and tap **Set**. Notice that `Revenue`, `COGS`, and `Margin` recalculate incrementally across the cube.
+3. Select an **input cell** (e.g., `Q1 · Price` for `PixelBook`), type a new number into the coordinate bar's value editor, and tap **Set** or another cell. Notice that `Revenue`, `COGS`, and `Margin` recalculate incrementally across the cube.
    > [!NOTE]
    > Derived `ƒ` cells are protected from direct overwriting; to change how they behave, edit their formula instead.
 

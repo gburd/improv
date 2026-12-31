@@ -146,7 +146,7 @@ class ImprovViewModel(
 
     /** Closes whatever is open and shows [error] on the library screen. */
     private fun returnToLibrary(error: String) {
-        closeModel()
+        close()
         _libraryState.update { it.copy(errorMessage = error) }
     }
 
@@ -217,7 +217,7 @@ class ImprovViewModel(
     /** Deletes the given workbook; closes it first when it is the open one. */
     fun deleteWorkbook(id: String) {
         if (_uiState.value.activeModelId == id) {
-            closeModel()
+            close()
         }
         modelStore.delete(id)
         refreshLibrary()
@@ -225,6 +225,10 @@ class ImprovViewModel(
 
     /** Closes the open workbook and returns to the library. */
     fun closeModel() {
+        if (enterTypedValue()) close()
+    }
+
+    private fun close() {
         val unsaved = closeEngine()
         _uiState.value = ImprovUiState()
         refreshLibrary()
@@ -272,11 +276,43 @@ class ImprovViewModel(
     // ---- Model editing (guarded on an open engine) -------------------------
 
     /**
-     * Runs [action] on the open engine.  When it fails, the grid is read again
-     * all the same: a change that could not be saved is still in the model.
+     * Enters the value typed for the selected cell, if it is not entered yet, so
+     * that going on to something else does not drop it.  Returns false, with the
+     * reason as the status, when that failed; the editor then shows the cell's
+     * own value again, so that going on a second time works.
+     */
+    private fun enterTypedValue(): Boolean {
+        val engine = engine ?: return true
+        val state = _uiState.value
+        val typed = state.selectedCellEditBuffer.trim()
+        if (typed == editText(state.selectedCellFormatted)) return true
+        val number = typed.toDoubleOrNull()
+        val problem = when {
+            state.selectedCellIsDerived ->
+                "Derived cells are computed by formulas; edit the formula instead."
+            number == null -> "'$typed' is not a number; the cell is unchanged"
+            else -> try {
+                engine.setCellValue(state.selectedRow.toUInt(), state.selectedCol.toUInt(), number)
+                null
+            } catch (e: Exception) {
+                "Edit error: ${e.message}"
+            }
+        }
+        refreshFromEngine(status = problem ?: "Updated ${state.selectedCellCoordinate} = $number")
+        return problem == null
+    }
+
+    /** What the cell editor starts from for a cell that shows [formatted]. */
+    private fun editText(formatted: String): String = formatted.replace(",", "")
+
+    /**
+     * Runs [action] on the open engine, after entering a typed value.  When it
+     * fails, the grid is read again all the same: a change that could not be
+     * saved is still in the model.
      */
     private fun change(what: String, action: (ImprovMobileEngine) -> Unit) {
         val engine = engine ?: return
+        if (!enterTypedValue()) return
         try {
             action(engine)
         } catch (e: Exception) {
@@ -350,7 +386,7 @@ class ImprovViewModel(
                 selectedCol = clampedCol,
                 selectedCellCoordinate = semanticCoord,
                 selectedCellFormatted = selectedCell?.formatted.orEmpty(),
-                selectedCellEditBuffer = selectedCell?.formatted?.replace(",", "").orEmpty(),
+                selectedCellEditBuffer = editText(selectedCell?.formatted.orEmpty()),
                 selectedCellIsDerived = selectedCell?.isDerived ?: false,
                 formulaInput = derivedFormulaInput,
                 autocompleteSuggestions = suggestions,
@@ -426,6 +462,7 @@ class ImprovViewModel(
     }
 
     fun selectCell(row: Int, col: Int) {
+        if (!enterTypedValue()) return
         refreshFromEngine(selectedRow = row, selectedCol = col)
     }
 
@@ -489,6 +526,7 @@ class ImprovViewModel(
 
     fun addCategory(name: String, itemsCsv: String, orientation: AxisOrientation) {
         val engine = engine ?: return
+        if (!enterTypedValue()) return
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
             _uiState.update { it.copy(formulaError = "Category name is required") }
@@ -539,6 +577,7 @@ class ImprovViewModel(
 
     fun submitFormula(expression: String = _uiState.value.formulaInput) {
         val engine = engine ?: return
+        if (!enterTypedValue()) return
         try {
             val entry = engine.upsertFormula(expression)
             _uiState.update {
@@ -564,27 +603,8 @@ class ImprovViewModel(
         _uiState.update { it.copy(selectedCellEditBuffer = text) }
     }
 
-    fun commitSelectedCellEdit() {
-        val state = _uiState.value
-        if (engine == null) return
-        if (state.selectedCellIsDerived) {
-            _uiState.update {
-                it.copy(statusMessage = "Derived cells are computed by formulas; edit the formula instead.")
-            }
-            return
-        }
-        val num = state.selectedCellEditBuffer.trim().toDoubleOrNull()
-        if (num == null) {
-            _uiState.update {
-                it.copy(statusMessage = "Enter a valid numeric value")
-            }
-            return
-        }
-        change("Edit") { engine ->
-            engine.setCellValue(state.selectedRow.toUInt(), state.selectedCol.toUInt(), num)
-            refreshFromEngine(status = "Updated ${state.selectedCellCoordinate} = $num")
-        }
-    }
+    /** Enters the typed value; with none, tries again at what an earlier save could not store. */
+    fun commitSelectedCellEdit() = change("Edit") { it.saveUnsaved() }
 
     /**
      * Rearranges the current categories onto a chosen pivot shape, derived from
@@ -715,6 +735,7 @@ class ImprovViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        enterTypedValue()
         closeEngine()
     }
 }
