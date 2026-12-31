@@ -796,17 +796,8 @@ fn sweep() {
     // attempt gives up at the session's lock_timeout, so that every model's
     // last_error says so; the ones after it wait as long as it takes, since
     // each attempt starts over, and open transactions may always overlap.
-    let patient = SLOT_ERROR.with(|s| s.borrow().is_some());
-    match in_txn(|| ensure_slot(patient)) {
-        Err(e) => {
-            return slot_error(
-                listed,
-                &format!(
-                    "creating the slot {SLOT}, which waits for the transactions that are \
-                     open to end: {e}"
-                ),
-            )
-        }
+    match in_txn(|| ensure_slot(SLOT_WAITS.get())) {
+        Err(e) => return slot_error(listed, &format!("creating the slot {SLOT}: {e}")),
         // The publication was dropped by hand: make it; the slot follows.
         Ok(None) => {
             if let Err(e) = in_txn(sync_publication) {
@@ -1352,13 +1343,21 @@ fn ensure_slot(patient: bool) -> Res<Option<Slot>> {
     } else {
         "SELECT pg_create_logical_replication_slot($1, 'pgoutput', failover => true)"
     };
-    Spi::connect(|c| -> Res<()> {
-        if patient {
-            c.select("SELECT set_config('lock_timeout', '0', true)", None, &[])?;
-        }
-        c.select(create, None, &[SLOT.into()])?;
-        Ok(())
-    })?;
+    PgTryBuilder::new(|| {
+        Spi::connect(|c| -> Res<()> {
+            if patient {
+                c.select("SELECT set_config('lock_timeout', '0', true)", None, &[])?;
+            }
+            c.select(create, None, &[SLOT.into()])?;
+            Ok(())
+        })
+    })
+    .catch_when(PgSqlErrorCode::ERRCODE_LOCK_NOT_AVAILABLE, |_| {
+        SLOT_WAITS.set(true);
+        Err("it waits for the transactions that are open to end".into())
+    })
+    .execute()?;
+    SLOT_WAITS.set(false);
     PUBLICATION.set(published);
     Ok(Some(made))
 }
@@ -1476,6 +1475,9 @@ thread_local! {
     static PARTITIONS: RefCell<HashMap<i64, Option<String>>> = RefCell::new(HashMap::new());
     /// The flush position the last complete decode read to ([`peek`]).
     static PEEKED_TO: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The last attempt to make the slot gave up waiting for open
+    /// transactions ([`ensure_slot`]).
+    static SLOT_WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The publication the slot is read with ([`ensure_slot`]).
     static PUBLICATION: std::cell::Cell<Option<pg_sys::Oid>> =
         const { std::cell::Cell::new(None) };
