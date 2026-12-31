@@ -320,6 +320,10 @@ returns `Conflict` if `tx` moved since this handle loaded. Then it writes the
   row. An added cell with no row is `INSERT`ed. If a guard matches no row, or
   several, SQL changed that cell since the load, and the save fails with
   `Conflict`. The save never runs DDL and never deletes a fact-table row;
+- a deleted measure takes its `improv.binding` row with it; its fact table
+  keeps every value (until 0.15.1 the row stayed and the model could not
+  be opened again; a load now ignores such a row and the next structural
+  save removes it);
 - an aggregated measure is read-only: a save that changes one of its cells
   fails with `Integrity`;
 - `save_changes(model, cells, structure)` writes only the named cells and,

@@ -354,12 +354,15 @@ struct Binding {
     agg: Option<String>,
 }
 
+/// The model's bindings. One whose measure is gone does not count: a save
+/// before 0.15.1 left it behind, and the model could not load past it.
 fn bindings(c: &mut impl GenericClient, model: &Model, mid: i64) -> Result<Vec<Binding>> {
     let rows = c.query(
         "SELECT b.measure_id, n.nspname::text, c.relname::text, b.value_col, b.dim_cols::text, \
                 b.agg \
          FROM improv.binding b JOIN pg_class c ON c.oid = b.rel \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
+         JOIN improv.measure m ON m.model_id = b.model_id AND m.id = b.measure_id \
          WHERE b.model_id = $1 ORDER BY b.measure_id",
         &[&mid],
     )?;
@@ -1564,6 +1567,13 @@ impl PgModelStore {
             ] {
                 delete_dropped(&mut tx, mid, table, keep, base.map(|s| &s.ids[table]))?;
             }
+            // A measure's binding goes with it: a new measure given its id
+            // would read the old one's table.
+            tx.execute(
+                "DELETE FROM improv.binding b WHERE b.model_id = $1 AND NOT EXISTS \
+                 (SELECT 1 FROM improv.measure m WHERE m.model_id = $1 AND m.id = b.measure_id)",
+                &[&mid],
+            )?;
 
             let (mut ids, mut names, mut layouts) = (Vec::new(), Vec::new(), Vec::new());
             for v in model.views.values() {

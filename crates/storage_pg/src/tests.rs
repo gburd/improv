@@ -1242,8 +1242,42 @@ fn rows_added_by_another_client_survive_a_save() {
     let before = fact_rows(&table);
     m.inputs.retain(|(id, _), _| *id != QTY);
     m.measures.remove(&QTY);
+    let orphan = client()
+        .query_one(
+            "SELECT rel::oid, value_col, dim_cols::text FROM improv.binding \
+             WHERE model_id = $1 AND measure_id = 101",
+            &[&mid],
+        )
+        .unwrap();
     s.save_model(&m).unwrap();
     assert_eq!(fact_rows(&table), before);
+    let bindings = |c: &mut Client| -> i64 {
+        c.query_one(
+            "SELECT count(*) FROM improv.binding WHERE model_id = $1",
+            &[&mid],
+        )
+        .unwrap()
+        .get(0)
+    };
+    assert_eq!(bindings(&mut client()), 1, "its binding went with it");
+    let reload = || PgModelStore::open(&url).unwrap().load_model();
+    let back = reload().expect("the model still opens");
+    assert_eq!(back.measures.keys().filter(|k| **k == QTY).count(), 0);
+
+    // The row a save before 0.15.1 left behind: the model opens past it,
+    // and the next structural save removes it.
+    let (rel, col, dims): (u32, String, String) = (orphan.get(0), orphan.get(1), orphan.get(2));
+    client()
+        .execute(
+            "INSERT INTO improv.binding(model_id, measure_id, rel, value_col, dim_cols) \
+             VALUES ($1, 101, $2::oid::regclass, $3, $4::text::jsonb)",
+            &[&mid, &rel, &col, &dims],
+        )
+        .unwrap();
+    assert_eq!(reload().expect("opens past the orphan"), back);
+    s.load_model().unwrap();
+    s.save_changes(&back, &[], true).unwrap();
+    assert_eq!(bindings(&mut client()), 1);
     client()
         .batch_execute(&format!("DROP TABLE {table}"))
         .unwrap();

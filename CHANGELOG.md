@@ -52,6 +52,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   had left all of them still shows its old ones: define it again), and its
   cells show again. A description or SQL source that already came back has
   to be cleared once more.
+- **Deleting a measure bound to a Postgres table no longer locks everyone
+  out of the model.** The save removed the measure and left its binding, so
+  every later open failed with `cell for unknown measure`. The binding now
+  goes with the measure, and a model already in that state opens again.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,
