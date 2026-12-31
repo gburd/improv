@@ -24,8 +24,8 @@ android {
     applicationId = "llc.improv.app"
     minSdk = 31
     targetSdk = 35
-    versionCode = 1
-    versionName = "0.15.0"
+    versionCode = 2
+    versionName = "0.15.1"
   }
 
   sourceSets {

@@ -14,11 +14,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-arbitrary = { version = "1", features = ["derive"] }
 improv_core_model = { path = "../crates/core_model" }
 improv_nl_formula = { path = "../crates/nl_formula" }
 improv_engine = { path = "../crates/engine" }
-serde_json = "1"
 
 [[bin]]
 name = "fuzz_nl_formula"

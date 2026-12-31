@@ -23,7 +23,6 @@ serde_json.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
-thiserror.workspace = true
 # Print's Date and Time markers, in local time.
 chrono.workspace = true
 

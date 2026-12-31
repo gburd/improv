@@ -10,7 +10,6 @@ repository.workspace = true
 [dependencies]
 improv_core_model = { path = "../core_model" }
 thiserror.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 # In-process WebAssembly interpreter (no JIT; MSRV 1.86 per its Cargo.toml, under

@@ -13,7 +13,6 @@ crate-type = ["cdylib", "rlib"]
 accesskit.workspace = true
 improv_client = { path = "../client" }
 improv_core_model = { path = "../core_model" }
-serde.workspace = true
 serde_json.workspace = true
 
 # The app is browser-only; on other targets the crate is its pure parts

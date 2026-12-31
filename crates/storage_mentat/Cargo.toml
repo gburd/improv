@@ -13,7 +13,6 @@ improv_core_model = { path = "../core_model" }
 chrono.workspace = true
 mentat.workspace = true
 thiserror.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

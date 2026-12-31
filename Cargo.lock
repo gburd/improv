@@ -3165,14 +3165,13 @@ dependencies = [
 
 [[package]]
 name = "improv_android_ffi"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "improv_client",
  "improv_core_model",
  "improv_engine",
  "improv_nl_formula",
  "improv_storage_csv",
- "improv_storage_mentat",
  "improv_store",
  "mentatdb",
  "thiserror 2.0.21",
@@ -3181,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "improv_cli"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -3196,13 +3195,12 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "signal-hook",
- "thiserror 2.0.21",
  "winresource",
 ]
 
 [[package]]
 name = "improv_client"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "improv_core_model",
@@ -3214,7 +3212,7 @@ dependencies = [
 
 [[package]]
 name = "improv_core_model"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "proptest",
@@ -3222,19 +3220,18 @@ dependencies = [
  "serde_json",
  "serde_stacker",
  "stacker",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "improv_data_source"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "improv_core_model",
 ]
 
 [[package]]
 name = "improv_duckdb_model"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "improv_core_model",
  "improv_engine",
@@ -3245,7 +3242,7 @@ dependencies = [
 
 [[package]]
 name = "improv_engine"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "differential-dataflow",
@@ -3266,12 +3263,11 @@ dependencies = [
 
 [[package]]
 name = "improv_extfn"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "improv_core_model",
  "libc",
- "serde",
  "serde_json",
  "thiserror 2.0.21",
  "wasmi",
@@ -3280,7 +3276,7 @@ dependencies = [
 
 [[package]]
 name = "improv_gui"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "clap",
@@ -3299,14 +3295,13 @@ dependencies = [
  "mentatdb",
  "postgres",
  "serde_json",
- "thiserror 2.0.21",
  "windows-sys 0.61.2",
  "winresource",
 ]
 
 [[package]]
 name = "improv_gui_web"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "accesskit",
  "eframe",
@@ -3314,7 +3309,6 @@ dependencies = [
  "improv_client",
  "improv_core_model",
  "js-sys",
- "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -3323,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "improv_nl_formula"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "improv_core_model",
  "proptest",
@@ -3332,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "improv_pg_model"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "improv_core_model",
@@ -3344,7 +3338,7 @@ dependencies = [
 
 [[package]]
 name = "improv_policy"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "cedar-policy",
  "improv_core_model",
@@ -3357,7 +3351,7 @@ dependencies = [
 
 [[package]]
 name = "improv_server"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "axum",
  "chrono",
@@ -3379,7 +3373,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "tower",
@@ -3388,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "improv_service"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "improv_client",
@@ -3402,7 +3395,7 @@ dependencies = [
 
 [[package]]
 name = "improv_storage_csv"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "csv",
@@ -3414,7 +3407,7 @@ dependencies = [
 
 [[package]]
 name = "improv_storage_duckdb"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "duckdb",
@@ -3428,20 +3421,19 @@ dependencies = [
 
 [[package]]
 name = "improv_storage_mentat"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "improv_core_model",
  "improv_engine",
  "mentatdb",
- "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "improv_storage_pg"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "improv_core_model",
@@ -3458,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "improv_storage_sql"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "duckdb",
  "improv_core_model",
@@ -3473,7 +3465,7 @@ dependencies = [
 
 [[package]]
 name = "improv_store"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "improv_core_model",
  "improv_storage_duckdb",
@@ -3484,7 +3476,7 @@ dependencies = [
 
 [[package]]
 name = "improv_tui"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "clap",
  "crossterm",
@@ -3500,13 +3492,12 @@ dependencies = [
  "mentatdb",
  "postgres",
  "ratatui",
- "thiserror 2.0.21",
  "winresource",
 ]
 
 [[package]]
 name = "improv_verified"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "vstd",
 ]

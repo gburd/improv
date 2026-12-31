@@ -9,7 +9,6 @@ name = "improv_core_model"
 path = "src/lib.rs"
 
 [dependencies]
-thiserror.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["unbounded_depth"] }
 serde_stacker.workspace = true

@@ -19,7 +19,6 @@ improv_storage_csv = { path = "../storage_csv" }
 improv_engine = { path = "../engine" }
 improv_nl_formula = { path = "../nl_formula" }
 improv_client = { path = "../client", features = ["remote"] }
-thiserror.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 

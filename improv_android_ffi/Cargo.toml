@@ -16,7 +16,6 @@ path = "src/bin/uniffi-bindgen.rs"
 improv_core_model = { path = "../crates/core_model" }
 improv_engine = { path = "../crates/engine" }
 improv_nl_formula = { path = "../crates/nl_formula" }
-improv_storage_mentat = { path = "../crates/storage_mentat" }
 improv_store = { path = "../crates/store" }
 improv_storage_csv = { path = "../crates/storage_csv" }
 improv_client = { path = "../crates/client" }
