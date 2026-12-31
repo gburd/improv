@@ -2545,6 +2545,21 @@ pub(crate) mod tests {
         assert_eq!(r.status, 409, "{}", r.body.error);
         assert_eq!(prices(&mut sql, &t), [56.0, 20.0]);
 
+        // Deleting WidgetA would clear its price, which SQL has changed: a
+        // conflict that does not name Price to one who may not see it.
+        use improv_service::policy::{Action, Deny, Resource};
+        let price = Resource::Measure(MeasureId(100));
+        let hide = Deny(vec![("bob".into(), Action::ReadMeasure, price)]);
+        let mut b = Authority::with_policy(&url, Box::new(hide)).unwrap();
+        set(&mut sql, "WidgetA", 57.0);
+        let bob = improv_policy::Principal::user("bob");
+        let r = b
+            .serve(&bob, "s", wire::Request::DeleteItem(20))
+            .unwrap_err();
+        assert_eq!(r.status, 409, "{}", r.body.error);
+        assert!(!r.body.error.contains("Price"), "{}", r.body.error);
+        assert_eq!(prices(&mut sql, &t), [57.0, 20.0]);
+
         // A database that notifies: the trigger says so to a new listener.
         let has = "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'version_moved')";
         let has: bool = sql.query_one(has, &[]).unwrap().get(0);
@@ -2574,7 +2589,7 @@ pub(crate) mod tests {
             a.refresh().unwrap()
         });
         assert!(seen, "the changed row came in");
-        assert_eq!(shown(&a, 100), [n(56.0), n(30.0)]);
+        assert_eq!(shown(&a, 100), [n(57.0), n(30.0)]);
         let c = a.changes_since(&ann, &before).unwrap();
         let at: Vec<u32> = c.cells.iter().map(|c| c.measure).collect();
         assert_eq!((c.reload, at), (false, vec![100, 102, 102]));

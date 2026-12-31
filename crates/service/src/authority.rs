@@ -751,9 +751,10 @@ impl Authority {
     }
 
     /// `r`, without the name of a measure or item `who` may not see: a
-    /// model that does not build says which formula is wrong.
+    /// model that does not build says which formula is wrong, and a
+    /// conflict which bound cell SQL changed.
     fn scrubbed(&self, who: &Principal, mut r: Refusal) -> Refusal {
-        if r.status == 400 {
+        if r.status == 400 || r.status == 409 {
             r.body.error = self.gate(&self.access(who)).scrub(r.body.error);
         }
         r
