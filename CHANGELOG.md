@@ -127,6 +127,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   shows `#NUM!` until it is given a number or cleared. A `NaN` in a float
   column bound to a measure shows as `#NUM!` too, where it used to stop the
   whole model from loading.
+- **A Postgres model with a value of the wrong type in a cell opens again.**
+  improv-server 0.15.0 could store a number in a measure of true/false
+  values or dates, and every program then failed with `5 is not a boolean
+  value`. Only that cell is lost now: it shows `#VALUE!`, and so do the
+  formulas that use it, until it is set to a value of the right type or
+  cleared.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,

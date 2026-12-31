@@ -308,6 +308,49 @@ fn a_number_that_is_not_finite_loads_as_an_error_cell() {
         .unwrap();
 }
 
+/// A cell whose stored value is not of its measure's type loads as #VALUE!:
+/// the model opens, the row stays as it is until the cell is set, and
+/// setting or clearing it works.
+#[test]
+fn a_cell_of_another_type_loads_as_an_error_cell() {
+    let Some(url) = live("mistyped") else { return };
+    let mut s = PgModelStore::open(&url).unwrap();
+    let good = sample();
+    s.save_model(&good).unwrap();
+    let mid = s.model_id;
+    let widget = Coordinate::from_pairs([(P, ItemId(20))]);
+    let error = Value::Error(ValueError::new(ValueErrorKind::TypeMismatch));
+    for (id, json) in [(104, "5"), (106, "5"), (107, "-1"), (104, "null")] {
+        let key = (MeasureId(id), widget.clone());
+        let stored = || -> String {
+            client()
+                .query_one(
+                    "SELECT value::text FROM improv.cell WHERE model_id = $1 AND measure_id = $2",
+                    &[&mid, &i64::from(id)],
+                )
+                .unwrap()
+                .get(0)
+        };
+        client()
+            .execute(
+                "UPDATE improv.cell SET value = $3::text::jsonb \
+                 WHERE model_id = $1 AND measure_id = $2",
+                &[&mid, &i64::from(id), &json],
+            )
+            .unwrap();
+        let mut want = good.clone();
+        want.inputs.insert(key.clone(), error.clone());
+        let mut m = s.load_model().unwrap();
+        assert_eq!(m, want, "{id}: {json}");
+        s.save_model(&m).unwrap();
+        assert_eq!(stored(), json, "a save of the rest leaves it alone");
+
+        m.inputs.insert(key.clone(), good.inputs[&key].clone());
+        s.save_cells(&m, &[key]).unwrap();
+        assert_eq!(s.load_model().unwrap(), good);
+    }
+}
+
 /// H1-22: a measure's number format round-trips in `improv.measure.format`
 /// (NULL for General) through save_model and save_changes. A value this
 /// release cannot read loads as General. A catalog without the column (an
@@ -674,10 +717,6 @@ fn corrupt_rows_are_integrity_errors() {
         (
             "UPDATE improv.category SET id = 5000000000 WHERE model_id = $1 AND id = 1",
             "DELETE FROM improv.category WHERE model_id = $1 AND id = 5000000000",
-        ),
-        (
-            "UPDATE improv.cell SET value = '\"x\"' WHERE model_id = $1 AND measure_id = 100",
-            "DELETE FROM improv.cell WHERE model_id = $1 AND measure_id = 100",
         ),
         (
             "UPDATE improv.cell SET measure_id = 999 WHERE model_id = $1 AND measure_id = 101",

@@ -303,6 +303,7 @@ fn value_to_json(v: &Value) -> Result<serde_json::Value> {
     })
 }
 
+/// The value of type `vt` that `j` is, or an error when it is of another.
 fn json_to_value(vt: ValueType, j: &serde_json::Value) -> Result<Value> {
     use serde_json::Value as J;
     Ok(match (vt, j) {
@@ -1461,7 +1462,11 @@ impl PgModelStore {
             let m = MeasureId(id32(r.get(0))?);
             let vt = value_type_of(&model, m)?;
             let dims: BTreeMap<CategoryId, ItemId> = serde_json::from_str(r.get(1))?;
-            let v = json_to_value(vt, &serde_json::from_str(r.get(2))?)?;
+            // A value of another type (improv-server before 0.15.1 took a
+            // number for a true/false or a date measure) is an error to see
+            // and fix, not a model that won't open.
+            let v = json_to_value(vt, &serde_json::from_str(r.get(2))?)
+                .unwrap_or_else(|_| ValueError::new(ValueErrorKind::TypeMismatch).into());
             model.set_input(m, Coordinate { dims }, v);
         }
         // The unbound cells as read; the rest of `model.inputs` is bound.

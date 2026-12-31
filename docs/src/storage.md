@@ -224,7 +224,7 @@ the query. The handle remembers that closure, and its next save retracts
 only the closure's missing cells, so a partial model saves safely: cells of
 measures it never loaded stay as they are. A full load lifts the limit again.
 
-## Numbers that are not finite
+## Cells that hold no value of their type
 
 No store keeps a `NaN` or an infinity. Every save goes through
 `improv_store::Store`, which refuses one in a cell or a scenario it would
@@ -237,6 +237,12 @@ load. What such a model holds is read as follows:
   `Infinity` in a bound float column of a Postgres table): the error value
   `#NUM!`, so that formulas over it show the error too. Saves of other cells
   leave it alone; give it a number or clear it to be rid of it.
+
+In a Postgres model, an unbound cell whose value is of another type than its
+measure (improv-server before 0.15.1 took a number for a true/false or a date
+measure) loads in the same way, as `#VALUE!`. A bound column of another type
+than its measure is still an `Integrity` error: there it is the binding that is
+wrong, not one cell.
 
 ## Importing rows
 
