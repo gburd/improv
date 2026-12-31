@@ -73,7 +73,9 @@ version has no chain of scripts to the new one.
 scale-gate.yml -R gburd/improv`), and fails when a scale probe is more than
 25% slower than `docs/reviews/bench/baseline.json`. Times are taken relative
 to a reference probe from the same run, so runner speed cancels out (the
-workflow's comment explains how). After a change that is meant to move a
+workflow's comment explains how). A failure on `main` opens an issue, or
+adds a comment to the open one; the weekly cargo-deny run (`deny.yml`)
+does the same. After a change that is meant to move a
 probe, refresh the baseline on one machine:
 
 ```sh

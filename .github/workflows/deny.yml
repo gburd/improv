@@ -1,0 +1,45 @@
+name: Cargo Deny (weekly)
+
+# An advisory or a yanked release can land on a lockfile that nobody has
+# pushed to for weeks, and ci.yml runs only on a push. So once a week check
+# every lockfile (ci/deny.sh), and report a failure as an issue.
+
+on:
+  schedule:
+    - cron: "37 5 * * 3" # Wednesdays 05:37 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deny:
+    name: Cargo Deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version of ci.yml's Cargo Deny job.
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1, cargo-deny
+        with:
+          tool: cargo-deny@0.20.2
+      - run: ci/deny.sh
+
+  # Apart, so the token that can write issues never meets third-party code.
+  report:
+    name: Report the failure
+    needs: deny
+    if: ${{ !cancelled() && needs.deny.result != 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/report-failure.sh "The weekly cargo-deny check failed"
+        env:
+          GH_TOKEN: ${{ github.token }}

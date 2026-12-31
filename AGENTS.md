@@ -172,6 +172,8 @@ is rustc **1.97** (`rust-version` in the workspace; CI has a 1.97 job).
   `scale-gate.yml` (weekly and by hand: the scale probes against
   `docs/reviews/bench/baseline.json`, normalized by a reference probe; see
   CONTRIBUTING.md "The scale gate");
+  `deny.yml` (weekly and by hand: `ci/deny.sh`). When a weekly run fails,
+  `ci/report-failure.sh` opens an issue, or comments on the open one;
   `duckdb.yml` (on pushes to main touching the DuckDB crates or the root
   `Makefile`, or by hand with `gh workflow run duckdb.yml -R gburd/improv
   --ref <branch>`: the registry's own reusable build,

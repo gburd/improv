@@ -113,3 +113,20 @@ jobs:
           name: scale-gate
           path: improv/target/scale-gate.json
           if-no-files-found: ignore
+
+  # Apart, so the token that can write issues never meets third-party code.
+  report:
+    name: Report the failure
+    needs: scale-gate
+    if: ${{ !cancelled() && needs.scale-gate.result != 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/report-failure.sh "The weekly scale gate failed"
+        env:
+          GH_TOKEN: ${{ github.token }}
