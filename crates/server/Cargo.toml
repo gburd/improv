@@ -41,6 +41,8 @@ improv_extfn = { path = "../extfn" }
 improv_client = { path = "../client", features = ["remote"] }
 tokio = { workspace = true, features = ["io-util", "test-util"] }
 rcgen.workspace = true
+# SQL on a bound table, from outside the server.
+postgres = "0.19"
 
 # `cargo llvm-cov` on nightly sets `--cfg coverage_nightly`; test modules are
 # `coverage(off)` so the report measures library code only.

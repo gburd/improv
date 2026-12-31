@@ -514,6 +514,21 @@ this project follows [Semantic Versioning](https://semver.org/).
   request then failed ("5 is not a boolean value") and the model could not be
   opened. They now refuse it (400), and refuse to write a measure that SQL or
   a function fills, as `/v1/cells` does.
+- **improv-server no longer undoes what SQL writes to a bound table.** On a
+  model whose measure is bound to a Postgres table, one write through `POST
+  /v1/measures/{id}/cells` or `/eval` with `"persist": true` wrote every bound
+  cell back as the server had last read it, reverting all newer rows of the
+  table. Such a write now saves its own cells only. An edit in the web GUI (or
+  its undo) of a cell whose row SQL had changed overwrote it after one hidden
+  retry; it is now refused (409), and the server reads the model again. **If
+  you run improv-server on a model with bound tables, check those tables for
+  values that went back.**
+- **improv-server shows rows SQL changed in a bound table.** Windows, totals
+  and change streams kept the old values until some program saved the model.
+  With pg_improv 0.15 or later the server now follows its notifications, as
+  the desktop GUI does, on two more database connections. On a plain catalog
+  nothing announces such a change: see [Bound Postgres
+  tables](https://gburd.github.io/improv/server.html#bound-postgres-tables).
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

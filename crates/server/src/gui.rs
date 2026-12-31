@@ -11,7 +11,7 @@
 //! **One authority, one at a time.** It holds the model and a live engine,
 //! and runs on a blocking thread behind a mutex. Writes made through the
 //! older routes (`/cells`, `/eval` with `persist`) or by other processes
-//! are seen on the next request, by the store's high-water check.
+//! are seen on the next request ([`improv_service::kept`]).
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -211,8 +211,6 @@ async fn serve(
     .await
     .map_err(|e| refusal(500, format!("task join: {e}")))?;
     if writes {
-        // The older routes' cache must see this write.
-        *state.cache.write().await = None;
         state.gui.changed.send_modify(|v| *v += 1);
     }
     r

@@ -145,7 +145,7 @@ Request body: [Name](#name).
 
 **Edit cells** Scope: `write`.
 
-Set or clear input cells, all or none. A refusal names the failing edit (`index`); a hidden cell is refused as one that does not exist. Never a conflict: when another writer moved the model, the server reloads, checks the batch again and applies it.
+Set or clear input cells, all or none. A refusal names the failing edit (`index`); a hidden cell is refused as one that does not exist. When another writer moved the model, the server reloads, checks the batch again and applies it; 409 only when a cell of the batch was itself changed meanwhile, as SQL can do to a bound table. Nothing is written then, and the server has reloaded.
 
 - Path parameter `x-improv-session`: `{"maxLength":64,"type":"string"}`.
 
@@ -530,7 +530,7 @@ Categories with their visible items, visible measures with formulas when shown, 
 
 **Undo** Scope: `write`.
 
-The session's last change (an edit batch, or a structural change with the cells it dropped). Cells written back are checked as new edits. A structural step is refused (409) when another change moved the structure since.
+The session's last change (an edit batch, or a structural change with the cells it dropped). Cells written back are checked as new edits, with the same 409. A structural step is refused (409) when another change moved the structure since.
 
 - Path parameter `x-improv-session`: `{"maxLength":64,"type":"string"}`.
 

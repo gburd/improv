@@ -1237,6 +1237,13 @@ fn a_cell_batch_retries_a_racing_writer_three_times() {
             "theirs kept"
         );
     }
+    // The other writer changed the very cell this batch sets: theirs stays,
+    // and the caller is told.
+    races.store(2, Ordering::Relaxed);
+    let r = a.serve(&racer, "r", edit1(100, &[(2, 21)], 7.0));
+    assert_eq!(r.unwrap_err().status, 409);
+    bumps += 2.0;
+    assert_eq!(price_b(&a), Some(WireValue::Number(20.0 + bumps)));
     // Five: three retries, then the refusal; nothing of the batch lands.
     races.store(5, Ordering::Relaxed);
     let r = a.serve(&racer, "r", edit1(101, &A25, 1.0)).unwrap_err();

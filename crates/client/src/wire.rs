@@ -308,7 +308,8 @@ pub struct CellEdit {
 
 /// `POST /v1/cells`: edits applied together, or not at all. A batch has no
 /// base version: when another writer moved the model, the authority reloads,
-/// checks every edit again and applies them, so cell edits never conflict.
+/// checks every edit again and applies them. A conflict (409) only when a
+/// cell of the batch was itself changed meanwhile.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EditReq {
     pub edits: Vec<CellEdit>,

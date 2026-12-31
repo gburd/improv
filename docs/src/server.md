@@ -74,9 +74,11 @@ formula error in the text sent (byte offsets), as the desktop's formula
 editor underlines it.
 
 **Versions** (`"version"` in every answer and event) are opaque strings:
-compare them for equality only. A cell edit never conflicts: when another
+compare them for equality only. A cell edit rarely conflicts: when another
 writer saved first, the server reloads, checks the edits again, and
-applies them. A structural change that races another writer's gets 409.
+applies them. It gets 409 only when a cell it sets was changed meanwhile,
+as SQL can do to a [bound table](#bound-postgres-tables). A structural
+change that races another writer's gets 409.
 
 **Undo** is per session: send `x-improv-session: <any id>` (one per
 window, up to 64 characters) with each write; without it a token's writes
@@ -201,6 +203,34 @@ reloads, so the next read shows that change and the next write builds on
 it. A write that races such a save (it lands between the server's load
 and its save) is refused with **409 Conflict**, writing nothing, and the
 cache is dropped, so a retry reloads and succeeds.
+
+A write saves the cells it names and no others, so it leaves alone
+whatever else changed in the store.
+
+### Bound Postgres tables
+
+SQL that writes a table a measure is bound to
+([Postgres](./postgres.md)) does not save the model, so
+`improv.model_version` stays where it was. How the server learns of the
+new rows depends on the database:
+
+- **With pg_improv 0.15 or later**, the server listens (on two connections
+  of its own) for the
+  [notification](./postgres.md#live-updates) pg_improv sends once it has
+  applied them, and reads the model again at the next request (or within
+  0.5 s while a change stream is open), at most once a second, or less
+  often when the model takes long to read. A change stream carries the
+  cells that differ and what they recalculated. Rows of a model in
+  `manual` mode are applied by `improv.recalc`, so they show after it.
+- **On a plain catalog**, with no pg_improv, nothing announces them. The
+  server shows the old values until some program saves the model, or
+  until an edit meets a changed row.
+
+Either way SQL's value is never overwritten unseen. A write of a cell
+whose row has changed since the server read it is refused with 409,
+writing nothing; the server then reads the model again, so the answer to
+the next request is current and the same write, sent again, goes through.
+An undo is such a write too.
 
 ## Limits
 

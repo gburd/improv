@@ -10,9 +10,10 @@
 //! per-session undo stacks.
 //!
 //! **Writes.** Every write is a load-check-save: when another writer moved
-//! the store, the model is reloaded first (cell edits then go through,
-//! checked against the fresh model: they never conflict); a structural
-//! edit whose save the store refuses is a conflict.
+//! the store, the model is reloaded first, and cell edits then go through,
+//! checked against the fresh model. A structural edit whose save the store
+//! refuses is a conflict, and so is an edit of a cell that changed under it:
+//! one bound to a Postgres table, whose row SQL changed since the load.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -30,10 +31,11 @@ use improv_core_model::{
 use improv_engine::session::{Edit, Engine, Snapshot};
 use improv_engine::{decode_coord, encode_coord, CellValue, CoordKey};
 use improv_nl_formula::{describe_formula, parse_nl_formula, NlContext};
-use improv_store::{ChangeSet, Store, StoreError};
+use improv_store::{is_postgres, ChangeSet, StoreError};
 
 use std::sync::Arc;
 
+use crate::kept::Kept;
 use crate::policy::{Access, Action, Gate, Open, Policy, Principal, Resource};
 
 /// Undo steps kept per session.
@@ -162,11 +164,11 @@ pub struct Authority {
     target: String,
     policy: Box<dyn Policy>,
     model: Model,
-    /// The store's high-water `model` is at.
-    tx: Option<i64>,
-    /// A store handle kept for the high-water check and saves; reopened
-    /// after an error.
-    store: Option<Store>,
+    /// The store, and the version of it `model` is at.
+    store: Kept,
+    /// Tells apart two models at one store version: rows of a bound table
+    /// changed between them ([`Authority::version`]). 0 until that can be.
+    rows: u64,
     engine: Option<Engine>,
     snapshot: Snapshot,
     log: VecDeque<Logged>,
@@ -195,8 +197,8 @@ impl Authority {
             target: target.to_owned(),
             policy,
             model: Model::new(),
-            tx: None,
-            store: None,
+            store: Kept::new(target),
+            rows: if is_postgres(target) { millis() } else { 0 },
             engine: None,
             snapshot: Snapshot::default(),
             log: VecDeque::new(),
@@ -206,54 +208,57 @@ impl Authority {
             loads: 0,
             probes: 0,
         };
-        a.reload().map_err(|r| r.body.error)?;
+        a.refresh().map_err(|r| r.body.error)?;
+        (a.probes, a.log) = (0, VecDeque::new());
         a.push_log(Some(Vec::new()));
         Ok(a)
     }
 
-    /// The model's version: opaque, compared for equality only.
+    /// The model's version: opaque, compared for equality only. The
+    /// store's own, and for a Postgres model when its bound rows were read
+    /// (they change without moving the store's), so a version from before a
+    /// restart is not taken for the current one.
     pub fn version(&self) -> String {
-        self.tx.map_or_else(|| "0".into(), |t| t.to_string())
-    }
-
-    fn store(&mut self) -> Answer<&mut Store> {
-        if self.store.is_none() {
-            self.store = Some(Store::open(&self.target).map_err(Refusal::from)?);
+        let tx = self.store.tx().unwrap_or(0);
+        match self.rows {
+            0 => tx.to_string(),
+            rows => format!("{tx}.{rows}"),
         }
-        Ok(self.store.as_mut().expect("opened above"))
     }
 
-    /// Reload when another writer moved the store; a no-op otherwise.
-    /// Another writer's change is logged as a reload: the authority does
-    /// not know which cells it touched.
+    /// Reload when another writer moved the store, or changed the rows of
+    /// a bound table; a no-op otherwise. Another writer's save is logged as
+    /// a reload, changed rows as the cells they are.
     pub fn refresh(&mut self) -> Answer<bool> {
         self.probes += 1;
-        let hw = match self.store()?.tx_high_water() {
-            Ok(hw) => hw,
-            Err(e) => {
-                self.store = None;
-                return Err(e.into());
-            }
-        };
-        if Some(hw) == self.tx {
+        if !self.store.moved()? {
             return Ok(false);
         }
-        self.reload()?;
-        self.push_log(None);
-        Ok(true)
-    }
-
-    fn reload(&mut self) -> Answer<()> {
-        let store = self.store()?;
-        let model = store.load_model().map_err(Refusal::from)?;
-        let tx = store.loaded_tx();
+        let before = self.store.tx();
+        let model = self.store.load()?;
         self.loads += 1;
-        if ChangeSet::between(&self.model, &model).structure {
-            self.structure_version = self.new_structure();
+        let changes = ChangeSet::between(&self.model, &model);
+        let same = self.store.tx() == before;
+        if same && changes.is_empty() {
+            return Ok(false);
+        }
+        if same {
+            self.rows = millis().max(self.rows + 1);
         }
         self.model = model;
-        self.tx = tx;
-        self.rebuild()
+        if same && !changes.structure {
+            let value = |k: &(MeasureId, Coordinate)| self.model.inputs.get(k).cloned();
+            let cells = changes.cells.into_iter();
+            let cells = cells.map(|k| (k.0, k.1.clone(), value(&k))).collect();
+            self.feed(cells)?;
+            return Ok(true);
+        }
+        if changes.structure {
+            self.structure_version = self.new_structure();
+        }
+        self.rebuild()?;
+        self.push_log(None);
+        Ok(true)
     }
 
     /// A version no structure has had.
@@ -546,8 +551,10 @@ impl Authority {
                 req.edits.len()
             )));
         }
-        // Another writer between our check and our save: reload, check
-        // again, retry. Cell edits never conflict (only structure does).
+        // Another writer came between our check and our save: reload, check
+        // again, retry. Not when what changed is a cell of this batch (SQL
+        // wrote the row it is bound to): the caller has not seen what it
+        // holds now, so they are told, and it is not overwritten.
         let mut tries = 0;
         let (before, after) = loop {
             let mut checked = Vec::with_capacity(req.edits.len());
@@ -557,7 +564,15 @@ impl Authority {
             match self.apply_cells(checked.clone()) {
                 Err(r) if r.status == 409 && tries < 3 => {
                     tries += 1;
+                    let cells = |m: &Model| -> Vec<Option<Value>> {
+                        let held = checked.iter().map(|(id, at, _)| (*id, at.clone()));
+                        held.map(|k| m.inputs.get(&k).cloned()).collect()
+                    };
+                    let seen = cells(&self.model);
                     self.refresh()?;
+                    if cells(&self.model) != seen {
+                        return Err(r);
+                    }
                 }
                 r => break (r?, checked),
             }
@@ -621,13 +636,17 @@ impl Authority {
             cells: edits.iter().map(|(m, at, _)| (*m, at.clone())).collect(),
             structure: false,
         };
-        let model = std::mem::take(&mut self.model);
-        let saved = self.save(&model, &changes);
-        self.model = model;
-        if let Err(r) = saved {
+        if let Err(e) = self.store.save(&self.model, &changes) {
             set_cells(&mut self.model, &before);
-            return Err(r);
+            return Err(e.into());
         }
+        self.feed(edits)?;
+        Ok(before)
+    }
+
+    /// Push `edits`, already in the model, through the engine, and log what
+    /// changed: them, and the cells they recalculated.
+    fn feed(&mut self, edits: Cells) -> Answer<()> {
         let mut changed: Vec<(MeasureId, CoordKey, Option<WireValue>)> = edits
             .iter()
             .map(|(m, at, v)| (*m, encode_coord(at), v.as_ref().map(WireValue::from_value)))
@@ -661,32 +680,12 @@ impl Authority {
                     eprintln!("engine: {e}; rebuilding");
                     self.rebuild()?;
                     self.push_log(None);
-                    return Ok(before);
+                    return Ok(());
                 }
             }
         }
         self.push_log(Some(changed));
-        Ok(before)
-    }
-
-    /// Save `model` over the store's current one. A conflict here (another
-    /// writer between our check and our save) is refused; the caller's
-    /// next request reloads.
-    fn save(&mut self, model: &Model, changes: &ChangeSet) -> Answer<()> {
-        let tx = self.tx;
-        let store = self.store()?;
-        store.set_loaded_tx(tx);
-        let r = store.save_changes(model, changes);
-        match r {
-            Ok(()) => {
-                self.tx = self.store.as_ref().and_then(Store::loaded_tx);
-                Ok(())
-            }
-            Err(e) => {
-                self.store = None;
-                Err(e.into())
-            }
-        }
+        Ok(())
     }
 
     // -- structure --------------------------------------------------------
@@ -768,7 +767,7 @@ impl Authority {
         }
         let (engine, snap) = build_engine(&candidate).map_err(Refusal::bad)?;
         let changes = ChangeSet::between(&self.model, &candidate);
-        self.save(&candidate, &changes)?;
+        self.store.save(&candidate, &changes)?;
         let mut previous = std::mem::replace(&mut self.model, candidate);
         self.structure_version = version;
         self.engine = engine;
@@ -1641,6 +1640,11 @@ fn names_category(e: &Expr, c: CategoryId) -> bool {
 
 fn next_id(ids: impl Iterator<Item = u32>) -> u32 {
     ids.max().map_or(1, |m| m + 1)
+}
+
+/// Milliseconds since 1970.
+fn millis() -> u64 {
+    chrono::Utc::now().timestamp_millis().unsigned_abs()
 }
 
 fn plural(n: usize, word: &str) -> String {

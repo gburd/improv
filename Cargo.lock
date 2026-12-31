@@ -3373,6 +3373,7 @@ dependencies = [
  "improv_policy",
  "improv_service",
  "improv_store",
+ "postgres",
  "rcgen",
  "rustls",
  "serde",

@@ -11,6 +11,7 @@
 
 pub mod authority;
 pub mod cedar;
+pub mod kept;
 pub mod local;
 pub mod policy;
 

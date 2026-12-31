@@ -1,11 +1,10 @@
 //! `improv-server`: a small JSON HTTP API over an Improv model store.
 //!
 //! The (blocking SQLite-backed) Mentat store is opened inside `spawn_blocking`
-//! and never shared across tasks. The loaded model is cached in [`AppState`]
-//! and replaced on every write this process makes (API or scheduler). Each
-//! read first checks the store's high-water mark (one cheap query on a kept
-//! probe handle) and reloads when another process has written since, so reads
-//! cost one store load per write, from any writer, not per request.
+//! and never shared across tasks. The loaded model is kept in [`Older`], with
+//! the store handle it came through. Each read first asks that handle whether
+//! the store moved (one cheap query) and reloads when it did, so reads cost
+//! one store load per write, from any writer, not per request.
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 // The attribute is only used inside #[cfg(test)] modules, so non-test
 // coverage builds would otherwise warn that the feature is unused.
@@ -42,7 +41,8 @@ use improv_engine::session::{input_cell, Edit, Engine};
 use improv_engine::{decode_coord, encode_coord, CoordKey};
 use improv_nl_formula::{describe_formula, parse_nl_formula, NlContext};
 use improv_service::authority::{cell_value, writable};
-use improv_store::{Store, StoreError};
+use improv_service::kept::Kept;
+use improv_store::{ChangeSet, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use tower::ServiceBuilder;
@@ -344,15 +344,10 @@ pub struct AppState {
     /// Held across every load-modify-save of the store (API writes and the
     /// scheduler), so concurrent writers cannot lose each other's updates (S12).
     write_lock: tokio::sync::Mutex<()>,
-    /// The loaded model, `None` until first read or after invalidation (P4).
-    cache: tokio::sync::RwLock<Option<Arc<Model>>>,
-    /// The store high-water `cache` was loaded/saved at; a save from a stale
-    /// cache (another process wrote since) is refused with 409. Changed only
-    /// with the `cache` write lock held, so a `cache` reader sees a matching pair.
-    loaded_tx: std::sync::Mutex<Option<i64>>,
-    /// A store handle kept open for the per-request high-water check (H9):
-    /// opened on first use, dropped after an error so the next check reconnects.
-    probe: std::sync::Mutex<Option<Store>>,
+    /// The model as the routes outside [`gui`] read and write it. Locked on
+    /// blocking threads only.
+    // shortcut: one handle serializes the checks; pool them if reads contend.
+    older: std::sync::Mutex<Older>,
     /// Request body cap in bytes.
     max_body: usize,
     /// Most change streams open at once (`IMPROV_MAX_STREAMS`).
@@ -373,9 +368,89 @@ pub struct AppState {
     /// The model's stored Cedar policies, for the routes outside
     /// [`gui`]: the same store, read the same way, but its own sessions.
     policy: improv_service::cedar::CedarPolicy,
-    /// Store loads performed, so tests can check the cache.
+}
+
+/// The older routes' copy of the model, with the store it came through.
+struct Older {
+    kept: Kept,
+    /// The copy, `None` until first read and after a failed save.
+    model: Option<Held>,
+    /// How many copies there have been: the next one's version.
+    versions: u64,
+    /// Store loads performed, so tests can check the copy is reused.
     #[cfg(test)]
-    loads: AtomicU64,
+    loads: u64,
+}
+
+/// One copy of the model. `version` names it, for the policies' sessions and
+/// for a save: the store's own does not move with a bound table's rows.
+#[derive(Clone)]
+struct Held {
+    model: Arc<Model>,
+    version: u64,
+}
+
+impl std::ops::Deref for Held {
+    type Target = Arc<Model>;
+    fn deref(&self) -> &Arc<Model> {
+        &self.model
+    }
+}
+
+impl Older {
+    fn hold(&mut self, model: Model) -> Held {
+        self.versions += 1;
+        let held = Held {
+            model: Arc::new(model),
+            version: self.versions,
+        };
+        self.model = Some(held.clone());
+        held
+    }
+
+    /// The model now: the copy, or a new one when the store moved (H9).
+    fn current(&mut self) -> Result<Held, StoreError> {
+        if let Some(held) = self.model.clone() {
+            if !self.kept.moved()? {
+                return Ok(held);
+            }
+        }
+        #[cfg(test)]
+        {
+            self.loads += 1;
+        }
+        let model = self.kept.load()?;
+        Ok(self.hold(model))
+    }
+
+    /// Set `cells`, which were checked against `base`, and save them alone.
+    /// A conflict when `base` is no longer the copy, or the store refuses.
+    fn save(
+        &mut self,
+        base: &Held,
+        cells: &[(MeasureId, Coordinate, Option<Value>)],
+    ) -> Result<Held, StoreError> {
+        let held = self.model.take();
+        if held.is_none_or(|h| h.version != base.version) {
+            return Err(StoreError::Conflict(
+                "the model was changed by another writer; reload and retry".into(),
+            ));
+        }
+        let mut model = Model::clone(base);
+        for (mid, at, value) in cells {
+            let key = (*mid, at.clone());
+            match value {
+                Some(v) => model.inputs.insert(key, v.clone()),
+                None => model.inputs.remove(&key),
+            };
+        }
+        let changes = ChangeSet {
+            cells: (cells.iter().map(|(m, at, _)| (*m, at.clone()))).collect(),
+            structure: false,
+        };
+        self.kept.save(&model, &changes)?;
+        Ok(self.hold(model))
+    }
 }
 
 impl AppState {
@@ -385,13 +460,18 @@ impl AppState {
         AppState {
             model_label: model_label(&db_path),
             policy,
+            older: std::sync::Mutex::new(Older {
+                kept: Kept::new(&db_path),
+                model: None,
+                versions: 0,
+                #[cfg(test)]
+                loads: 0,
+            }),
             db_path,
             auth,
             scheduler_status,
             write_lock: tokio::sync::Mutex::new(()),
-            cache: tokio::sync::RwLock::new(None),
-            loaded_tx: std::sync::Mutex::new(None),
-            probe: std::sync::Mutex::new(None),
+
             max_body: MAX_BODY_BYTES,
             max_streams: gui::MAX_STREAMS,
             request_timeout: REQUEST_TIMEOUT,
@@ -400,8 +480,6 @@ impl AppState {
             static_dir: None,
             cors_origins: Vec::new(),
             gui: gui::Gui::default(),
-            #[cfg(test)]
-            loads: AtomicU64::new(0),
         }
     }
 
@@ -1136,116 +1214,53 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// The store's high-water mark, read on the kept probe handle on a blocking
-/// thread: Mentat's newest transaction, Postgres's `improv.model_version`.
-// shortcut: one probe handle serializes the checks; pool them if reads contend.
-async fn store_high_water(state: &Arc<AppState>) -> Result<i64, ApiError> {
+/// Run `f` on the older routes' copy of the model, on a blocking thread.
+async fn older(
+    state: &Arc<AppState>,
+    f: impl FnOnce(&mut Older) -> Result<Held, StoreError> + Send + 'static,
+) -> Result<Held, ApiError> {
     let st = state.clone();
     tokio::task::spawn_blocking(move || {
-        let mut probe = st.probe.lock().unwrap_or_else(PoisonError::into_inner);
-        if probe.is_none() {
-            *probe = Some(Store::open(&st.db_path)?);
-        }
-        let hw = probe.as_mut().map(Store::tx_high_water).unwrap_or(Ok(0));
-        if hw.is_err() {
-            *probe = None;
-        }
-        hw
+        f(&mut st.older.lock().unwrap_or_else(PoisonError::into_inner))
     })
     .await
     .map_err(|e| ApiError::Internal(format!("task join: {e}")))?
-    .map_err(|e| ApiError::Internal(e.to_string()))
-}
-
-/// The current model: the cached copy while the store's high-water still
-/// matches it, else one load from the store on a blocking thread (H9: another
-/// process's write shows up on the next request). The cache write lock is held
-/// across the load, so a concurrent writer's [`save_model`] replaces it only
-/// after a stale load lands.
-async fn load_model(state: &Arc<AppState>) -> Result<Arc<Model>, ApiError> {
-    // `None`: nothing was cached, so any copy cached since is new enough.
-    let cached = state.cache.read().await.is_some();
-    let hw = match cached {
-        true => Some(store_high_water(state).await?),
-        false => None,
-    };
-    let fresh = |cache: &Option<Arc<Model>>| {
-        let tx = *state.loaded_tx.lock().unwrap();
-        cache.clone().filter(|_| hw.is_none() || hw == tx)
-    };
-    if let Some(m) = fresh(&*state.cache.read().await) {
-        return Ok(m);
-    }
-    let mut cache = state.cache.write().await;
-    if let Some(m) = fresh(&cache) {
-        return Ok(m);
-    }
-    #[cfg(test)]
-    state.loads.fetch_add(1, Ordering::Relaxed);
-    let path = state.db_path.clone();
-    let (model, tx) = tokio::task::spawn_blocking(move || {
-        let mut store = Store::open(&path).map_err(|e| e.to_string())?;
-        let model = store.load_model().map_err(|e| e.to_string())?;
-        Ok((model, store.loaded_tx()))
+    .map_err(|e| match e {
+        StoreError::Conflict(_) => ApiError::Conflict(e.to_string()),
+        e => ApiError::Internal(e.to_string()),
     })
-    .await
-    .map_err(|e| ApiError::Internal(format!("task join: {e}")))?
-    .map_err(ApiError::Internal)?;
-    let model = Arc::new(model);
-    *state.loaded_tx.lock().unwrap() = tx;
-    *cache = Some(model.clone());
-    Ok(model)
 }
 
-/// Save the model on a blocking thread and make it the cached copy. Call with
+/// The current model: [`Older::current`].
+async fn load_model(state: &Arc<AppState>) -> Result<Held, ApiError> {
+    older(state, Older::current).await
+}
+
+/// Set and save cells checked against `base`: [`Older::save`]. Call with
 /// `write_lock` held.
-async fn save_model(state: &Arc<AppState>, model: Model) -> Result<Arc<Model>, ApiError> {
-    let path = state.db_path.clone();
-    let base = *state.loaded_tx.lock().unwrap();
-    let saved = tokio::task::spawn_blocking(move || {
-        let mut store = Store::open(&path)?;
-        store.set_loaded_tx(base);
-        store.save_model(&model)?;
-        Ok((model, store.loaded_tx()))
-    })
-    .await
-    .map_err(|e| ApiError::Internal(format!("task join: {e}")))?;
-    let (model, tx) = match saved {
-        Ok(v) => v,
-        Err(e @ StoreError::Conflict(_)) => {
-            // Drop the stale cache so the client's retry reloads.
-            *state.cache.write().await = None;
-            return Err(ApiError::Conflict(e.to_string()));
-        }
-        Err(e) => return Err(ApiError::Internal(e.to_string())),
-    };
-    let model = Arc::new(model);
-    let mut cache = state.cache.write().await;
-    *state.loaded_tx.lock().unwrap() = tx;
-    *cache = Some(model.clone());
-    Ok(model)
+async fn save_cells(
+    state: &Arc<AppState>,
+    base: Held,
+    cells: Vec<(MeasureId, Coordinate, Option<Value>)>,
+) -> Result<Held, ApiError> {
+    older(state, move |o| o.save(&base, &cells)).await
 }
 
-/// The caller's decisions over `model` (the cached copy [`load_model`]
-/// returned), and refuse the request outright when the policies do not
-/// let it open the model. Sessions are keyed by the store's high-water,
-/// so a structure change (any save) makes new ones. In `spawn_blocking`:
-/// the policy reads the store, and a blocking `postgres::Client` must not
-/// run on the async runtime.
+/// The caller's decisions over `model` (what [`load_model`] returned), and
+/// refuse the request outright when the policies do not let it open the
+/// model. Sessions are keyed by the copy's version, so a structure change
+/// (any load or save) makes new ones. In `spawn_blocking`: the policy reads
+/// the store, and a blocking `postgres::Client` must not run on the async
+/// runtime.
 async fn access(
     state: &Arc<AppState>,
-    model: &Arc<Model>,
+    model: &Held,
     caller: &Caller,
 ) -> Result<Arc<dyn improv_service::policy::Access>, ApiError> {
     let (state, model, who) = (state.clone(), model.clone(), caller.principal());
     tokio::task::spawn_blocking(move || {
         use improv_service::policy::Policy;
-        let tx = state
-            .loaded_tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .unwrap_or(0);
-        let access = state.policy.session(&model, tx as u64, &who);
+        let access = state.policy.session(&model, model.version, &who);
         let gate = improv_service::policy::Gate {
             access: &*access,
             model: &model,
@@ -1390,7 +1405,7 @@ async fn get_model(
                 .into(),
         ));
     }
-    Ok(Json(&*model).into_response())
+    Ok(Json(&**model).into_response())
 }
 
 #[derive(Serialize)]
@@ -1563,16 +1578,7 @@ async fn eval_measure(
     // Persist first (so a persisted edit is durable even if the caller only
     // wants the side effect); the engine below then sees the same values.
     if req.persist {
-        let mut updated = (*model).clone();
-        for (mid, coord, value) in &cells {
-            match value {
-                Some(v) => updated.set_input(*mid, coord.clone(), v.clone()),
-                None => {
-                    updated.inputs.remove(&(*mid, coord.clone()));
-                }
-            }
-        }
-        model = save_model(&state, updated).await?;
+        model = save_cells(&state, model, cells.clone()).await?;
     }
     drop(write);
 
@@ -1711,11 +1717,7 @@ async fn set_cell(
     if value.is_ok() {
         check_cell(&g, mid, &req.coord, true, ApiError::NotFound)?;
     }
-    let mut model = (*model).clone();
-    if let Some(v) = value? {
-        model.set_input(mid, req.coord, v);
-    }
-    save_model(&state, model).await?;
+    save_cells(&state, model.clone(), vec![(mid, req.coord, value?)]).await?;
 
     Ok(Json(json!({ "ok": true })))
 }
@@ -2373,7 +2375,12 @@ pub(crate) mod tests {
         other_process_sets_price_b(p.to_str().unwrap(), 77.0);
         assert_eq!(get_price_b(&app).await, Some(77.0));
         assert_eq!(get_price_b(&app).await, Some(77.0));
-        assert_eq!(state.loads.load(Ordering::Relaxed), 2, "one reload");
+        assert_eq!(loads(&state), 2, "one reload");
+    }
+
+    /// How often the older routes loaded the model.
+    fn loads(state: &AppState) -> u64 {
+        state.older.lock().unwrap().loads
     }
 
     /// The same against the Postgres store (live: needs `IMPROV_TEST_PG`).
@@ -2394,7 +2401,7 @@ pub(crate) mod tests {
         other_process_sets_price_b(&url, 77.0);
         assert_eq!(rt.block_on(get_price_b(&app)), Some(77.0));
         assert_eq!(rt.block_on(get_price_b(&app)), Some(77.0));
-        assert_eq!(state.loads.load(Ordering::Relaxed), 2, "one reload");
+        assert_eq!(loads(&state), 2, "one reload");
     }
 
     /// `IMPROV_TEST_PG` (a URL or a `key=value` DSN) as a `postgres://` URL.
@@ -2422,6 +2429,156 @@ pub(crate) mod tests {
             },
             get("dbname")
         ))
+    }
+
+    /// The revenue model in the test database, its Price bound to a table
+    /// (WidgetA 10, WidgetB 20), both named `name` and this process: the
+    /// model's URL, the table and a connection to change it with. `None`
+    /// without `IMPROV_TEST_PG`.
+    fn bound_price(name: &str) -> Option<(String, String, postgres::Client)> {
+        let db = pg_url()?;
+        let t = format!("{name}_{}", std::process::id());
+        let url = format!("{db}?model={t}");
+        (Store::open(&url).unwrap())
+            .save_model(&revenue_model())
+            .unwrap();
+        let mut sql = postgres::Client::connect(&db, postgres::NoTls).unwrap();
+        sql.batch_execute(&format!(
+            "DROP TABLE IF EXISTS {t};
+             CREATE TABLE {t}(product text PRIMARY KEY, price float8);
+             INSERT INTO {t} VALUES ('WidgetA', 10), ('WidgetB', 20);
+             DELETE FROM improv.cell c USING improv.model m
+               WHERE m.id = c.model_id AND m.name = '{t}' AND measure_id = 100;
+             INSERT INTO improv.binding(model_id, measure_id, rel, value_col, dim_cols)
+               SELECT id, 100, '{t}'::regclass, 'price', '{{\"Product\": \"product\"}}'
+               FROM improv.model WHERE name = '{t}';"
+        ))
+        .unwrap();
+        Some((url, t, sql))
+    }
+
+    /// `t`'s prices, WidgetA's first.
+    fn prices(sql: &mut postgres::Client, t: &str) -> Vec<f64> {
+        let q = format!("SELECT price FROM {t} ORDER BY product");
+        let rows = sql.query(&q, &[]).unwrap();
+        rows.iter().map(|r| r.get(0)).collect()
+    }
+
+    /// A write through the older routes saves its cells and no others: rows
+    /// SQL changed in a bound table since the server read them keep what SQL
+    /// wrote. A write of such a cell is refused once, as a conflict, and
+    /// the reload that follows lets the next one through.
+    #[test]
+    fn an_older_write_leaves_a_bound_tables_other_rows() {
+        let Some((url, t, mut sql)) = bound_price("server_older") else {
+            return;
+        };
+        let state = Arc::new(AppState::new(url, Auth::Disabled, None));
+        let app = app(state.clone());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        assert_eq!(rt.block_on(get_price_b(&app)), Some(20.0));
+        sql.batch_execute(&format!(
+            "UPDATE {t} SET price = 99 WHERE product = 'WidgetA';
+             UPDATE {t} SET price = 88 WHERE product = 'WidgetB'"
+        ))
+        .unwrap();
+        let post = |uri: &str, body: JsonValue| {
+            let resp = app.clone().oneshot(post_cell(uri, body, None));
+            rt.block_on(resp).unwrap().status().as_u16()
+        };
+        let quantity = json!({"coord": {"dims": {"1": 10, "2": 20}}, "value": 5});
+        assert_eq!(post("/v1/measures/101/cells", quantity), 200);
+        assert_eq!(prices(&mut sql, &t), [99.0, 88.0]);
+        let edit = json!([{"measure": 101, "coord": [[1, 10], [2, 21]], "value": 6}]);
+        let eval = json!({"edits": edit, "persist": true});
+        assert_eq!(post("/v1/measures/102/eval", eval), 200);
+        assert_eq!(prices(&mut sql, &t), [99.0, 88.0]);
+        let price = json!({"coord": {"dims": {"2": 20}}, "value": 11});
+        assert_eq!(post("/v1/measures/100/cells", price.clone()), 409);
+        assert_eq!(prices(&mut sql, &t), [99.0, 88.0]);
+        assert_eq!(rt.block_on(get_price_b(&app)), Some(88.0));
+        assert_eq!(post("/v1/measures/100/cells", price), 200);
+        assert_eq!(prices(&mut sql, &t), [11.0, 88.0]);
+    }
+
+    /// The GUI routes' authority over a bound table SQL writes too. An edit
+    /// or an undo of a row SQL changed is a conflict, not an overwrite, and
+    /// the server then has SQL's values. On a database that notifies (as
+    /// pg_improv does; stood in for here) it takes changed rows in without
+    /// being asked for them, and its change log names them.
+    #[test]
+    fn sql_on_a_bound_table_is_seen_and_not_overwritten() {
+        use improv_client::wire::{self, CellEdit, EditReq};
+        use improv_service::authority::Authority;
+        let Some((url, t, mut sql)) = bound_price("server_gui") else {
+            return;
+        };
+        let ann = improv_policy::Principal::user("ann");
+        let set = |sql: &mut postgres::Client, product: &str, v: f64| {
+            let q = format!("UPDATE {t} SET price = $1 WHERE product = $2");
+            sql.execute(&q, &[&v, &product]).unwrap();
+        };
+        let edit_a = |v: f64| {
+            let edits = vec![CellEdit {
+                measure: 100,
+                at: vec![(2, 20)],
+                value: Some(WireValue::Number(v)),
+            }];
+            wire::Request::Edit(EditReq { edits })
+        };
+        let shown = |a: &Authority, m: u32| -> Vec<WireValue> {
+            let w = a.window(&ann, m, &Default::default()).unwrap();
+            w.cells.into_iter().map(|c| c.value).collect()
+        };
+        let n = WireValue::Number;
+        let mut a = Authority::open(&url).unwrap();
+        set(&mut sql, "WidgetA", 55.0);
+        let r = a.serve(&ann, "s", edit_a(11.0)).unwrap_err();
+        assert_eq!(r.status, 409, "{}", r.body.error);
+        assert_eq!(prices(&mut sql, &t), [55.0, 20.0]);
+        assert_eq!(shown(&a, 100), [n(55.0), n(20.0)]);
+        assert_eq!(shown(&a, 102)[0], n(5500.0), "recalculated");
+        a.serve(&ann, "s", edit_a(11.0)).unwrap();
+        assert_eq!(prices(&mut sql, &t), [11.0, 20.0]);
+        set(&mut sql, "WidgetA", 56.0);
+        let r = a.serve(&ann, "s", wire::Request::Undo).unwrap_err();
+        assert_eq!(r.status, 409, "{}", r.body.error);
+        assert_eq!(prices(&mut sql, &t), [56.0, 20.0]);
+
+        // A database that notifies: the trigger says so to a new listener.
+        let has = "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'version_moved')";
+        let has: bool = sql.query_one(has, &[]).unwrap().get(0);
+        if !has {
+            sql.batch_execute(
+                "CREATE FUNCTION public.improv_test_server_moved() RETURNS trigger
+                   LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+                 CREATE TRIGGER version_moved AFTER UPDATE ON improv.model_version
+                   FOR EACH ROW EXECUTE FUNCTION public.improv_test_server_moved();",
+            )
+            .unwrap();
+        }
+        let mut a = Authority::open(&url).unwrap();
+        if !has {
+            sql.batch_execute("DROP FUNCTION public.improv_test_server_moved() CASCADE")
+                .unwrap();
+        }
+        let before = a.version();
+        set(&mut sql, "WidgetB", 30.0);
+        sql.batch_execute(&format!(
+            "SELECT pg_notify('improv_' || m.id, v.tx || '.7') FROM improv.model m \
+             JOIN improv.model_version v ON v.model_id = m.id WHERE m.name = '{t}'"
+        ))
+        .unwrap();
+        let seen = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            a.refresh().unwrap()
+        });
+        assert!(seen, "the changed row came in");
+        assert_eq!(shown(&a, 100), [n(56.0), n(30.0)]);
+        let c = a.changes_since(&ann, &before).unwrap();
+        let at: Vec<u32> = c.cells.iter().map(|c| c.measure).collect();
+        assert_eq!((c.reload, at), (false, vec![100, 102, 102]));
+        assert!(!a.refresh().unwrap(), "once");
     }
 
     /// A write after another process's change starts from that change (the
@@ -2458,19 +2615,23 @@ pub(crate) mod tests {
         ));
         let model = load_model(&state).await.ok().unwrap();
         other_process_sets_price_b(p.to_str().unwrap(), 77.0);
-        let err = save_model(&state, (*model).clone()).await.err().unwrap();
-        let resp = err.into_response();
-        assert_eq!(resp.status(), StatusCode::CONFLICT);
-        assert!(body_json(resp).await["error"]
-            .as_str()
-            .unwrap()
-            .contains("reload"));
-        assert!(state.cache.read().await.is_none(), "stale cache dropped");
-        let m = load_model(&state).await.ok().unwrap();
-        assert_eq!(
-            m.input(MeasureId(100), &price_b()),
-            Some(&Value::Number(77.0))
-        );
+        // Refused by the store, then (a reader has reloaded since the cells
+        // were checked) by the copy: either way nothing is written.
+        for _ in 0..2 {
+            let cells = vec![(MeasureId(100), price_b(), Some(Value::Number(1.0)))];
+            let err = save_cells(&state, model.clone(), cells).await.err();
+            let resp = err.unwrap().into_response();
+            assert_eq!(resp.status(), StatusCode::CONFLICT);
+            assert!(body_json(resp).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("reload"));
+            let m = load_model(&state).await.ok().unwrap();
+            assert_eq!(
+                m.input(MeasureId(100), &price_b()),
+                Some(&Value::Number(77.0))
+            );
+        }
     }
 
     #[tokio::test]
@@ -3162,7 +3323,7 @@ pub(crate) mod tests {
             let resp = app.clone().oneshot(get(uri)).await.unwrap();
             assert_eq!(resp.status(), StatusCode::OK);
         }
-        assert_eq!(state.loads.load(Ordering::Relaxed), 1, "two GETs, one load");
+        assert_eq!(loads(&state), 1, "two GETs, one load");
 
         // A write replaces the cache: the next read sees it without reloading.
         let body = json!({"coord": {"dims": {"2": 20}}, "value": 42.0});
@@ -3173,7 +3334,7 @@ pub(crate) mod tests {
         let resp = app.oneshot(get("/measures/100/values")).await.unwrap();
         let cells = body_json(resp).await;
         assert!(cells.as_array().unwrap().iter().any(|c| c["value"] == 42.0));
-        assert_eq!(state.loads.load(Ordering::Relaxed), 1);
+        assert_eq!(loads(&state), 1);
     }
 
     fn names(auth: &Auth) -> Vec<(String, Scope)> {
