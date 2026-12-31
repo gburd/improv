@@ -267,12 +267,16 @@ An undo is such a write too.
 | Requests a minute, per caller | 600 (429 above, with `Retry-After`) | `IMPROV_RATE_LIMIT` (0 turns it off) |
 | Edits per `/eval` or `/cells` | 10,000 (400 above) | |
 | Cells per `/window` | 200,000 (400 above) | |
+| A new name (category, item, measure, LAMBDA, view) | 500 characters (400 above) | |
 | Request time | 30 s (408), including time queued for a slot; a write that has begun by then is finished and answered instead | |
 | Requests in flight | 64; the rest queue. `/health` and `/openapi.json` take no slot | |
 | Header read | 10 s | `IMPROV_HEADER_TIMEOUT_MS` |
 | Response unread | 60 s in which the client takes none of it; the connection is then closed | |
 | Connections open | the change streams' total plus 256, so 512; one address at most 128 fewer, so 384. One past either is closed unanswered | `IMPROV_MAX_STREAMS` moves both |
 | Change streams open (`/v1/changes`) | 256 in all, 8 per caller (429 above) | `IMPROV_MAX_STREAMS` (the total) |
+
+A name longer than 500 characters that a model already has (from a CSV
+import, say) stays, and what it names can still be edited and renamed.
 
 The rate limit is a token bucket per token name. A request without a valid
 token (and every request in open mode) is counted against the client's IP

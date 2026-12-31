@@ -2703,3 +2703,93 @@ fn a_window_whose_size_overflows_is_refused() {
         r.body.error
     );
 }
+
+/// Every request that names something takes at most 500 characters. What
+/// has a longer name already can still be changed, and a long misspelled
+/// name in a formula is refused at once: everyone waits meanwhile.
+#[test]
+fn names_have_a_length_limit_and_longer_ones_stay_editable() {
+    let huge = "H".repeat(200_000);
+    let mut m = revenue_model();
+    m.measures.get_mut(&MeasureId(100)).unwrap().name = Name(huge.clone());
+    m.add_category(CategoryId(3), huge.clone() + "C");
+    m.add_item(ItemId(30), CategoryId(3), huge.clone());
+    let path = temp_path("names.db");
+    improv_store::Store::open(&path)
+        .unwrap()
+        .save_model(&m)
+        .unwrap();
+    let mut a = Authority::open(&path).unwrap();
+    let define = |text: String| {
+        Request::Define(DefineReq {
+            definition: Some(text),
+            ..Default::default()
+        })
+    };
+    let name = |n: &str| NameReq { name: n.into() };
+    let input = |n: &str| {
+        Request::Define(DefineReq {
+            name: Some(n.into()),
+            ..Default::default()
+        })
+    };
+    let rename = |n: &str| UpdateMeasureReq {
+        name: Some(n.into()),
+        ..Default::default()
+    };
+    let view = |n: Option<&str>| ViewReq {
+        name: n.map(str::to_owned),
+        matrices: Some(vec![MatrixPlacement::new(MeasureId(101))]),
+    };
+    let requests = |n: &str| {
+        [
+            Request::AddCategory(name(&format!("a{n}"))),
+            Request::RenameCategory(1, name(&format!("b{n}"))),
+            Request::AddItem(1, name(&format!("c{n}"))),
+            Request::RenameItem(10, name(&format!("d{n}"))),
+            input(&format!("e{n}")),
+            define(format!("f{n} = Quantity * 2")),
+            define(format!("g{n} = LAMBDA(x, x * 2)")),
+            Request::UpdateMeasure(101, rename(&format!("h{n}"))),
+            Request::SaveView(view(Some(&format!("i{n}")))),
+        ]
+    };
+    for req in requests(&"N".repeat(500)) {
+        let what: String = format!("{req:?}").chars().take(30).collect();
+        let r = a.serve(&ann(), "s1", req).expect_err(&what);
+        assert_eq!(
+            (r.status, r.body.error.as_str()),
+            (400, "a name of 501 characters; at most 500"),
+            "{what}"
+        );
+    }
+    // 500 characters fit everywhere, of two bytes each too.
+    for req in requests(&"é".repeat(499)) {
+        done(&mut a, req);
+    }
+    let v = a.structure(&ann()).views[0].id.0;
+    let r = refused(&mut a, Request::UpdateView(v, view(Some(&"N".repeat(501)))));
+    assert_eq!(r.body.error, "a name of 501 characters; at most 500");
+    done(&mut a, Request::UpdateView(v, view(None)));
+
+    // What the 200,000 characters name is still edited, and renamed.
+    let mut same = rename(&huge);
+    same.format = Some(Some(NumberFormat::default()));
+    done(&mut a, Request::UpdateMeasure(100, same));
+    done(&mut a, Request::AddItem(3, name("short")));
+    let set = CellEdit {
+        measure: 100,
+        at: vec![(2, 20)],
+        value: Some(WireValue::Number(7.0)),
+    };
+    done(&mut a, Request::Edit(EditReq { edits: vec![set] }));
+
+    let (told, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = refused(&mut a, define(format!("X = {}", "M".repeat(200_000))));
+        told.send(r.body.diagnostic.unwrap().hint).unwrap();
+        done(&mut a, Request::UpdateMeasure(100, rename("Price")));
+    });
+    let hint = wait.recv_timeout(std::time::Duration::from_secs(20));
+    assert_eq!(hint, Ok(None));
+}

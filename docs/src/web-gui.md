@@ -97,6 +97,8 @@ name](./server.md#without-tokens).
   change (an added item, a deleted measure) is refused when someone else
   has changed the structure since; cells they edited are kept. The server
   keeps the last 100 steps, fewer when they are very large.
+- **Names** of categories, items, measures and views have at most 500
+  characters.
 - **Live updates.** The page reads the server's change stream
   (`GET /v1/changes`). An edit in another browser, the CLI or the desktop
   GUI shows within a fraction of a second (about 0.1 s measured on one

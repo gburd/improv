@@ -7,6 +7,11 @@
 use improv_core_model::{functions, Model, ParseError};
 use std::ops::Range;
 
+/// The longest word a "did you mean" is looked for.  Comparing two names
+/// takes time in proportion to both lengths, for every name in the model,
+/// and a server makes everyone wait for it.
+const MAX_HINTED: usize = 100;
+
 /// An error located in a formula's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -121,7 +126,7 @@ fn unknown_measure(model: &Model, name: &str) -> Option<String> {
     }
     let measures = model.measures.values().map(|m| m.name.0.as_str());
     let mut near = closest(name, measures);
-    if near.is_empty() {
+    if near.is_empty() && name.len() <= MAX_HINTED {
         near = functions::closest(name, 3)
             .into_iter()
             .map(|n| format!("{n}(…)"))
@@ -145,12 +150,20 @@ fn did_you_mean(near: Vec<String>) -> Option<String> {
 }
 
 /// Up to three of `names` nearest `word` by edit distance (ignoring case),
-/// within a third of its length (at least 2), nearest first.
+/// within a third of its length (at least 2), nearest first.  None for a
+/// word longer than [`MAX_HINTED`].
 fn closest<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let w = word.to_lowercase();
-    let limit = (w.chars().count() / 3).max(2);
+    let len = w.chars().count();
+    if len > MAX_HINTED {
+        return Vec::new();
+    }
+    let limit = (len / 3).max(2);
     let mut scored: Vec<(usize, &str)> = names
-        .map(|n| (functions::edit_distance(&w, &n.to_lowercase()), n))
+        .map(|n| (n.to_lowercase(), n))
+        // As far apart as their lengths, at least.
+        .filter(|(low, _)| low.chars().count().abs_diff(len) <= limit)
+        .map(|(low, n)| (functions::edit_distance(&w, &low), n))
         .filter(|&(d, _)| d <= limit)
         .collect();
     scored.sort();
@@ -204,11 +217,6 @@ pub fn token_at(text: &str, pos: usize) -> Option<Range<usize>> {
     Some(pos..pos + len)
 }
 
-/// Whether byte `i` of `text` is inside a `"string"`.
-fn in_string(text: &str, i: usize) -> bool {
-    text[..i].matches('"').count() % 2 == 1
-}
-
 /// Every whole-word occurrence of `name` in `text` outside strings
 /// (ignoring ASCII case when `nocase`).
 fn occurrences<'a>(
@@ -216,8 +224,11 @@ fn occurrences<'a>(
     name: &'a str,
     nocase: bool,
 ) -> impl Iterator<Item = Range<usize>> + 'a {
-    text.char_indices().filter_map(move |(i, _)| {
-        let s = text.get(i..i + name.len())?;
+    let mut in_string = false;
+    text.char_indices().filter_map(move |(i, c)| {
+        let quoted = in_string;
+        in_string ^= c == '"';
+        let s = text.get(i..i + name.len()).filter(|_| !quoted)?;
         let same = if nocase {
             s.eq_ignore_ascii_case(name)
         } else {
@@ -228,7 +239,7 @@ fn occurrences<'a>(
             .chars()
             .next()
             .is_none_or(|c| !ident_char(c));
-        (same && before && after && !in_string(text, i)).then_some(i..i + name.len())
+        (same && before && after).then_some(i..i + name.len())
     })
 }
 
@@ -269,13 +280,10 @@ fn mentioned_span(model: &Model, text: &str, message: &str) -> Option<Range<usiz
         if name.is_empty() {
             continue;
         }
-        let (Some(at), Some(r)) = (
-            occurrences(message, name, false).next(),
-            occurrences(text, name, false).next(),
-        ) else {
-            continue;
-        };
-        named.push((at.start, r));
+        // The message first: it is short, and rules out nearly all of them.
+        let at = occurrences(message, name, false).next();
+        let place = at.and_then(|at| Some((at.start, occurrences(text, name, false).next()?)));
+        named.extend(place);
     }
     for word in message.split(|c: char| !ident_char(c)) {
         // `word` is a slice of `message`: its offset is exact.
@@ -359,6 +367,31 @@ mod tests {
         );
         // Nothing near: no hint.
         assert_eq!(diag("Zzzzzzzzzz + 1").hint, None);
+    }
+
+    /// A megabyte of formula must not take minutes to complain about: a
+    /// server holds the model for everyone while it writes the message.
+    #[test]
+    fn a_long_formula_is_diagnosed_at_once() {
+        let mut m = model();
+        for (id, name) in [(200, "N".repeat(200_000)), (201, "A".into())] {
+            let mut x = m.measures[&MeasureId(100)].clone();
+            (x.id, x.name) = (MeasureId(id), Name(name));
+            m.add_measure(x);
+        }
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let word = "M".repeat(200_000);
+            let e = parser::parse_expr(&m, &word).unwrap_err();
+            done.send(parse_error(&m, &word, &e).hint).unwrap();
+            let text = format!("Price & \"{}\"", "A ".repeat(500_000));
+            let d = compile_error(&m, &text, "A is a number and Price is one");
+            done.send(d.span.map(|r| text[r].to_string())).unwrap();
+        });
+        let limit = std::time::Duration::from_secs(20);
+        assert_eq!(wait.recv_timeout(limit), Ok(None), "a misspelled name");
+        let marked = Ok(Some("Price".into()));
+        assert_eq!(wait.recv_timeout(limit), marked, "a name in a string");
     }
 
     /// The parser names the closest functions itself; no hint repeats it.

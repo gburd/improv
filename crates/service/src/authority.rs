@@ -38,6 +38,10 @@ use std::sync::Arc;
 use crate::kept::Kept;
 use crate::policy::{Access, Action, Gate, Open, Policy, Principal, Resource};
 
+/// The longest name a request may give, in characters.  Longer ones that
+/// are already in a model stay.  Every store takes 500: at four bytes each
+/// that is 2,000, and Postgres's index on item names refuses about 2,700.
+const MAX_NAME: usize = 500;
 /// Undo steps kept per session.
 const UNDO_DEPTH: usize = 100;
 /// Sessions of one caller whose undo steps are kept.
@@ -863,7 +867,7 @@ impl Authority {
         };
         let name_of = |n: &NameReq| match n.name.trim() {
             "" => Err(Refusal::bad("type a name")),
-            t => Ok(t.to_owned()),
+            t => check_length(t).map(|()| t.to_owned()),
         };
         Ok(match req {
             Request::Define(d) => return self.define(who, d),
@@ -1055,6 +1059,7 @@ impl Authority {
                 if name.is_empty() {
                     return Err(Refusal::bad("a view needs a name"));
                 }
+                check_length(&name)?;
                 if m.view_by_name(&name).is_some() {
                     return Err(Refusal::bad(format!("a view is already named {name:?}")));
                 }
@@ -1078,6 +1083,9 @@ impl Authority {
                     .filter(|n| !n.is_empty())
                     .unwrap_or(&old.name.0)
                     .to_owned();
+                if name != old.name.0 {
+                    check_length(&name)?;
+                }
                 if m.view_by_name(&name).is_some_and(|x| x.id != vid) {
                     return Err(Refusal::bad(format!("a view is already named {name:?}")));
                 }
@@ -1183,6 +1191,9 @@ impl Authority {
                     )));
                 }
                 let old = m.lambda_by_name(&lt.name.0).map(|(id, _)| id);
+                if old.is_none() {
+                    check_length(&lt.name.0)?;
+                }
                 // It changes every measure that calls it: each must be one
                 // the caller may redefine.
                 let callers = old.map(|id| m.lambda_users(id).1).unwrap_or_default();
@@ -1301,6 +1312,9 @@ impl Authority {
         if let Some(name) = u.name.as_deref().map(str::trim) {
             if name.is_empty() {
                 return Err(Refusal::bad("type a name"));
+            }
+            if name != m.measures[&mid].name.0 {
+                check_length(name)?;
             }
             if m.measure_by_name(name).is_some_and(|x| x.id != mid)
                 || m.category_by_name(name).is_some()
@@ -1590,7 +1604,18 @@ fn shift(mut r: Refusal, by: usize) -> Refusal {
     r
 }
 
+fn check_length(name: &str) -> Answer<()> {
+    match name.chars().count() {
+        n if n > MAX_NAME => Err(Refusal::bad(format!(
+            "a name of {n} characters; at most {MAX_NAME}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a new measure may be named `name`.
 fn check_free(m: &Model, name: &str) -> Answer<()> {
+    check_length(name)?;
     if m.measure_by_name(name).is_some()
         || m.category_by_name(name).is_some()
         || m.lambda_by_name(name).is_some()

@@ -646,6 +646,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   front), use its address, have the proxy send that as `Host`, or give the
   server a token.**  A server with `--tls-cert` is not affected.  See
   [Without tokens](docs/src/server.md#without-tokens).
+- **One long misspelled name no longer blocks improv-server for everyone.**
+  A formula with an unknown name was compared with every name in the model
+  for its "did you mean", while all other requests waited: with a name and a
+  word of 200,000 characters, until they timed out.  Only words of up to 100
+  characters get the hint now, in the desktop and terminal editors too, and
+  a new name has at most 500 characters on the server.  Longer names that a
+  model already has stay, and what they name can still be edited.
 
 ## [0.15.0] - 2026-11-23
 
