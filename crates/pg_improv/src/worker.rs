@@ -479,6 +479,11 @@ fn status_row(model: &str) -> Res<StatusRow> {
                           AND NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = b.rel)) THEN \
                       'a table bound to this model was dropped: drop its measure \
                        (improv.drop_measure) or the model (improv.drop_model)' END, \
+                    CASE WHEN m.sync_mode <> 'manual' AND EXISTS (SELECT 1 FROM improv.binding b \
+                          JOIN pg_class c ON c.oid = b.rel JOIN pg_inherits i ON i.inhparent = c.oid \
+                          WHERE b.model_id = m.id AND c.relkind = 'r') THEN \
+                      'a bound table has inheritance children, whose changes this mode misses: \
+                       use manual mode and improv.recalc, or partition the table' END, \
                     CASE WHEN r.wal_status = 'lost' THEN \
                       'the slot ' || s.slot || ' is invalidated (the WAL it held is gone): \
                        the sync worker makes a new one and rebuilds every model' END, \

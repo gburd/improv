@@ -4,7 +4,9 @@
 //! In trigger mode every bound relation carries, per model, one
 //! `AFTER … FOR EACH STATEMENT` trigger per event (Postgres allows transition
 //! tables only on single-event triggers). The statement's transition tables
-//! name the touched coordinates; [`pm::plan`] picks the derived measures to
+//! name the touched coordinates. (A bound partitioned table's partitions
+//! carry them too: a statement fires the triggers of the table it names, and
+//! no other's.) [`pm::plan`] picks the derived measures to
 //! recompute (the changed inputs' dependents) and whether the recompute may
 //! be restricted to those coordinates. The recompute and its writes run in
 //! the writer's transaction: results commit or roll back with the change.
@@ -500,11 +502,51 @@ fn set_sync_mode(model: &str, mode: &str) -> Res<()> {
                 ))?;
             }
         }
+        if kind == "sync" {
+            partition_triggers(mid, &name)?;
+        }
     }
     if matches!(mode, "trigger" | "commit") {
         recompute_all(mid, &name)?;
     }
     bump_version(mid)
+}
+
+/// Give every partition below model `mid`'s bound tables its sync triggers,
+/// for the statements that name a partition (one that is bound itself has
+/// them already).  As the extension: the caller has just used its TRIGGER
+/// privilege on the root, which commit mode also takes for the partitions.
+/// Not for TRUNCATE: truncating the root fires each partition's trigger, a
+/// recompute in full for every one.
+fn partition_triggers(mid: i64, name: &str) -> Res<()> {
+    super::owner::as_catalog(|| {
+        let parts: Vec<String> = Spi::connect(|c| -> Res<_> {
+            c.select(
+                "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relkind IN ('r', 'p') AND c.oid IN ( \
+                   SELECT t.relid FROM improv.binding b, pg_partition_tree(b.rel) t \
+                   WHERE b.model_id = $1 \
+                   EXCEPT SELECT b.rel FROM improv.binding b WHERE b.model_id = $1) \
+                 ORDER BY c.oid",
+                None,
+                &[mid.into()],
+            )?
+            .map(|r| req(&r, 1))
+            .collect()
+        })?;
+        for part in parts {
+            for (op, event, refs) in EVENTS.into_iter().filter(|e| e.1 != "TRUNCATE") {
+                Spi::run(&format!(
+                    "CREATE TRIGGER {} AFTER {event} ON {part} {refs} \
+                     FOR EACH STATEMENT EXECUTE FUNCTION improv.on_change({})",
+                    pm::quote_ident(&trigger_name(name, "sync", op)?),
+                    pm::quote_literal(name)
+                ))?;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// The sync trigger: recompute the changed inputs' dependents in the
@@ -536,9 +578,25 @@ fn sync(t: &PgTrigger<'_>) -> Res<()> {
     if mode.as_deref() != Some("trigger") {
         return Ok(());
     }
-    let cols = touched_cols(mid, rel)?;
-    let rows = touched_rows(t, &cols.1)?;
-    sync_rows(mid, name, rel, cols.0, rows)
+    // The bound table: this one, or the partitioned table above it (none
+    // once the partition is detached).
+    let bound: Vec<pg_sys::Oid> = Spi::connect(|c| -> Res<_> {
+        c.select(
+            "SELECT DISTINCT b.rel::oid FROM improv.binding b WHERE b.model_id = $1 \
+               AND (b.rel::oid = $2 OR b.rel::oid IN (SELECT a.relid::oid \
+                 FROM pg_partition_ancestors($2::oid::regclass) a)) ORDER BY 1",
+            None,
+            &[mid.into(), rel.into()],
+        )?
+        .map(|r| req(&r, 1))
+        .collect()
+    })?;
+    for rel in bound {
+        let cols = touched_cols(mid, rel)?;
+        let rows = touched_rows(t, &cols.1)?;
+        sync_rows(mid, name.clone(), rel, cols.0, rows)?;
+    }
+    Ok(())
 }
 
 /// The dimension categories of relation `rel` in model `mid` that a bound
@@ -1496,6 +1554,115 @@ mod tests {
         Spi::run("UPDATE pt_b SET v = 5").unwrap();
         assert_eq!(commit(), 1);
         assert_eq!(w("b"), Some(50.0));
+    }
+
+    /// Trigger mode follows a write that names a partition of the bound
+    /// table, at any level; one through the root is computed once; and a
+    /// detached partition's writes are no longer the model's.
+    #[pg_test]
+    fn trigger_mode_follows_partitions() {
+        Spi::run(
+            "CREATE TABLE pt (k text, v float8) PARTITION BY LIST (k);
+             CREATE TABLE pt_a PARTITION OF pt FOR VALUES IN ('a', 'c') PARTITION BY LIST (k);
+             CREATE TABLE pt_aa PARTITION OF pt_a FOR VALUES IN ('a', 'c');
+             CREATE TABLE pt_b PARTITION OF pt FOR VALUES IN ('b');
+             INSERT INTO pt VALUES ('a', 1), ('b', 2);
+             SELECT improv.create_model('pm');
+             SELECT improv.set_sync_mode('pm', 'manual');
+             SELECT improv.bind_category('pm', 'K', 'pt', 'k');
+             SELECT improv.bind_measure('pm', 'V', 'pt', 'v');
+             SELECT improv.define('pm', 'W = V * 10');
+             SELECT improv.set_sync_mode('pm', 'trigger');",
+        )
+        .unwrap();
+        let w = || text("SELECT string_agg(k || '=' || value, ' ' ORDER BY k) FROM improv_pm.w");
+        Spi::run("INSERT INTO pt_aa VALUES ('c', 3)").unwrap();
+        assert_eq!(w(), "a=10 b=20 c=30", "INSERT into a leaf");
+        Spi::run("UPDATE pt_a SET v = 4 WHERE k = 'a'").unwrap();
+        assert_eq!(w(), "a=40 b=20 c=30", "UPDATE of a middle level");
+        Spi::run("DELETE FROM pt_b").unwrap();
+        assert_eq!(w(), "a=40 c=30", "DELETE from a leaf");
+        Spi::run("SET track_functions = 'all'").unwrap();
+        let calls = || {
+            Spi::get_one::<i64>(
+                "SELECT coalesce(sum(calls), 0)::int8 FROM pg_stat_xact_user_functions \
+                 WHERE funcname = 'on_change'",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let before = calls();
+        Spi::run("UPDATE pt SET v = v + 1; TRUNCATE pt").unwrap();
+        assert_eq!(calls(), before + 2, "a write through the root fires once");
+        assert_eq!(w(), "");
+        Spi::run("INSERT INTO pt VALUES ('a', 1); ALTER TABLE pt DETACH PARTITION pt_a").unwrap();
+        Spi::run("SELECT improv.recalc('pm'); INSERT INTO pt_a VALUES ('a', 9)").unwrap();
+        assert_eq!(w(), "", "a detached partition is not the model's");
+        Spi::run("SELECT improv.set_sync_mode('pm', 'manual')").unwrap();
+        assert_eq!(count("pg_trigger WHERE tgname LIKE 'improv_pm_sync_%'"), 0);
+        // A model may bind a table and one of its partitions.
+        Spi::run(
+            "CREATE TABLE pt_d PARTITION OF pt FOR VALUES IN ('d');
+             SELECT improv.bind_category('pm', 'K', 'pt_d', 'k');
+             SELECT improv.bind_measure('pm', 'D', 'pt_d', 'v');
+             SELECT improv.define('pm', 'X = D * 2');
+             SELECT improv.set_sync_mode('pm', 'trigger');
+             INSERT INTO pt_d VALUES ('d', 7);",
+        )
+        .unwrap();
+        assert_eq!(w(), "d=70");
+        assert_eq!(
+            text("SELECT string_agg(k || '=' || value, ' ') FROM improv_pm.x"),
+            "d=14"
+        );
+    }
+
+    /// A table with inheritance children binds only in manual mode: no sync
+    /// mode sees every write to a child.
+    #[pg_test]
+    fn inheritance_parents_bind_only_in_manual_mode() {
+        Spi::run(
+            "CREATE TABLE base (k text, v float8);
+             CREATE TABLE child (extra int) INHERITS (base);
+             INSERT INTO base VALUES ('p', 1);
+             INSERT INTO child VALUES ('c', 2, 0);
+             SELECT improv.create_model('inh');
+             SELECT improv.bind_category('inh', 'K', 'base', 'k');
+             SELECT improv.set_sync_mode('inh', 'manual');
+             SELECT improv.bind_measure('inh', 'V', 'base', 'v');
+             SELECT improv.define('inh', 'W = V * 1');
+             SELECT improv.recalc('inh');",
+        )
+        .unwrap();
+        assert_eq!(count("improv_inh.w"), 2, "manual mode reads the children");
+        for mode in ["logical", "trigger", "commit"] {
+            let e = crate::trigger::set_sync_mode("inh", mode).unwrap_err();
+            let e = e.to_string();
+            assert!(e.contains("base has inheritance children"), "{mode}: {e}");
+        }
+        // The check bind_measure runs, before it writes anything.
+        let oid = |t: &str| {
+            Spi::get_one_with_args::<pg_sys::Oid>("SELECT $1::regclass::oid", &[t.into()])
+                .unwrap()
+                .unwrap()
+        };
+        let kind = |t: &str| crate::relkind(oid(t)).unwrap();
+        assert!(crate::check_syncable("base", kind("base"), "logical").is_err());
+        assert!(crate::check_syncable("child", kind("child"), "logical").is_ok());
+        // A child made after the binding: status says what is missed.
+        let says = |m: &str| {
+            Spi::run(&format!(
+                "UPDATE improv.model SET sync_mode = '{m}' WHERE name = 'inh'"
+            ))
+            .unwrap();
+            text("SELECT last_error LIKE '%inheritance children%' FROM improv.status('inh')")
+        };
+        assert_eq!(
+            (says("trigger"), says("manual")),
+            ("true".into(), String::new())
+        );
+        Spi::run("DROP TABLE child").unwrap();
+        assert!(crate::check_syncable("base", kind("base"), "logical").is_ok());
     }
 
     #[pg_test]

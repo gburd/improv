@@ -453,7 +453,9 @@ Attaching, detaching or dropping a partition, or truncating one, moves rows
 without a row change in the WAL, so the model rebuilds on its next poll.
 Bind the root, not a partition: while another logical-mode model binds the
 root, a model bound to one of its partitions misses that partition's
-changes.
+changes. A table with plain inheritance children (`INHERITS`) binds in
+`manual` mode only. [The guide](../../docs/src/postgres.md#partitioned-tables-and-inheritance)
+has what `trigger` and `commit` modes see of partition changes.
 
 When `max_slot_wal_keep_size` is exceeded (say the worker was down too
 long), Postgres invalidates the slot and removes the WAL it held. From then

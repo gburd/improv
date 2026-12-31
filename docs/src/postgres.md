@@ -232,8 +232,8 @@ mode). The triggers cost the writer about 30% on a 1M-row INSERT (2.24 s
 `COMMIT` falls back to the full recompute when it cannot trust the
 capture: a statement that wrote a bound table without firing it (`ALTER
 TABLE … DISABLE TRIGGER`, `session_replication_role = replica`, a table
-bound after the mode was entered), a `TRUNCATE`, a partitioned or
-inherited bound table, a formula that is not element-wise over the
+bound after the mode was entered), a `TRUNCATE`, a partitioned bound
+table, a formula that is not element-wise over the
 written measures (an aggregation `OVER` a category), or more than
 100,000 touched coordinates. Re-run `set_sync_mode` after binding a new
 table.
@@ -257,6 +257,28 @@ columns hold ASCII only; one accented letter in a bound column fails that
 model's recompute (`datums converted to &str should be valid UTF-8`).
 Columns no measure or category binds may hold anything.
 `improv.create_model` warns in such a database.
+
+## Partitioned tables and inheritance
+
+A bound table may be partitioned. Bind the root, not a partition. What each
+mode sees of a change that does not go through the root:
+
+| Change | `logical` | `trigger` | `commit` |
+| --- | --- | --- | --- |
+| `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `COPY` that names a partition | yes | yes, on partitions that existed when the mode was entered | yes |
+| `TRUNCATE` of one partition | yes | no | yes |
+| `ATTACH PARTITION` with rows, `DETACH PARTITION`, `DROP` of a partition | yes, a rebuild on the next poll | no | no |
+
+After a "no", run `improv.recalc('plan')`. In `trigger` mode, re-run
+`improv.set_sync_mode('plan', 'trigger')` after adding a partition that
+statements will name: it recomputes too, and puts the triggers on the new
+partition. Writes through the root reach a new partition without it.
+
+A table with plain inheritance children (`CREATE TABLE … INHERITS`) binds in
+`manual` mode only. A read of the parent includes the children's rows, but
+no other mode sees every change to them, so `improv.bind_measure` and
+`improv.set_sync_mode` refuse it. When a child is added under a table that
+is already bound, `improv.status` says so in `last_error`.
 
 ## Functions written in Improv's language
 

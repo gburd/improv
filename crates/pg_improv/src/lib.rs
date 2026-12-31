@@ -496,10 +496,13 @@ fn check_column(rel: &PgRelation, col: &str) -> Res<()> {
 }
 
 /// `rel`'s relkind as a char (`r` table, `p` partitioned, `v` view, `m`
-/// materialized view, `f` foreign table).
+/// materialized view, `f` foreign table), or `H` for a plain table with
+/// inheritance children, which a read of the table includes.
 pub(crate) fn relkind(rel: pg_sys::Oid) -> Res<char> {
     let k = Spi::get_one_with_args::<String>(
-        "SELECT relkind::text FROM pg_class WHERE oid = $1",
+        "SELECT CASE WHEN c.relkind = 'r' AND EXISTS (SELECT 1 FROM pg_inherits i \
+           WHERE i.inhparent = c.oid) THEN 'H' ELSE c.relkind::text END \
+         FROM pg_class c WHERE c.oid = $1",
         &[rel.into()],
     )?;
     Ok(k.and_then(|k| k.chars().next()).unwrap_or('?'))
@@ -512,6 +515,15 @@ pub(crate) fn relkind(rel: pg_sys::Oid) -> Res<char> {
 pub(crate) fn check_syncable(rel_name: &str, kind: char, mode: &str) -> Res<()> {
     if mode == "manual" || matches!(kind, 'r' | 'p') {
         return Ok(());
+    }
+    if kind == 'H' {
+        return Err(format!(
+            "{rel_name} has inheritance children: {mode} sync would miss changes to their rows, \
+             which a read of {rel_name} includes. Partition the table instead, or put the model \
+             in manual mode (improv.set_sync_mode(model, 'manual')) and refresh with \
+             improv.recalc()"
+        )
+        .into());
     }
     let what = match kind {
         'v' => "a view",

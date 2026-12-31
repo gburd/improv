@@ -632,6 +632,22 @@ this project follows [Semantic Versioning](https://semver.org/).
   model that binds the column with that value fails, and says so.
   `improv.create_model` warns when the database is not `UTF8`.
 
+- **pg_improv: writes to a partition by name reach `trigger` mode.** A
+  statement that named a partition of a bound table (`INSERT INTO
+  sales_2026`, or a `COPY` into it) fired no sync trigger, so the results
+  missed it. Entering `trigger` mode now puts the triggers on the partitions
+  too; for a model already in `trigger` mode, run
+  `improv.set_sync_mode('<model>', 'trigger')` once. The guide's new section
+  on partitioned tables says what each mode sees of `ATTACH`, `DETACH` and
+  `TRUNCATE` of a partition.
+
+- **pg_improv: a table with inheritance children is refused outside `manual`
+  mode.** Changes to the rows of an `INHERITS` child were missed without an
+  error: in `logical` mode all of them, in `trigger` and `commit` modes
+  those that named the child. Binding such a table, or switching its model's
+  mode, now fails with the reason. A model already in that state keeps
+  running as before, and `improv.status` reports it in `last_error`.
+
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that
