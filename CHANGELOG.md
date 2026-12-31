@@ -237,6 +237,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   the rows on screen, so a worksheet of thousands of rows no longer slows
   every frame, and a request that fails is repeated every five seconds, not
   on every frame.
+- **`improv-gui` on a server's model reads numbers in your locale.** It was
+  always English, so in a German locale `1,500` stored 1500 there and 1.5 in
+  a local model's window. Both now follow `IMPROV_LOCALE`, or the system's
+  locale.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

@@ -142,11 +142,7 @@ fn served_main(url: &str) -> eframe::Result<()> {
             // After the client starts, so that its error reaches the terminal.
             #[cfg(windows)]
             console::detach();
-            Ok(Box::new(served::Served(served::WebApp::new(
-                &cc.egui_ctx,
-                svc,
-                token,
-            ))))
+            Ok(Box::new(served::Served::new(&cc.egui_ctx, svc, token)))
         }),
     )
 }

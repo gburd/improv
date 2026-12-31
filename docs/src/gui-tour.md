@@ -634,6 +634,8 @@ policies](./policies.md):
 - Changes made elsewhere (another GUI, the CLI, a browser) show as they
   happen, from the server's change stream; the status bar says `live`
   while it is connected, and it reconnects by itself.
+- Numbers in cells are typed and shown in your locale (`IMPROV_LOCALE`), as
+  in a local model's window; formulas are typed in English there.
 - The keyboard works as in the web GUI: Tab reaches each grid at its
   cursor cell, the arrows, Home and End move it, and Enter or typing
   edits it (see [the web GUI's Accessibility](./web-gui.md#accessibility)).

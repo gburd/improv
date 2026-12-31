@@ -38,6 +38,17 @@ const RETRY_SECS: f64 = 5.0;
 pub struct Served<S: ModelService>(pub WebApp<S>);
 
 #[cfg(not(target_arch = "wasm32"))]
+impl<S: ModelService> Served<S> {
+    /// The app over `svc`, in the environment's locale as a local model's
+    /// window is.
+    pub fn new(ctx: &egui::Context, svc: S, token: Option<String>) -> Self {
+        let mut app = WebApp::new(ctx, svc, token);
+        app.locale = Locale::from_env();
+        Served(app)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl<S: ModelService> eframe::App for Served<S> {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.0.frame(ui);
@@ -183,7 +194,9 @@ pub struct WebApp<S: ModelService> {
     now: f64,
     status: String,
     menu: menu::MenuState,
-    locale: Locale,
+    /// How numbers are typed and shown: English until the program that opens
+    /// the window says otherwise.
+    pub locale: Locale,
     /// Logged in: the token was accepted (or none was needed).
     login: Login,
     /// The formula pane: the selected measure's formula text and its error,
@@ -1965,6 +1978,39 @@ mod tests {
             .filter(|c| c["measure"] == measure)
             .map(|c| c["text"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// The window reads and shows numbers in the environment's locale, as a
+    /// local model's does: `1,500` is 1.5 in German. Run again as a child
+    /// with that environment (a test's own is shared by every thread).
+    #[test]
+    fn a_number_is_typed_and_shown_in_the_locale() {
+        if std::env::var("IMPROV_LOCALE").as_deref() != Ok("de") {
+            let me = "served::tests::a_number_is_typed_and_shown_in_the_locale";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", me])
+                .env("IMPROV_LOCALE", "de")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let (ctx, app, path) = open("root");
+        let mut app = Served::new(&ctx, app.svc, Some(String::new())).0;
+        settle(&ctx, &mut app);
+        let q = app.structure.measure(101).cloned().unwrap();
+        app.commit_cell(&q, vec![(1, 10), (2, 20)], "1.234,5");
+        app.commit_cell(&q, vec![(1, 11), (2, 20)], "1,500");
+        settle(&ctx, &mut app);
+        app.key = (app.wins.iter())
+            .find(|w| w.sheet.measure == 101)
+            .map(|w| w.uid);
+        app.run(&ctx, Command::Decimals(Some(2)));
+        settle(&ctx, &mut app);
+        let shown = texts(&app, "Quantity");
+        assert_eq!((shown[0].as_str(), shown[2].as_str()), ("1234,50", "1,50"));
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
