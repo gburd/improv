@@ -2276,6 +2276,34 @@ fn a_formula_may_not_take_another_measures_id() {
     stdout_has(&ok(&["eval", &db, "102"]), "= 140");
 }
 
+/// A file that is not a model stays as it is, whether it is read or imported
+/// into: its two paths swapped, `import-sql` put the model's tables into the
+/// source database.
+#[test]
+fn another_programs_database_is_left_alone() {
+    let (dir, _db) = model("not-ours");
+    let other = file(&dir, "other.sqlite");
+    let c = rusqlite::Connection::open(&other).unwrap();
+    c.execute_batch("CREATE TABLE mine(p TEXT, v REAL); INSERT INTO mine VALUES ('X', 1);")
+        .unwrap();
+    drop(c);
+    let csv = file(&dir, "in.csv");
+    std::fs::write(&csv, "p,v\nX,1\n").unwrap();
+    let before = std::fs::read(&other).unwrap();
+    let refused = "is not an Improv model";
+    fails_with(&["list", &other], refused);
+    fails_with(
+        &["import-csv", &other, &csv, "1", "V", "v", "p:1:P"],
+        refused,
+    );
+    let q = "SELECT p, v FROM mine";
+    fails_with(
+        &["import-sql", &other, &other, "1", "V", q, "v", "p:1:P"],
+        refused,
+    );
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+}
+
 /// The formulas that read a redefined one take its new categories: they used
 /// to evaluate to nothing. One that would break is named, and nothing changes.
 #[test]

@@ -66,7 +66,12 @@ fn main() {
 fn load(path: &str) -> Result<App, String> {
     let (model, save_token) = Store::open(path)
         .and_then(|mut s| Ok((s.load_model()?, s.take_save_token())))
-        .map_err(|e| format!("cannot open model '{path}': {e}"))?;
+        .map_err(|e| {
+            format!(
+                "cannot open model '{}': {e}",
+                improv_store::model_label(path)
+            )
+        })?;
     let saved = model.clone();
     let mut app = App::new(model);
     app.save_token = save_token;

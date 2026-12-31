@@ -409,6 +409,14 @@ this project follows [Semantic Versioning](https://semver.org/).
   orphaned, and formulas that read it read the new one. Giving a measure a
   new formula, by its own id and name, works as before.
 
+- **A path that is not an Improv model is refused, and left alone.**
+  `import-csv` and `import-sql` into another program's SQLite file wrote the
+  model's tables into it, which is easy to do with `import-sql`'s two paths
+  swapped. `improv show` prints a cell that holds an error as its code
+  (`#NUM!`), as `eval` does.
+- **Passwords stay out of messages.** `improv init` and the TUI's "cannot
+  open model" printed the whole database URL, password included.
+
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
   function could go far past its 64 MiB by growing a table or declaring many

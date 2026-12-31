@@ -358,7 +358,7 @@ fn cmd_init(db: &str) -> Result<(), String> {
     // an empty model: `save_model` retracts stored cells the model lacks, so
     // re-running `init` on a populated store would delete every cell.
     create(db)?;
-    println!("initialized store at '{db}'");
+    println!("initialized store at '{}'", improv_store::model_label(db));
     Ok(())
 }
 
@@ -1310,9 +1310,9 @@ fn render_coord_key(model: &Model, key: &[(u32, u32)]) -> String {
 /// Run an import into the model at `db`, which is made if there is none, and
 /// save it. Returns the number of cells `run` says it imported.
 fn import(db: &str, run: impl Fn(&mut Model) -> Result<usize, String>) -> Result<usize, String> {
-    let mut store = match open(db) {
-        Ok(store) => store,
-        Err(_) => {
+    let mut store = match Store::open_existing(db).map_err(|e| e.to_string())? {
+        Some(store) => store,
+        None => {
             // An import that fails leaves no new store behind.
             run(&mut Model::new())?;
             create(db)?
@@ -1718,6 +1718,7 @@ fn fmt_value(v: &Value) -> String {
         Value::Number(n) => n.to_string(),
         Value::Boolean(b) => b.to_string(),
         Value::Text(s) => format!("{s:?}"),
+        Value::Error(e) => e.kind.code().to_string(),
         other => format!("{other:?}"),
     }
 }
