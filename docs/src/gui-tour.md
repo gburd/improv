@@ -59,7 +59,9 @@ The window has five regions:
   reloads it from the store (the way out of a save conflict), **Model
   Browser…** shows or hides the model browser, **Close** closes the model
   to an empty desk (unsaved edits warn first, as Quit does; a second Close
-  drops them), and **Import/Export CSV…** opens the CSV wizard. **Edit** has Undo and Redo (which Improv 1.0
+  drops them), and **Import/Export CSV…** opens the CSV wizard (an
+  import with no measure id adds a new measure; give a measure's id and name
+  to import that one again). **Edit** has Undo and Redo (which Improv 1.0
   lacked), **Cut**, **Copy**, **Paste** (see [Copy and paste](#copy-and-paste)) and
   **Select All**, the whole worksheet, **Select Items Only** and **Select
   Cells Only** (see [Selecting](#selecting)), **Inspector…** (see [The

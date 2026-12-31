@@ -37,7 +37,7 @@ pub struct ImportForm {
     /// Force TSV even if the path doesn't end in `.tsv` (checkbox).
     pub tsv: bool,
     pub has_header: bool,
-    /// Blank = auto-assign the next free measure id.
+    /// Blank = the next free measure id (`ImprovApp::import_spec` fills it in).
     pub measure_id: String,
     pub measure_name: String,
     pub value_column: String,

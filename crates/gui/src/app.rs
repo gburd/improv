@@ -2606,14 +2606,19 @@ impl ImprovApp {
 
     // -- CSV/TSV import/export wizard (pure orchestration; unit-tested) ----
 
-    /// Toggle the CSV/TSV wizard panel. On first open, prefill the import
-    /// form's measure id with the next free one (mirrors `next_view_id`'s
-    /// auto-assign pattern) if the field is still blank.
+    /// Toggle the CSV/TSV wizard panel.
     pub fn toggle_csv_wizard(&mut self) {
         self.show_csv_wizard = !self.show_csv_wizard;
-        if self.show_csv_wizard && self.import_form.measure_id.trim().is_empty() {
-            self.import_form.measure_id = self.next_measure_id().to_string();
+    }
+
+    /// The import the form asks for. A blank measure id is the next free one
+    /// as the model is now, not as it was when the panel opened.
+    fn import_spec(&self) -> Result<improv_storage_csv::ImportSpec, String> {
+        let mut form = self.import_form.clone();
+        if form.measure_id.trim().is_empty() {
+            form.measure_id = self.next_measure_id().to_string();
         }
+        csv_wizard::build_import_spec(&form)
     }
 
     /// Run the import wizard: build an `ImportSpec` from `self.import_form`,
@@ -2626,7 +2631,7 @@ impl ImprovApp {
     /// before [`Self::run_csv_import`] blocks the UI thread, so a large
     /// import (8 s at 1M cells, B12) does not look like a hang.
     pub fn queue_csv_import(&mut self) {
-        match csv_wizard::build_import_spec(&self.import_form) {
+        match self.import_spec() {
             Err(e) => self.status = format!("import error: {e}"),
             Ok(_) => {
                 self.status = "importing and saving… (the window waits until it is done)".into();
@@ -2652,7 +2657,7 @@ impl ImprovApp {
     }
 
     pub fn run_csv_import(&mut self) {
-        let spec = match csv_wizard::build_import_spec(&self.import_form) {
+        let spec = match self.import_spec() {
             Ok(s) => s,
             Err(e) => {
                 self.status = format!("import error: {e}");
@@ -2666,6 +2671,9 @@ impl ImprovApp {
             Ok(n) => {
                 self.rebuild_engine();
                 self.focused_mut().select(Some(spec.measure_id));
+                // The next file makes a measure of its own, unless its id
+                // is typed.
+                self.import_form.measure_id.clear();
                 // The model changed whether or not the store write worked, so
                 // the import is undoable either way.
                 self.record_history(prior_model);
@@ -8218,7 +8226,9 @@ impl ImprovApp {
         ui.horizontal(|ui| {
             ui.label("measure id");
             let r = ui.add(
-                egui::TextEdit::singleline(&mut self.import_form.measure_id).desired_width(60.0),
+                egui::TextEdit::singleline(&mut self.import_form.measure_id)
+                    .hint_text("new")
+                    .desired_width(60.0),
             );
             a11y_name(&r, "Measure id");
             ui.label("name");
@@ -17549,6 +17559,39 @@ mod tests {
         assert_eq!(app.import_form.measure_id, "42");
         app.toggle_csv_wizard();
         assert!(!app.show_csv_wizard);
+    }
+
+    /// Two files imported one after the other, the measure id left blank, are
+    /// two measures: the second does not replace the first.
+    #[test]
+    fn a_second_csv_import_makes_a_second_measure() {
+        let dir = temp_db("two_imports");
+        std::fs::create_dir(&dir).unwrap();
+        let mut app = build_app(Model::new());
+        app.toggle_csv_wizard();
+        for (name, csv) in [
+            ("Sales", "City,V\nOslo,1\nRome,2\n"),
+            ("Costs", "City,V\nOslo,100\n"),
+        ] {
+            let path = std::path::Path::new(&dir).join(name);
+            std::fs::write(&path, csv).unwrap();
+            app.import_form.path = path.to_string_lossy().into_owned();
+            app.import_form.measure_name = name.into();
+            app.import_form.value_column = "V".into();
+            app.import_form.dimensions = vec![csv_wizard::DimRow {
+                column: "City".into(),
+                category_id: "1".into(),
+                category_name: "City".into(),
+            }];
+            app.run_csv_import();
+            assert!(app.status.starts_with("imported"), "{}", app.status);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let cells = |name: &str| {
+            let id = app.model.measure_by_name(name).map(|m| m.id);
+            app.model.inputs.keys().filter(|k| Some(k.0) == id).count()
+        };
+        assert_eq!((cells("Sales"), cells("Costs")), (2, 1));
     }
 
     #[test]

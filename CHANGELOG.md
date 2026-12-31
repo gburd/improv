@@ -196,6 +196,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   `improv-gui` with no file works in memory; Quit warned about unsaved work
   there, but the window's close box dropped it without a word. Both now warn
   once, and again after any further change.
+- **A second CSV import in `improv-gui` no longer replaces the first.** The
+  wizard filled in a free measure id when it opened and kept it, so a second
+  file imported under another name took over the first file's measure and
+  mixed the two files' cells. The id is now blank unless you type one, and
+  blank means a new measure.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
