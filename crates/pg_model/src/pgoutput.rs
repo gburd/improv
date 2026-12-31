@@ -670,9 +670,9 @@ mod tests {
             })
         );
         let mut b = vec![b'R', 0, 0, 0, 3];
-        b.extend_from_slice(b"public\0t\0d\0\x01\0caf\xE9\0\0\0\0\x19\xFF\xFF\xFF\xFF");
+        b.extend_from_slice(b"public\0t\0d\0\x01\0Zo\xEB\0\0\0\0\x19\xFF\xFF\xFF\xFF");
         match decode(&b) {
-            Ok(Message::Relation(r)) => assert_eq!(r.columns[0].name, "caf\u{FFFD}"),
+            Ok(Message::Relation(r)) => assert_eq!(r.columns[0].name, "Zo\u{FFFD}"),
             m => panic!("{m:?}"),
         }
     }

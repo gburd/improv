@@ -1699,17 +1699,21 @@ mod tests {
              CREATE TABLE child (extra int) INHERITS (base);
              INSERT INTO base VALUES ('p', 1);
              INSERT INTO child VALUES ('c', 2, 0);
-             SELECT improv.create_model('inh');
-             SELECT improv.bind_category('inh', 'K', 'base', 'k');
-             SELECT improv.set_sync_mode('inh', 'manual');
-             SELECT improv.bind_measure('inh', 'V', 'base', 'v');
-             SELECT improv.define('inh', 'W = V * 1');
-             SELECT improv.recalc('inh');",
+             SELECT improv.create_model('family');
+             SELECT improv.bind_category('family', 'K', 'base', 'k');
+             SELECT improv.set_sync_mode('family', 'manual');
+             SELECT improv.bind_measure('family', 'V', 'base', 'v');
+             SELECT improv.define('family', 'W = V * 1');
+             SELECT improv.recalc('family');",
         )
         .unwrap();
-        assert_eq!(count("improv_inh.w"), 2, "manual mode reads the children");
+        assert_eq!(
+            count("improv_family.w"),
+            2,
+            "manual mode reads the children"
+        );
         for mode in ["logical", "trigger", "commit"] {
-            let e = crate::trigger::set_sync_mode("inh", mode).unwrap_err();
+            let e = crate::trigger::set_sync_mode("family", mode).unwrap_err();
             let e = e.to_string();
             assert!(e.contains("base has inheritance children"), "{mode}: {e}");
         }
@@ -1725,10 +1729,10 @@ mod tests {
         // A child made after the binding: status says what is missed.
         let says = |m: &str| {
             Spi::run(&format!(
-                "UPDATE improv.model SET sync_mode = '{m}' WHERE name = 'inh'"
+                "UPDATE improv.model SET sync_mode = '{m}' WHERE name = 'family'"
             ))
             .unwrap();
-            text("SELECT last_error LIKE '%inheritance children%' FROM improv.status('inh')")
+            text("SELECT last_error LIKE '%inheritance children%' FROM improv.status('family')")
         };
         assert_eq!(
             (says("trigger"), says("manual")),
