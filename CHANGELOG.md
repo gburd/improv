@@ -122,6 +122,14 @@ this project follows [Semantic Versioning](https://semver.org/).
   CLI, and in improv-server lost every refresh due at that tick.
 
 ### Security
+- **External functions stay within their memory limits.** A WebAssembly
+  function could go far past its 64 MiB by growing a table or declaring many
+  memories; it now gets one memory of 64 MiB and one table of 65,536 elements,
+  and a module with more is refused. In the sandbox of the other languages a
+  body could fill the machine's memory with files in `/tmp`, `/home`, `/root`,
+  `/dev` or `/`; only `/tmp` and `/dev/shm` can be written now, up to 64 MiB
+  each. That size needs bubblewrap 0.7: an older one (RHEL 9 has 0.6.3) still
+  runs functions, without it.
 - **Dependency updates** for the advisories published since 0.15.0:
   serde_json 1.0.158 (RUSTSEC-2026-0649, -0650, -0659), zbus 5.19.2
   (RUSTSEC-2026-0724, -0740) and zvariant 5.15.2 (RUSTSEC-2026-0741), in
