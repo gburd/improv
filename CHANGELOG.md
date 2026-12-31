@@ -146,6 +146,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **A year needs four digits.** `#24-01-05#`, `DATEVALUE("24-01-05")` and a
   date cell typed that way were read as the year 24. They are refused now. A
   formula saved with such a date still loads, with the date it had.
+- **The guide says which error wins in an aggregation**: the first in item
+  order. It said the one with the smallest `ERROR.TYPE` code, which no release
+  did.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

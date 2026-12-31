@@ -142,8 +142,7 @@ An error is a value, shown as the spreadsheets show it:
 
 An operator or function given an error returns that error (the left operand,
 or the first argument, first). An aggregation over a category containing an
-error returns the error (the smallest `ERROR.TYPE` code if there are
-several). `ISERROR`, `ISERR`, `ISNA` and `ERROR.TYPE` inspect errors, and
+error returns the error (the first in item order if there are several). `ISERROR`, `ISERR`, `ISNA` and `ERROR.TYPE` inspect errors, and
 `IFERROR`, `IFNA` and `CLEARERROR` replace them.
 
 A missing cell is not an error: where an input has no cell, the result has
@@ -875,9 +874,8 @@ of the language.
 - **Errors are values, as in Excel,** with Excel's names and `ERROR.TYPE`
   codes. An operator or function given an error returns it (the left
   operand, the first argument first, as in Excel), and an aggregation over
-  several errors returns the one with the smallest `ERROR.TYPE` code. Excel
-  returns the first one it meets, which in a model has no fixed meaning:
-  the smallest code is deterministic.
+  several errors returns the first in item order, as Excel returns the first
+  in its range.
 - **No `#CALC!`, `#SPILL!` or `#FIELD!`.** An empty list (`FILTER` with
   nothing included and no `if_empty`, `TAKE` of 0, `UNIQUE` with nothing
   left) is `#N/A`, where Excel gives `#CALC!`. `#N/A` already means "no
