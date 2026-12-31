@@ -2177,6 +2177,34 @@ fn stream_saves_when_its_reader_closes() {
     assert!(price >= Some(13.0), "{price:?}");
 }
 
+/// `improv stream ... > results` on a full disk: the feed ends with the
+/// reason, and what it applied is saved.
+#[cfg(target_os = "linux")]
+#[test]
+fn stream_saves_when_its_results_cannot_be_written() {
+    let (_dir, db) = model("stream-full");
+    let full = std::fs::File::create("/dev/full").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_improv"))
+        .env("IMPROV_LOCALE", "en")
+        .args(["stream", &db, "Revenue"])
+        .stdin(Stdio::piped())
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "Price 12 Product=WidgetA").unwrap();
+    // Its input stays open: only the failed print ends it.
+    let o = child.wait_with_output().unwrap();
+    drop(stdin);
+    assert_eq!(o.status.code(), Some(1));
+    stdout_has(
+        &String::from_utf8_lossy(&o.stderr),
+        "cannot print the results: ",
+    );
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0));
+}
+
 /// A line that cannot be applied, or a cell the store refuses, costs the
 /// feed that line only.
 #[test]
