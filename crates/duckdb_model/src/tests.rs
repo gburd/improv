@@ -225,7 +225,7 @@ fn sql() {
     assert_eq!(
         items_sql("t", "year"),
         "SELECT CAST(\"year\" AS VARCHAR) FROM t\n WHERE \"year\" IS NOT NULL \
-         GROUP BY \"year\" ORDER BY \"year\""
+         GROUP BY \"year\" ORDER BY \"year\" ASC"
     );
     let s = parse_spec(REVENUE).unwrap();
     let b = bind(&s, &columns()).unwrap();

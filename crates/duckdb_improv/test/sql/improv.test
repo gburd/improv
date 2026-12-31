@@ -403,6 +403,24 @@ Run = PREV(Run, K, 1, 0) + V');
 3.0
 6.0
 
+# --- a category's items ---------------------------------------------------------------
+
+# In the column's own order, whatever default_order says.
+statement ok
+SET default_order = 'DESC';
+
+query TR
+SELECT "K", value FROM improv('unsorted', 'category K = k
+input V = v
+Run = PREV(Run, K, 1, 0) + V');
+----
+1	1.0
+2	3.0
+3	6.0
+
+statement ok
+RESET default_order;
+
 # The source is read on the extension's own connection: a TEMP table (one
 # connection's) is not visible to it.
 statement ok

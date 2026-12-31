@@ -351,11 +351,12 @@ pub fn describe_pivot_sql(source: &str) -> String {
 }
 
 /// The SQL listing a category's items: its column's distinct non-NULL values
-/// as text, in the column's own order.
+/// as text, in the column's own order (`ASC` in so many words: the user may
+/// have changed `default_order`).
 pub fn items_sql(source: &str, column: &str) -> String {
     let c = pm::quote_ident(column);
     format!(
-        "SELECT CAST({c} AS VARCHAR) FROM {} WHERE {c} IS NOT NULL GROUP BY {c} ORDER BY {c}",
+        "SELECT CAST({c} AS VARCHAR) FROM {} WHERE {c} IS NOT NULL GROUP BY {c} ORDER BY {c} ASC",
         source_sql(source)
     )
 }

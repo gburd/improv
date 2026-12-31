@@ -453,6 +453,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   query that began or ended with a comment failed, and a comment after a
   table name (`sales -- all rows`) gave `PREV` the rows' order in the table
   instead of the items' order.
+- **DuckDB: `SET default_order = 'DESC'` no longer reverses a model.** It
+  turned every category's items around, so running totals, growth and
+  `LAST` were computed backwards.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
