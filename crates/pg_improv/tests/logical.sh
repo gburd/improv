@@ -953,4 +953,36 @@ kill $tick23 $lpid23 2>/dev/null || true
 exec 7>&-
 wait $lpid23 2>/dev/null || true
 echo "ok: NOTIFY improv_<id>, '<tx>.<data_gen>' from the worker's apply, define, set_sync_mode, a trigger-mode write and a recalc; none from a rollback, a savepoint undone or a manual-mode write"
+
+# 24. a transaction left open on one model (its owner ran recalc and went to
+#     lunch) stops that model alone: two others, listed before and after it,
+#     keep following, and it catches up once the transaction ends
+for t in lo24 op24 hi24; do
+	q "CREATE TABLE $t (k text PRIMARY KEY, v float8); INSERT INTO $t VALUES ('a', 1)"
+	q "SELECT improv.create_model('m_$t')" >/dev/null
+	q "SELECT improv.bind_category('m_$t', 'K', '$t', 'k')" >/dev/null
+	q "SELECT improv.bind_measure('m_$t', 'V', '$t', 'v')" >/dev/null
+	q "SELECT improv.define('m_$t', 'W = V * 1')" >/dev/null
+done
+w24() { echo "SELECT value FROM improv_m_$1.w"; }
+for t in lo24 op24 hi24; do wait_for "$(w24 $t)" 1 "m_$t caught up" >/dev/null; done
+F24=$D/open24.fifo; rm -f "$F24"; mkfifo "$F24"
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d improv_e2e -qAtX <"$F24" >/dev/null 2>&1 &
+pid24=$!
+exec 7>"$F24"
+echo "BEGIN; SELECT improv.recalc('m_op24');" >&7
+wait_for "SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction' AND query LIKE '%m_op24%'" 1 "the open transaction" >/dev/null
+q "UPDATE op24 SET v = 2"
+wait_for "SELECT coalesce(last_error, '') LIKE '%lock timeout%' FROM improv.status('m_op24')" t "m_op24 says it waits for a lock" >/dev/null
+for i in 3 4; do
+	q "UPDATE lo24 SET v = $i; UPDATE hi24 SET v = $i"
+	for t in lo24 hi24; do wait_for "$(w24 $t)" $i "m_$t beside an open transaction on m_op24" 400 >/dev/null; done
+done
+eq14 "$(q "$(w24 op24)")" 1 "m_op24 waits"
+echo "ROLLBACK;" >&7
+exec 7>&-
+wait $pid24 || true
+wait_for "$(w24 op24)" 2 "m_op24 after the transaction ended" >/dev/null
+wait_for "SELECT last_error IS NULL FROM improv.status('m_op24')" t "m_op24's error clears" >/dev/null
+echo "ok: a transaction left open on one model stops that model alone"
 echo "PASS"

@@ -659,6 +659,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   failed there with `cannot assign TransactionIds during recovery`, although
   they write nothing. On a primary they no longer use up a transaction id.
 
+- **pg_improv: one open transaction no longer stops every model's sync.**
+  The sync worker waited without limit for a lock on one model, so a
+  transaction left open after `improv.recalc`, by any model's owner, froze
+  every `logical` model in the database, and `improv.status` showed no error.
+  The worker now waits 1 s, reports `canceling statement due to lock timeout`
+  for that model, retries it, and keeps the others current.
+
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that

@@ -615,7 +615,11 @@ pub extern "C-unwind" fn improv_worker_main(_arg: pg_sys::Datum) {
             let (name, value) = (name.to_string_lossy(), value.to_string_lossy());
             Spi::run(&format!("SET {name} = '{value}'")).expect("set the session style");
         }
-        Spi::run("SET jit = off").expect("turn JIT off")
+        Spi::run("SET jit = off").expect("turn JIT off");
+        // One connection writes every model's results in turn: a lock that a
+        // session holds on one model (an open transaction that ran recalc)
+        // must fail that model, to be retried, and not stop all the others.
+        Spi::run("SET lock_timeout = '1s'").expect("set the lock timeout")
     });
     log!("pg_improv sync worker started on database {db:?}");
     let mut swept = Instant::now();

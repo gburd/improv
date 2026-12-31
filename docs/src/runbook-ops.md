@@ -155,6 +155,11 @@ retry backs off from 0.5 s to 60 s). Other models are not affected.
   or a changed `value` type.
 - A formula that compiles but fails at load: a bound column that was
   dropped or retyped.
+- `canceling statement due to lock timeout`: another session holds the
+  model's row, its results or a bound table, most often a transaction left
+  open after `improv.recalc`. Find it with `SELECT pid, usename, xact_start,
+  query FROM pg_stat_activity WHERE state LIKE 'idle in transaction%'`, and
+  end it (`SELECT pg_terminate_backend(<pid>)`).
 
 **Diagnosis.**
 

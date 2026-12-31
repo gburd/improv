@@ -431,6 +431,11 @@ are idempotent upserts and deletes); nothing is lost or applied twice.
 Rolled-back source transactions never appear. The worker restarts itself 5
 s after it is killed.
 
+The worker waits at most 1 s for a lock (`lock_timeout` in its session). A
+transaction left open that holds a model's row or results (it ran
+`improv.recalc`, say, or `LOCK TABLE`) fails that model with `canceling
+statement due to lock timeout` until it ends, and the other models go on.
+
 A model that fails (an error in its transaction: `last_error` in
 `improv.status` says why) drops its live state, and its next poll rebuilds
 it from its tables, which needs none of the WAL it skipped. So a failing
