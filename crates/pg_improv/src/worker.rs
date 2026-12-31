@@ -1072,7 +1072,8 @@ const UNREADABLE: u32 = 10;
 /// The slot could not be read.  Most such errors pass, but a change that
 /// cannot be decoded stays the next one in the slot for good: pgoutput looks
 /// the publication up as of each change, so one written while it was dropped
-/// fails every read, although the publication is back.  After [`UNREADABLE`]
+/// (and this worker away, or [`ensure_slot`] would know) fails every read on
+/// PG 15 to 17, although the publication is back.  After [`UNREADABLE`]
 /// failures in a row, drop the slot: the next poll makes a new one, and each
 /// model rebuilds from its tables, which hold what the slot could not give.
 fn unreadable() {
@@ -1285,6 +1286,11 @@ enum Slot {
 /// confirmed: how far it is behind.  The slot's restart point also stays
 /// behind for an open transaction, whichever database it writes in, and a new
 /// slot could not be made until that same transaction ended.
+///
+/// A publication that is not the one of the last poll was dropped and made
+/// again.  What was written to the bound tables in between cannot be decoded:
+/// PG 15 to 17 fail on it ([`unreadable`]), PG 18 and later skip it with a
+/// warning.  So the slot is made again too, and every model rebuilds.
 fn ensure_slot(patient: bool) -> Res<Option<Slot>> {
     // Read-only SPI only (`Spi::connect` + `select`): pgrx's `get_one*` and
     // `run*` helpers go through `connect_mut`, which assigns a transaction
@@ -1294,7 +1300,7 @@ fn ensure_slot(patient: bool) -> Res<Option<Slot>> {
         // `invalidation_reason` is PG 17+, `conflicting` PG 16+; `lost`
         // (PG 13+) is a slot whose WAL was removed.
         let t = c.select(
-            "SELECT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = $1), \
+            "SELECT (SELECT oid FROM pg_publication WHERE pubname = $1), \
                     (SELECT plugin::text FROM pg_replication_slots WHERE slot_name = $1), \
                     (SELECT coalesce(to_jsonb(r) ->> 'invalidation_reason', \
                               CASE WHEN r.wal_status = 'lost' THEN 'wal_removed' \
@@ -1312,16 +1318,22 @@ fn ensure_slot(patient: bool) -> Res<Option<Slot>> {
         )?;
         let r = t.first();
         Ok((
-            r.get::<bool>(1)? == Some(true),
+            r.get::<pg_sys::Oid>(1)?,
             r.get::<String>(2)?,
             r.get::<String>(3)?,
         ))
     })?;
-    if !published {
+    if published.is_none() {
         return Ok(None);
     }
+    let replaced = PUBLICATION.get().is_some_and(|was| Some(was) != published);
+    let invalid = invalid
+        .or_else(|| replaced.then(|| format!("the publication {SLOT} was dropped and made again")));
     let made = match (plugin.as_deref(), invalid) {
-        (Some("pgoutput"), None) => return Ok(Some(Slot::Kept)),
+        (Some("pgoutput"), None) => {
+            PUBLICATION.set(published);
+            return Ok(Some(Slot::Kept));
+        }
         (None, _) => Slot::Created,
         (Some(_), why) => {
             Spi::connect(|c| -> Res<()> {
@@ -1347,6 +1359,7 @@ fn ensure_slot(patient: bool) -> Res<Option<Slot>> {
         c.select(create, None, &[SLOT.into()])?;
         Ok(())
     })?;
+    PUBLICATION.set(published);
     Ok(Some(made))
 }
 
@@ -1463,6 +1476,9 @@ thread_local! {
     static PARTITIONS: RefCell<HashMap<i64, Option<String>>> = RefCell::new(HashMap::new());
     /// The flush position the last complete decode read to ([`peek`]).
     static PEEKED_TO: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The publication the slot is read with ([`ensure_slot`]).
+    static PUBLICATION: std::cell::Cell<Option<pg_sys::Oid>> =
+        const { std::cell::Cell::new(None) };
     /// Reads of the slot that failed since the last good one ([`unreadable`]).
     static UNREAD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The shared slot's last failure, logged once ([`slot_error`]).

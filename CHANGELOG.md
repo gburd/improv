@@ -677,10 +677,13 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 - **pg_improv: sync recovers from a dropped publication.** When
   `improv_db` was dropped and a bound table written before the sync worker
-  made it again, no `logical` model ever followed its tables again, not even
-  after `improv.sync_publication()`, the runbook's cure: only dropping the
-  replication slot by hand helped. The worker now replaces a slot it cannot
-  read ten times in a row, and rebuilds every model.
+  made it again, that write could not be decoded. On Postgres 15 to 17 no
+  `logical` model then followed its tables again until the replication slot
+  was dropped by hand; `improv.sync_publication()`, the runbook's cure, did
+  not help. On 18 and later the write was skipped without an error, and the
+  results stayed wrong. The worker now makes a new slot when the publication
+  was replaced, or when it cannot read the slot ten times in a row, and
+  rebuilds every model.
 
 - **pg_improv: changing a model in use no longer deadlocks with its
   writers.** `improv.set_sync_mode` and `improv.drop_model` on a model in

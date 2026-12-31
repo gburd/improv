@@ -388,12 +388,12 @@ once: `define` them again, or switch each to `manual` and back to
 `logical`.
 
 When a bound table was written while the publication was gone, that change
-can never be decoded, and `last_error` reads `reading the slot improv_db:
-publication "improv_db" does not exist`. After ten failed reads in a row
-(about 2 s at the default `improv.poll_ms`) the worker drops the slot, makes
-a new one, and rebuilds every model, so there is nothing more to do. Before
-0.15.1, drop the slot by hand: `SELECT
-pg_drop_replication_slot('improv_db')`.
+can never be decoded. The worker sees that the publication is a new one,
+makes a new slot, and rebuilds every model, so there is nothing more to do.
+Before 0.15.1 it did not: on Postgres 15 to 17 `last_error` stayed at
+`reading the slot improv_db: publication "improv_db" does not exist`, and
+on 18 and later that change was skipped without an error. There, drop the
+slot by hand: `SELECT pg_drop_replication_slot('improv_db')`.
 
 **Check.** The two queries list the same tables, and a test write moves
 the model's `incremental_applies`.

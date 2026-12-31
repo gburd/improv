@@ -1029,8 +1029,9 @@ wait_for "SELECT last_error IS NULL FROM improv.status('m_lo24')" t "the error c
 echo "ok: an open transaction elsewhere neither trips improv.max_slot_lag nor stops a model; a new slot waits for it and status says so"
 
 # 26. the publication dropped, and a bound table written before the worker
-#     makes it again: that write can never be decoded, so the worker makes a
-#     new slot by itself and every model rebuilds
+#     makes it again: that write can never be decoded (PG 15 to 17 fail on
+#     it, PG 18+ skip it), so the worker makes a new slot by itself and every
+#     model rebuilds. Then the same while the worker is away.
 logpos26=$(wc -c <"$D/log")
 q "BEGIN; DROP PUBLICATION improv_db; UPDATE lo24 SET v = 20; COMMIT"
 q "UPDATE hi24 SET v = 21"
@@ -1039,6 +1040,16 @@ wait_for "$(w24 hi24)" 21 "m_hi24 after the publication was dropped" >/dev/null
 wait_for "SELECT last_error IS NULL FROM improv.status('m_lo24')" t "the error clears" >/dev/null
 q "UPDATE lo24 SET v = 22"
 wait_for "$(w24 lo24)" 22 "m_lo24 follows again" >/dev/null
-eq14 "$(tail -c +$((logpos26 + 1)) "$D/log" | grep -c "dropped the slot improv_db, which could not be read")" 1 "the slot was made again once"
+eq14 "$(tail -c +$((logpos26 + 1)) "$D/log" | grep -c "invalidated (the publication improv_db was dropped and made again)")" 1 "the slot was made again once"
+q "ALTER SYSTEM SET improv.database = 'postgres'"
+"$PG_BIN/pg_ctl" -D "$D" -l "$D/log" -w -m fast restart >/dev/null
+q "BEGIN; DROP PUBLICATION improv_db; UPDATE lo24 SET v = 23; COMMIT"
+q "SELECT improv.sync_publication()" >/dev/null
+q "ALTER SYSTEM RESET improv.database"
+"$PG_BIN/pg_ctl" -D "$D" -l "$D/log" -w -m fast restart >/dev/null
+wait_for "$(w24 lo24)" 23 "m_lo24 after the publication was dropped with the worker away" >/dev/null
+q "UPDATE lo24 SET v = 24"
+wait_for "$(w24 lo24)" 24 "m_lo24 follows again" >/dev/null
+wait_for "SELECT last_error IS NULL FROM improv.status('m_lo24')" t "the error clears" >/dev/null
 echo "ok: a dropped publication and a write that cannot be decoded: the worker makes a new slot and every model follows"
 echo "PASS"
