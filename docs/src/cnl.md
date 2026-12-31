@@ -108,7 +108,9 @@ parses to a `SUM` call over a `Revenue` reference whose `over = [Time]` and
 
 `describe_formula` is the inverse rendering. It uses a fixed vocabulary:
 
-- Operators render as their words (`plus`, `minus`, `times`, `divided by`).
+- Operators render as their words (`plus`, `minus`, `times`, `divided by`),
+  with parentheses where the words alone would group otherwise: `(Price -
+  Cost) * Quantity` is `(Price minus Cost) times Quantity`.
 - Aggregations render as `the <func> of ...`.
 - A reference's `over` renders as `over ...`; its `by` renders as
   **`for each ...`** (not `by`).
@@ -123,7 +125,7 @@ Because `describe` uses `for each` for the `by` list and the grammar accepts
 both `by` and `for each`, describe → parse is a stable round trip for the
 supported constructs. Comparison and logical operators have best-effort English
 renderings (`is greater than`, `and`, `or`, ...) so `describe` never fails, but
-they are outside the parseable surface. The same holds for two more
-renderings: unary minus describes as `negative X`, and a non-aggregating
-function call as itself (`ROUND(Price, 2)`, `IF(…)`); neither parses back,
-so write those in the formula DSL.
+they are outside the parseable surface. The same holds for a few more
+renderings: unary minus describes as `negative X`, `NOT` as `not X`, and a
+non-aggregating function call as itself (`ROUND(Price, 2)`, `IF(…)`). None of them parses
+back, so write those in the formula DSL.

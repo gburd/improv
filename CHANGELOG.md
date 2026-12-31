@@ -111,6 +111,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   now only ends an English sentence and a `,` only separates words; anywhere
   else they are an error. **Check formulas entered with a leading `.`**: they
   were saved with the wrong number.
+- **The English description of a formula keeps its parentheses.** `(Price -
+  Cost) * Quantity` was described as "Price minus Cost times Quantity", which
+  is another formula, and `NOT x` as "negative x".
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

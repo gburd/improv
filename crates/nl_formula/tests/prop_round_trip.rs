@@ -6,9 +6,7 @@
 //!     the surface never emits),
 //!   * single-level SUM/AVG/MIN/MAX aggregation of one measure ref,
 //!   * non-negative number literals, in exponent form too (`1e-10`),
-//!   * arithmetic (+ - * /) built with the SAME precedence and associativity
-//!     the parser uses, so the flat (paren-free) description re-parses to the
-//!     identical tree.
+//!   * arithmetic (+ - * /) grouped in any way.
 //!
 //! Fixture model: Time x Product x Region with three measures. Category / item
 //! names are single words with no keyword collisions, so tokenization is exact.
@@ -106,51 +104,16 @@ fn arb_number() -> impl Strategy<Value = Expr> {
     n.prop_map(|n| Expr::Literal(Value::Number(n)))
 }
 
-/// A "factor": a ref, an aggregation or a number (the parser's `factor`,
-/// minus parens which are outside this round-trip's scope).
-fn arb_factor() -> impl Strategy<Value = Expr> {
-    prop_oneof![arb_ref(), arb_agg(), arb_number()]
-}
-
-/// A left-associative arithmetic expression matching the parser's grammar:
-/// term = factor { (* | /) factor }, expr = term { (+ | -) term }.
-/// Building the tree left-assoc with correct precedence guarantees the flat,
-/// paren-free description re-parses to the identical tree.
+/// Any tree of the four operators over refs, aggregations and numbers, in
+/// any shape: where the parser would group the words otherwise, describe has
+/// to write parentheses.
 fn arb_expr() -> impl Strategy<Value = Expr> {
-    // A term is a non-empty run of factors joined by * / (left-assoc).
-    // Boxed so it is Clone-able and can be reused on both sides of the expr.
-    let term = (
-        arb_factor(),
-        prop::collection::vec(
-            (
-                prop::sample::select(vec![BinaryOp::Mul, BinaryOp::Div]),
-                arb_factor(),
-            ),
-            0..3,
-        ),
-    )
-        .prop_map(|(first, rest)| {
-            rest.into_iter().fold(first, |acc, (op, rhs)| {
-                Expr::BinaryOp(op, Box::new(acc), Box::new(rhs))
-            })
-        })
-        .boxed();
-    // An expr is a non-empty run of terms joined by + - (left-assoc).
-    (
-        term.clone(),
-        prop::collection::vec(
-            (
-                prop::sample::select(vec![BinaryOp::Add, BinaryOp::Sub]),
-                term,
-            ),
-            0..3,
-        ),
-    )
-        .prop_map(|(first, rest)| {
-            rest.into_iter().fold(first, |acc, (op, rhs)| {
-                Expr::BinaryOp(op, Box::new(acc), Box::new(rhs))
-            })
-        })
+    let leaf = prop_oneof![arb_ref(), arb_agg(), arb_number()];
+    leaf.prop_recursive(5, 32, 2, |inner| {
+        let ops = vec![BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul, BinaryOp::Div];
+        (prop::sample::select(ops), inner.clone(), inner)
+            .prop_map(|(op, l, r)| Expr::BinaryOp(op, Box::new(l), Box::new(r)))
+    })
 }
 
 proptest! {

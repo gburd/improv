@@ -139,6 +139,44 @@ fn punctuation_in_or_before_a_number_is_refused() {
     );
 }
 
+/// `(Price - Quantity) * 2` was described as `Price minus Quantity times 2`,
+/// another formula.
+#[test]
+fn describe_keeps_the_parentheses_a_formula_needs() {
+    let m = model();
+    let ctx = NlContext::new(&m);
+    let two = || Expr::Literal(Value::Number(2.0));
+    let sub = || bin(BinaryOp::Sub, r(PRICE), r(QTY));
+    for (e, want) in [
+        (
+            bin(BinaryOp::Mul, sub(), two()),
+            "(Price minus Quantity) times 2",
+        ),
+        (
+            bin(BinaryOp::Sub, two(), sub()),
+            "2 minus (Price minus Quantity)",
+        ),
+        (
+            bin(BinaryOp::Sub, sub(), two()),
+            "Price minus Quantity minus 2",
+        ),
+        (
+            Expr::UnaryOp(UnaryOp::Neg, Box::new(sub())),
+            "negative (Price minus Quantity)",
+        ),
+        (
+            Expr::UnaryOp(UnaryOp::Not, Box::new(bin(BinaryOp::Gt, sub(), two()))),
+            "not (Price minus Quantity is greater than 2)",
+        ),
+        (
+            bin(BinaryOp::Pow, bin(BinaryOp::Pow, r(PRICE), two()), two()),
+            "(Price to the power of 2) to the power of 2",
+        ),
+    ] {
+        assert_eq!(describe_formula(&ctx, &Formula::new(e)), want);
+    }
+}
+
 #[test]
 fn aggregations_and_dimension_phrases() {
     let spec = |over: Vec<CategoryId>, by: Vec<CategoryId>| DimensionSpec {

@@ -48,7 +48,7 @@
 #![cfg_attr(coverage_nightly, allow(unused_features))]
 
 use improv_core_model::{
-    BinaryOp, CategoryId, DimensionSpec, Expr, Formula, FuncId, MeasureId, Model, Value,
+    BinaryOp, CategoryId, DimensionSpec, Expr, Formula, FuncId, MeasureId, Model, UnaryOp, Value,
 };
 use thiserror::Error;
 
@@ -462,7 +462,13 @@ fn describe_here(ctx: &NlContext, e: &Expr) -> String {
         Expr::Literal(Value::Number(n)) => fmt_num(*n),
         Expr::Literal(v) => format!("{v:?}"),
         Expr::Ref(id, spec) => describe_ref(ctx, *id, spec),
-        Expr::UnaryOp(_, inner) => format!("negative {}", describe_expr(ctx, inner)),
+        Expr::UnaryOp(op, inner) => {
+            let word = match op {
+                UnaryOp::Neg => "negative",
+                UnaryOp::Not => "not",
+            };
+            format!("{word} {}", describe_operand(ctx, inner, u8::MAX))
+        }
         Expr::BinaryOp(op, l, r) => {
             let word = match op {
                 BinaryOp::Add => "plus",
@@ -482,7 +488,14 @@ fn describe_here(ctx: &NlContext, e: &Expr) -> String {
                 BinaryOp::Pow => "to the power of",
                 BinaryOp::Concat => "joined with",
             };
-            format!("{} {word} {}", describe_expr(ctx, l), describe_expr(ctx, r))
+            // The parser joins operators of one level from the left, so a
+            // right operand of the same level needs its parentheses. A
+            // comparison or a power reads clearly only with them on both.
+            let p = level(op);
+            let alone = matches!(p, 3 | 7);
+            let l = describe_operand(ctx, l, if alone { p + 1 } else { p });
+            let r = describe_operand(ctx, r, p + 1);
+            format!("{l} {word} {r}")
         }
         Expr::Call(func, args) => {
             // The CNL's own words cover one-argument SUM/AVERAGE/MIN/MAX; a
@@ -524,6 +537,30 @@ fn describe_here(ctx: &NlContext, e: &Expr) -> String {
         Expr::Category(c) => ctx
             .category_name(*c)
             .map_or_else(|| format!("category {}", c.0), str::to_string),
+    }
+}
+
+/// How tightly an operator binds (higher is tighter).
+fn level(op: &BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Or => 1,
+        BinaryOp::And => 2,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+            3
+        }
+        BinaryOp::Concat => 4,
+        BinaryOp::Add | BinaryOp::Sub => 5,
+        BinaryOp::Mul | BinaryOp::Div => 6,
+        BinaryOp::Pow => 7,
+    }
+}
+
+/// An operand, in parentheses if it is an operation looser than `min`.
+fn describe_operand(ctx: &NlContext, e: &Expr, min: u8) -> String {
+    let s = describe_expr(ctx, e);
+    match e {
+        Expr::BinaryOp(op, ..) if level(op) < min => format!("({s})"),
+        _ => s,
     }
 }
 
