@@ -143,6 +143,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   a model, and `R.PTUKEY` no longer hangs on an infinite number of means.
 - **`MOD` is exact for large numbers.** Once the quotient passed 2^53 the
   remainder was wrong: `MOD(1e17, 3)` gave 0, not 1.
+- **A year needs four digits.** `#24-01-05#`, `DATEVALUE("24-01-05")` and a
+  date cell typed that way were read as the year 24. They are refused now. A
+  formula saved with such a date still loads, with the date it had.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

@@ -245,8 +245,13 @@ struct Spanned {
 
 /// Parse the inside of a `#...#` date literal. Accepts a bare date
 /// `YYYY-MM-DD` (midnight UTC) or an RFC3339 timestamp `YYYY-MM-DDTHH:MM:SSZ`.
-fn parse_date_literal(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+/// The year has four digits (chrono reads `24-01-05` as the year 24), but for
+/// a `stored` formula: one saved with such a date still loads, as it was.
+fn parse_date_literal(raw: &str, stored: bool) -> Option<chrono::DateTime<chrono::Utc>> {
     let raw = raw.trim();
+    if raw.find('-') != Some(4) && !stored {
+        return None;
+    }
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
         return Some(dt.with_timezone(&chrono::Utc));
     }
@@ -272,7 +277,8 @@ pub fn number_literal(n: f64) -> Option<String> {
     })
 }
 
-fn tokenize(text: &str) -> Result<Vec<Spanned>, ParseError> {
+/// The tokens of `text`; `stored` as for [`parse_stored_definition`].
+fn tokenize(text: &str, stored: bool) -> Result<Vec<Spanned>, ParseError> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -327,7 +333,7 @@ fn tokenize(text: &str) -> Result<Vec<Spanned>, ParseError> {
                 }
                 let raw = &text[s0..i];
                 i += 1; // closing '#'
-                let dt = parse_date_literal(raw).ok_or_else(|| {
+                let dt = parse_date_literal(raw, stored).ok_or_else(|| {
                     ParseError::new(format!("invalid date: {raw:?}"), Some(start))
                 })?;
                 out.push(Spanned {
@@ -1870,7 +1876,7 @@ impl<'a> Parser<'a> {
 /// measure name (returned as-is; it need not exist yet). The RHS is resolved
 /// against `model`.
 pub fn parse_formula(model: &Model, text: &str) -> Result<FormulaText, ParseError> {
-    let toks = tokenize(text)?;
+    let toks = tokenize(text, false)?;
     let (target, rhs_start) = parse_lhs(&toks)?;
     let mut p = Parser::new(&toks[rhs_start..], model, false);
     let expr = p.parse_expr()?;
@@ -1956,7 +1962,7 @@ pub fn parse_stored_definition(model: &Model, text: &str) -> Result<Definition, 
 }
 
 fn definition(model: &Model, text: &str, stored: bool) -> Result<Definition, ParseError> {
-    let toks = tokenize(text)?;
+    let toks = tokenize(text, stored)?;
     let (target, rhs) = parse_lhs(&toks)?;
     // Is the RHS exactly `IDENT ( ... )` where IDENT is SQL/CALL?
     if let Some(Tok::Ident(head)) = toks.get(rhs).map(|s| &s.tok) {
@@ -2145,7 +2151,7 @@ pub fn parse_stored_expr(model: &Model, text: &str) -> Result<Formula, ParseErro
 }
 
 fn expr(model: &Model, text: &str, stored: bool) -> Result<Formula, ParseError> {
-    let toks = tokenize(text)?;
+    let toks = tokenize(text, stored)?;
     if toks.is_empty() {
         return Err(ParseError::new("empty expression", None));
     }
@@ -2310,7 +2316,7 @@ mod tests {
         assert_eq!(p("TRUE()"), Ok(call(39, vec![])));
         assert_eq!(p("ISO.CEILING(Price)"), Ok(call(210, vec![refr(PRICE)])));
         // Dotted names whose prefixes are not functions, and digit parts.
-        let joined = |src: &str| tokenize(src).unwrap().first().map(|t| t.tok.clone());
+        let joined = |src: &str| tokenize(src, false).unwrap().first().map(|t| t.tok.clone());
         assert_eq!(
             joined("NORM.S.DIST(1)"),
             Some(Tok::Ident("NORM.S.DIST".into()))
@@ -3016,6 +3022,15 @@ mod tests {
         // Bad date errors, not panics.
         assert!(parse_expr(&m, "#not-a-date#").is_err());
         assert!(parse_expr(&m, "#2025-01-15").is_err()); // unterminated
+                                                         // A year of two digits is a typing mistake, not the year 24, but a
+                                                         // formula stored with one still loads.
+        for text in ["#24-01-05#", "#12024-01-05#"] {
+            let e = parse_expr(&m, text).unwrap_err();
+            assert!(e.message.contains("invalid date"), "{e}");
+        }
+        assert!(parse_definition(&m, "X = #24-01-05#").is_err());
+        assert!(parse_stored_definition(&m, "X = #24-01-05#").is_ok());
+        assert!(parse_stored_expr(&m, "#24-01-05#").is_ok());
     }
 
     #[test]

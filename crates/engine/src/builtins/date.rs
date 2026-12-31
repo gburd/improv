@@ -513,10 +513,10 @@ fn periods(id: u32, a: &[CellValue]) -> R {
 }
 
 /// `DATEVALUE` text: ISO `2025-01-31` (a `T` time part is dropped) or US
-/// `1/31/2025`.
+/// `1/31/2025`, the year in four digits.
 fn parse_date(s: &str) -> Option<NaiveDate> {
     let s = s.trim();
-    if let Ok(day) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+    if let Some(day) = iso_year(s).and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()) {
         return Some(day);
     }
     if let Some(ms) = parse_iso_datetime(s) {
@@ -532,8 +532,15 @@ fn parse_date(s: &str) -> Option<NaiveDate> {
     None
 }
 
+/// `s`, if its year has four digits: chrono's `%Y` takes `24-01-05` as the
+/// year 24.
+fn iso_year(s: &str) -> Option<&str> {
+    (s.find('-') == Some(4)).then_some(s)
+}
+
 /// `2025-01-31T09:30:00Z` (any RFC 3339 offset) or without a zone, UTC.
 fn parse_iso_datetime(s: &str) -> Option<i64> {
+    let s = iso_year(s)?;
     if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
         return Some(t.timestamp_millis());
     }
@@ -895,7 +902,16 @@ mod tests {
         assert_eq!(parse_date(" 1/31/2025 "), day(2025, 1, 31));
         assert_eq!(parse_date("2025-01-31T23:30"), day(2025, 1, 31));
         assert_eq!(parse_date("2025-01-31T23:30:00-05:00"), day(2025, 2, 1));
-        for bad in ["1/31/25", "2/30/2025", "31.1.2025", "", "a/b/2025"] {
+        for bad in [
+            "1/31/25",
+            "2/30/2025",
+            "31.1.2025",
+            "",
+            "a/b/2025",
+            "24-01-05",
+            "24-01-05T09:30",
+            "12024-01-05",
+        ] {
             assert_eq!(parse_date(bad), None, "{bad}");
         }
         let h = |h: i64, m: i64| Some((h * 60 + m) * 60_000);
