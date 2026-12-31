@@ -522,6 +522,15 @@ SELECT lanname FROM pg_language WHERE lanname = 'improv';                  -- no
 Your bound tables and their rows are untouched. This procedure was tested
 on PG 18.6, and every check above returned nothing.
 
+**Dropping the whole database.** The sync worker stays connected to
+`improv.database`, with or without the extension, so `DROP DATABASE` fails
+with `There is 1 other session using the database`. Use `DROP DATABASE shop
+WITH (FORCE)`, then point `improv.database` at another database, or remove
+the preload, and restart. Until that restart the worker tries to connect
+every 5 s, and the log repeats `FATAL: database "shop" does not exist`. The
+same lines appear when `improv.database` names a database that has not been
+created yet; they stop once it is.
+
 **Recovering an orphaned slot (0.10.0 and `main`).** If the extension was
 dropped first and `improv_db` (or a pre-0.11 `improv_<model>` slot) is
 still in `pg_replication_slots`, drop it once the worker no longer holds
