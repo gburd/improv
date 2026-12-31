@@ -585,8 +585,7 @@ fn read_stream(
     s.live.store(true, Ordering::SeqCst);
     (s.wake)();
     let mut body = resp.into_body().into_reader();
-    let (mut buf, mut chunk) = (String::new(), vec![0u8; 16 << 10]);
-    let mut pending: Vec<u8> = Vec::new();
+    let (mut buf, mut chunk) = (Vec::new(), vec![0u8; 16 << 10]);
     while s.epoch.load(Ordering::SeqCst) == mine {
         let n = body
             .read(&mut chunk)
@@ -594,14 +593,7 @@ fn read_stream(
         if n == 0 {
             return Ok(());
         }
-        // A character split across reads waits for its other half.
-        pending.extend_from_slice(&chunk[..n]);
-        let ok = match std::str::from_utf8(&pending) {
-            Ok(t) => t.len(),
-            Err(e) => e.valid_up_to(),
-        };
-        buf.push_str(std::str::from_utf8(&pending[..ok]).unwrap_or_default());
-        pending.drain(..ok);
+        buf.extend_from_slice(&chunk[..n]);
         if buf.len() > MAX_REPLY as usize {
             return Err(Gone::Net("a change event too large".into()));
         }

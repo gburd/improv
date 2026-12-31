@@ -235,7 +235,7 @@ async fn read_stream(
         .map_err(|o: js_sys::Object| net(o.into()))?;
     shared.borrow_mut().live = true;
     repaint();
-    let mut buf = String::new();
+    let mut buf = Vec::new();
     while *epoch.borrow() == mine {
         let chunk = JsFuture::from(reader.read()).await.map_err(net)?;
         let done = js_sys::Reflect::get(&chunk, &"done".into())
@@ -245,8 +245,7 @@ async fn read_stream(
             return Ok(());
         }
         let bytes = js_sys::Reflect::get(&chunk, &"value".into()).map_err(net)?;
-        let bytes = js_sys::Uint8Array::new(&bytes).to_vec();
-        buf.push_str(&String::from_utf8_lossy(&bytes));
+        buf.extend(js_sys::Uint8Array::new(&bytes).to_vec());
         for ev in take_events(&mut buf) {
             let mut s = shared.borrow_mut();
             s.seen = Some(ev.version.clone());

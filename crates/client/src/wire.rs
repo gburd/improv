@@ -438,12 +438,12 @@ pub struct ChangedCell {
 /// The complete Server-Sent Events at the front of `buf` (each ends with a
 /// blank line), parsed as [`ChangeEvent`]s; a partial event stays for the
 /// next chunk. A keep-alive comment or an event that is not a change is
-/// skipped.
-pub fn take_events(buf: &mut String) -> Vec<ChangeEvent> {
+/// skipped. `buf` holds bytes, since a chunk may end inside a character.
+pub fn take_events(buf: &mut Vec<u8>) -> Vec<ChangeEvent> {
     let mut out = Vec::new();
-    while let Some(end) = buf.find("\n\n") {
-        let frame: String = buf.drain(..end + 2).collect();
-        let data: String = frame
+    while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
+        let frame: Vec<u8> = buf.drain(..end + 2).collect();
+        let data: String = String::from_utf8_lossy(&frame)
             .lines()
             .filter_map(|l| l.strip_prefix("data:"))
             .map(str::trim_start)
@@ -828,15 +828,26 @@ mod tests {
     #[test]
     fn change_events_are_taken_from_a_stream() {
         let mut buf =
-            String::from(": keep-alive\n\nid: 3\ndata: {\"version\":\"3\"}\n\nid: 4\ndata: {\"ver");
+            b": keep-alive\n\nid: 3\ndata: {\"version\":\"3\"}\n\nid: 4\ndata: {\"ver".to_vec();
         let evs = take_events(&mut buf);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].version, "3");
-        assert_eq!(buf, "id: 4\ndata: {\"ver");
-        buf.push_str("sion\":\"4\",\"reload\":true}\n\ndata: nonsense\n\n");
+        assert_eq!(buf, b"id: 4\ndata: {\"ver");
+        buf.extend_from_slice(b"sion\":\"4\",\"reload\":true}\n\ndata: nonsense\n\n");
         let evs = take_events(&mut buf);
         assert_eq!((evs.len(), evs[0].reload), (1, true));
         assert!(buf.is_empty());
+        // A chunk boundary anywhere, inside a character too.
+        let frame = "data: {\"version\":\"5\",\"cells\":[{\"measure\":1,\"at\":[],\
+                     \"value\":\"Z\u{fc}rich \u{1f3d4}\"}]}\n\n";
+        for cut in 0..frame.len() {
+            let (a, b) = frame.as_bytes().split_at(cut);
+            buf.extend_from_slice(a);
+            assert!(take_events(&mut buf).is_empty());
+            buf.extend_from_slice(b);
+            let text = WireValue::Text("Z\u{fc}rich \u{1f3d4}".into());
+            assert_eq!(take_events(&mut buf)[0].cells[0].value, Some(text), "{cut}");
+        }
     }
 
     #[test]

@@ -585,6 +585,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   ran, up to 5 seconds for each cell.  The status now names each failing
   measure and why until it succeeds, a failed refresh is tried again after a
   minute, and edits go through while functions run.
+- **Live updates in the web GUI keep accented letters.** A character that the
+  network split in two ("Zürich") showed as replacement characters until the
+  cell was read again.
 - **A change made while a client connects to `/v1/changes` is announced.** It
   could be missed until the next change.
 
