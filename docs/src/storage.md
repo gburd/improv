@@ -249,6 +249,9 @@ the TUI and the Android app, and every `refresh-sql`) share one rule,
 
 `export-csv` writes a measure's cells, computed ones included, once all of
 them are known: an export that fails leaves an existing file as it was.
+`export-sql` writes an input measure's numeric cells in one transaction. It
+creates the table, or fills an existing empty one with the same columns; it
+refuses a table that has rows, and a measure computed by a formula.
 
 ## The Postgres store
 

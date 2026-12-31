@@ -40,7 +40,7 @@ pub use duck::connect_duckdb;
 pub use pg::connect_postgres;
 
 use backend::Cell as BackendCell;
-use improv_core_model::{CategoryId, MeasureId, Model, Value, ValueType};
+use improv_core_model::{CategoryId, Measure, MeasureId, Model, Value, ValueType};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SqlError {
@@ -265,12 +265,14 @@ pub fn refresh_sql_measure<C: SqlConn>(
     import_query(conn, model, &spec)
 }
 
-/// Write a measure's input cells to a SQL table: one column per dimension
-/// category (item name), plus a value column. Creates the table if missing and
-/// inserts one row per cell. Values are bound as parameters (no interpolation).
+/// Write an input measure's numeric cells to a SQL table: one column per
+/// dimension category (item name), plus a value column. Creates the table if
+/// missing; an existing one must be empty. Every row goes in or none does.
+/// Values are bound as parameters (no interpolation). Returns the number of
+/// rows written.
 ///
-/// `table` and column names are validated as plain identifiers to avoid
-/// injection through DDL (which cannot be parameterized).
+/// `table` and column names are validated as plain identifiers, and quoted (a
+/// category may be called Order), since DDL cannot be parameterized.
 pub fn export_measure<C: SqlConn>(
     mut conn: C,
     model: &Model,
@@ -278,88 +280,95 @@ pub fn export_measure<C: SqlConn>(
     table: &str,
     value_column: &str,
 ) -> Result<usize> {
-    ident(table)?;
-    ident(value_column)?;
     let m = model
         .measures
         .get(&measure)
         .ok_or_else(|| SqlError::Export(format!("no measure {measure:?}")))?;
-
-    // Column per category, in the measure's declared order.
-    let dim_cols: Vec<(CategoryId, String)> = m
-        .categories
-        .iter()
-        .map(|c| {
-            let name = model
-                .categories
-                .get(c)
-                .map(|x| sanitize_ident(&x.name.0))
-                .unwrap_or_else(|| format!("cat{}", c.0));
-            (*c, name)
-        })
-        .collect();
-    for (_, name) in &dim_cols {
-        ident(name)?;
+    if m.is_derived() {
+        return Err(SqlError::Export(format!(
+            "{} is computed by its formula, and a SQL export writes stored cells only: \
+             export it as CSV",
+            m.name.0
+        )));
     }
+    let to = ident(table)?;
+    // Column per category, in the measure's declared order, then the value's.
+    let mut columns = Vec::with_capacity(m.categories.len() + 1);
+    for c in &m.categories {
+        let name = model.categories.get(c).map(|x| sanitize_ident(&x.name.0));
+        columns.push(ident(&name.unwrap_or_else(|| format!("cat{}", c.0)))?);
+    }
+    let value = ident(value_column)?;
 
-    // CREATE TABLE (idempotent). Identifiers are validated; values are bound.
-    let cols_ddl = dim_cols
-        .iter()
-        .map(|(_, n)| format!("{n} TEXT"))
-        .chain(std::iter::once(format!(
-            "{value_column} {}",
-            conn.real_type()
-        )))
-        .collect::<Vec<_>>()
-        .join(", ");
-    conn.execute(
-        &format!("CREATE TABLE IF NOT EXISTS {table} ({cols_ddl})"),
-        &[],
-    )?;
+    let rows = export_rows(model, m);
+    // Outside the transaction: a backend's query opens its own. A table that
+    // cannot be read is taken as missing; if it is not, creating it says so.
+    let exists = match conn.query(&format!("SELECT 1 FROM {to} LIMIT 1")) {
+        Ok(found) if !found.rows.is_empty() => {
+            return Err(SqlError::Export(format!(
+                "table {table} already has rows; drop it, or name another"
+            )))
+        }
+        found => found.is_ok(),
+    };
+    let ddl: Vec<String> = (columns.iter().map(|n| format!("{n} TEXT")))
+        .chain([format!("{value} {}", conn.real_type())])
+        .collect();
+    columns.push(value);
+    let slots: Vec<String> = (1..=columns.len()).map(|n| conn.placeholder(n)).collect();
+    let create = format!("CREATE TABLE {to} ({})", ddl.join(", "));
+    let insert = format!(
+        "INSERT INTO {to} ({}) VALUES ({})",
+        columns.join(", "),
+        slots.join(", ")
+    );
 
-    let placeholders = (1..=dim_cols.len() + 1)
-        .map(|n| conn.placeholder(n))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let col_list = dim_cols
-        .iter()
-        .map(|(_, n)| n.clone())
-        .chain(std::iter::once(value_column.to_string()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let insert = format!("INSERT INTO {table} ({col_list}) VALUES ({placeholders})");
+    let write = |conn: &mut C| {
+        if !exists {
+            conn.execute(&create, &[])?;
+        }
+        rows.iter().try_for_each(|row| conn.execute(&insert, row))?;
+        conn.execute("COMMIT", &[])
+    };
+    conn.execute("BEGIN", &[])?;
+    if let Err(e) = write(&mut conn) {
+        // The first error is the one to report.
+        let _ = conn.execute("ROLLBACK", &[]);
+        return Err(e);
+    }
+    Ok(rows.len())
+}
 
-    let mut count = 0usize;
+/// The rows [`export_measure`] writes: each numeric cell of `m`, as its
+/// items' names in the order of its categories, then the number.
+fn export_rows(model: &Model, m: &Measure) -> Vec<Vec<BackendCell>> {
+    let mut rows = Vec::new();
     for ((mid, coord), val) in &model.inputs {
-        if *mid != measure {
+        let Value::Number(n) = val else {
+            continue; // v1 exports numeric cells only
+        };
+        if *mid != m.id {
             continue;
         }
-        let n = match val {
-            Value::Number(n) => *n,
-            _ => continue, // v1 exports numeric cells only
-        };
-        // Bind dimension item names then the value (all as parameters).
-        let mut params: Vec<BackendCell> = Vec::with_capacity(dim_cols.len() + 1);
-        for (cat, _) in &dim_cols {
-            let item_name = coord
-                .get(*cat)
-                .and_then(|i| model.items.get(&i))
-                .map(|it| it.name.0.clone())
-                .unwrap_or_default();
-            params.push(BackendCell::Text(item_name));
+        let mut row = Vec::with_capacity(m.categories.len() + 1);
+        for cat in &m.categories {
+            let item = coord.get(*cat).and_then(|i| model.items.get(&i));
+            row.push(BackendCell::Text(
+                item.map(|it| it.name.0.clone()).unwrap_or_default(),
+            ));
         }
-        params.push(BackendCell::Float(n));
-        conn.execute(&insert, &params)?;
-        count += 1;
+        row.push(BackendCell::Float(*n));
+        rows.push(row);
     }
-    Ok(count)
+    rows
 }
 
 // --- helpers ---
 
 /// Validate a SQL identifier (table/column) used in DDL/DML that can't be
 /// parameterized: ASCII alphanumeric + underscore, not starting with a digit.
-fn ident(s: &str) -> Result<()> {
+/// Returns it quoted, so a keyword is a name.
+fn ident(s: &str) -> Result<String> {
     let ok = !s.is_empty()
         && s.chars()
             .next()
@@ -367,7 +376,7 @@ fn ident(s: &str) -> Result<()> {
             .unwrap_or(false)
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if ok {
-        Ok(())
+        Ok(format!("\"{s}\""))
     } else {
         Err(SqlError::Export(format!("invalid SQL identifier: {s:?}")))
     }
@@ -404,7 +413,7 @@ fn truncate(s: &str, n: usize) -> String {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use improv_core_model::{Coordinate, NumberFormat};
+    use improv_core_model::{Coordinate, ItemId, MeasureKind, NumberFormat};
 
     fn source_db() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -827,7 +836,7 @@ mod tests {
 
     #[test]
     fn identifier_validation_and_sanitizing() {
-        assert!(ident("ok_1").is_ok());
+        assert_eq!(ident("ok_1").unwrap(), "\"ok_1\"");
         assert!(ident("_x").is_ok());
         assert!(ident("").is_err());
         assert!(ident("1abc").is_err());
@@ -919,6 +928,62 @@ mod tests {
         let err = export_measure(&out, &model, MeasureId(999), "o", "v").unwrap_err();
         assert!(err.to_string().contains("no measure"), "{err}");
         assert!(export_measure(&out, &model, MeasureId(100), "o", "1v").is_err());
+    }
+
+    /// Every row or none; never into a table that has rows, where a second
+    /// run would double them; and a category called Order is a column.
+    #[test]
+    fn an_export_is_whole_and_never_adds_to_a_table() {
+        let mut model = Model::new();
+        let order = CategoryId(1);
+        model.add_category(order, "Order");
+        let measure = |id: u32, name: &str, kind| Measure {
+            id: MeasureId(id),
+            name: improv_core_model::Name(name.into()),
+            value_type: ValueType::Number,
+            categories: vec![order],
+            kind,
+            description: None,
+            format: None,
+        };
+        model.add_measure(measure(100, "S", MeasureKind::Input));
+        for i in 0..5 {
+            model.add_item(ItemId(10 + i), order, format!("i{i}"));
+            let at = Coordinate::from_pairs([(order, ItemId(10 + i))]);
+            model.set_input(MeasureId(100), at, Value::Number(1.0));
+        }
+        let twice = improv_core_model::parse_expr(&model, "S * 2").unwrap();
+        model.add_measure(measure(200, "D", MeasureKind::Derived(twice)));
+
+        for mut be in [
+            Backend::Sqlite(rusqlite::Connection::open_in_memory().unwrap()),
+            Backend::Duckdb(duckdb::Connection::open_in_memory().unwrap()),
+        ] {
+            let count = |be: &mut Backend, t: &str| {
+                be.query(&format!("SELECT * FROM {t}"))
+                    .map(|t| t.rows.len())
+            };
+            let export = |be: &mut Backend, id, table| {
+                export_measure(be, &model, MeasureId(id), table, "v").map_err(|e| e.to_string())
+            };
+            assert_eq!(export(&mut be, 100, "o"), Ok(5));
+            let e = export(&mut be, 100, "o").unwrap_err();
+            assert!(e.contains("table o already has rows"), "{e}");
+            assert_eq!(count(&mut be, "o").unwrap(), 5);
+
+            // A row the table refuses: none of them is left behind.
+            be.execute(
+                "CREATE TABLE p (\"Order\" TEXT CHECK (\"Order\" <> 'i3'), v REAL)",
+                &[],
+            )
+            .unwrap();
+            assert!(export(&mut be, 100, "p").is_err());
+            assert_eq!(count(&mut be, "p").unwrap(), 0);
+
+            let e = export(&mut be, 200, "d").unwrap_err();
+            assert!(e.contains("D is computed by its formula"), "{e}");
+            assert!(count(&mut be, "d").is_err(), "no table was made");
+        }
     }
 
     /// Live Postgres export: `$n` placeholders and `DOUBLE PRECISION`.

@@ -47,6 +47,12 @@ this project follows [Semantic Versioning](https://semver.org/).
     Rows that had gone from the file used to stay, and importing over other
     columns mixed cells of two shapes.
   - A value of `nan` or `inf` is an error, not a cell.
+- **`export-sql` writes every row or none, into a table of its own.** Running
+  it twice doubled the table, and a row the table refused left the rows
+  before it behind. A table that already has rows is now an error: drop it,
+  or name another. So is a measure computed by a formula, which used to
+  export 0 cells and report success; `export-csv` computes it. A category
+  called `Order` or `Group` no longer fails.
 
 ### Fixed
 - **Running totals and other order-dependent formulas are right in larger
