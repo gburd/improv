@@ -241,6 +241,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   always English, so in a German locale `1,500` stored 1500 there and 1.5 in
   a local model's window. Both now follow `IMPROV_LOCALE`, or the system's
   locale.
+- **Undo in the TUI keeps other people's cells.** On a Postgres model the
+  TUI takes in the cells other programs change, but `u` then put back the
+  whole model as it was before your edit, their cells included, and saved
+  that over them. `u` and Ctrl+R now touch only what this session changed;
+  a cell someone else has changed since keeps their value. An undo step is
+  also no longer a copy of the model: 50 edits of a model of a million
+  cells took 11 GiB.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

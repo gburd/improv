@@ -9,17 +9,15 @@
 use crate::complete;
 use crate::edit::LineEdit;
 use crossterm::event::KeyCode;
-#[cfg(test)]
-use improv_core_model::Coordinate;
 use improv_core_model::{
-    parser, parser::Definition, CategoryId, Expr, Filter, Formula, ItemId, Locale, MatrixPlacement,
-    Measure, MeasureId, MeasureKind, Model, Name, NumberFormat, ParseError, Value, ValueType, View,
-    ViewId,
+    parser, parser::Definition, CategoryId, Coordinate, Expr, Filter, Formula, ItemId, Locale,
+    MatrixPlacement, Measure, MeasureId, MeasureKind, Model, Name, NumberFormat, ParseError, Value,
+    ValueType, View, ViewId,
 };
 use improv_engine::session::Engine;
 use improv_engine::{decode_coord, encode_coord, CellValue, CoordKey};
 use improv_storage_csv::{export_measure_csv, import_csv, ColumnRef, DimensionMapping, ImportSpec};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Live derived-measure values, keyed by measure then coordinate. Kept in
@@ -572,19 +570,76 @@ fn build_engine(model: &Model) -> Result<(Option<Engine>, Snapshot), String> {
 }
 
 /// How many changes `u` can undo.
-///
-/// shortcut: history is whole-`Model` clones (the GUI's approach), so memory
-/// is up to 50 × the model; switch to per-edit inverse operations behind
-/// `record_history`/`undo`/`redo` if big models make that hurt.
 const UNDO_DEPTH: usize = 50;
 
-/// Push `state` onto a bounded history stack, dropping the oldest entry once
+/// An input cell: its measure and its place.
+type CellId = (MeasureId, Coordinate);
+
+/// An input cell and the value to give it; `None` clears it.
+type CellWrite = (CellId, Option<Value>);
+
+/// One undo (or redo) step: what puts a change back. It holds only what the
+/// change touched, so undoing it keeps the cells other programs set since,
+/// and a cell edit in a large model costs one cell, not a copy of them all.
+pub struct Step {
+    /// Everything but the input cells, when the change touched it.
+    structure: Option<Box<Model>>,
+    /// The input cells it changed, as they were, to write in this order.
+    cells: Vec<CellWrite>,
+}
+
+impl Step {
+    /// The step from `now` back to `prior`.
+    fn back_to(mut prior: Model, now: &Model) -> Step {
+        let changed = improv_store::ChangeSet::between(&prior, now);
+        let mut inputs = std::mem::take(&mut prior.inputs);
+        let cells = (changed.cells.into_iter())
+            .map(|cell| {
+                let old = inputs.remove(&cell);
+                (cell, old)
+            })
+            .collect();
+        Step {
+            structure: changed.structure.then(|| Box::new(prior)),
+            cells,
+        }
+    }
+}
+
+/// Make `writes` in order. Returns the writes that put the cells back.
+fn write_cells(model: &mut Model, writes: impl IntoIterator<Item = CellWrite>) -> Vec<CellWrite> {
+    let mut back: Vec<CellWrite> = writes
+        .into_iter()
+        .map(|(cell, value)| {
+            let old = match value {
+                Some(v) => model.inputs.insert(cell.clone(), v),
+                None => model.inputs.remove(&cell),
+            };
+            (cell, old)
+        })
+        .collect();
+    back.reverse();
+    back
+}
+
+/// Whether `model` has a place for a cell: its measure, its items and, for a
+/// measure that declares its categories, exactly those.
+fn has_place(model: &Model, (measure, at): &CellId) -> bool {
+    let over = |cats: &[CategoryId]| {
+        cats.is_empty()
+            || cats.len() == at.dims.len() && cats.iter().all(|c| at.dims.contains_key(c))
+    };
+    (model.measures.get(measure)).is_some_and(|m| over(&m.categories))
+        && at.dims.values().all(|i| model.items.contains_key(i))
+}
+
+/// Push `step` onto a bounded history stack, dropping the oldest entry once
 /// [`UNDO_DEPTH`] is reached.
-fn push_bounded(stack: &mut Vec<Model>, state: Model) {
+fn push_bounded(stack: &mut Vec<Step>, step: Step) {
     if stack.len() >= UNDO_DEPTH {
         stack.remove(0);
     }
-    stack.push(state);
+    stack.push(step);
 }
 
 /// The whole application state.
@@ -646,11 +701,10 @@ pub struct App {
     /// Where the last formula commit failed to parse, while its text is
     /// unchanged: the edit line underlines the span and shows the message.
     pub diagnostic: Option<crate::diagnose::Diagnostic>,
-    /// Undo/redo history: whole-`Model` snapshots, oldest first, as the GUI
-    /// keeps them. `undo_stack` holds the model before each change,
-    /// `redo_stack` the models undone away. See [`App::undo`].
-    pub undo_stack: Vec<Model>,
-    pub redo_stack: Vec<Model>,
+    /// Undo/redo history, oldest first: what puts each change back, and
+    /// what puts back each change undone. See [`App::undo`].
+    pub undo_stack: Vec<Step>,
+    pub redo_stack: Vec<Step>,
     /// The edit line is a `define>` line (`=`), not the viewed cell or formula.
     pub defining: bool,
     /// H9: the outside high-water already reported, so the status line says
@@ -676,7 +730,7 @@ pub struct App {
 }
 
 /// A model's input cells.
-pub type Inputs = std::collections::HashMap<(MeasureId, improv_core_model::Coordinate), Value>;
+pub type Inputs = HashMap<CellId, Value>;
 
 /// What a Postgres model's listening thread tells the session.
 pub enum Heard {
@@ -1151,48 +1205,58 @@ impl App {
     }
 
     /// Set input `[row][col]` to a typed `value` (`None` clears it: H1-18),
-    /// pushed through the live engine as one incremental edit. A value of
-    /// the measure's type enters the engine as that cell; anything else
-    /// clears it, exactly what a rebuild would seed
-    /// ([`improv_engine::session::input_cell`]).
+    /// as one undo step.
     fn write_cell(&mut self, row: usize, col: usize, value: Option<Value>) -> Result<(), String> {
         if !self.viewed_is_input() {
             return Err("derived cells are computed, not editable".into());
         }
-        let measure = self.grid.measure;
         if !self.addressable(row, col) {
             return Err(NO_CELL.into());
         }
-        let key = self.grid.coord_key(row, col);
-        let coord = decode_coord(&key);
+        let at = decode_coord(&self.grid.coord_key(row, col));
+        self.set_cells(vec![((self.grid.measure, at), value)]);
+        Ok(())
+    }
 
-        let cell = self.model.measures.get(&measure).and_then(|m| {
-            (value.as_ref()).and_then(|v| improv_engine::session::input_cell(m.value_type, v))
-        });
-        if self.model.input(measure, &coord) == value.as_ref() {
-            return Ok(());
+    /// This session's change of some input cells: one undo step, or none
+    /// when they hold those values already.
+    fn set_cells(&mut self, mut cells: Vec<CellWrite>) {
+        cells.retain(|(cell, v)| self.model.inputs.get(cell) != v.as_ref());
+        if cells.is_empty() {
+            return;
         }
-        self.record_history(self.model.clone());
-        match value {
-            Some(v) => self.model.set_input(measure, coord, v),
-            None => {
-                self.model.inputs.remove(&(measure, coord));
+        let cells = self.put_cells(cells);
+        self.record_step(Step {
+            structure: None,
+            cells,
+        });
+    }
+
+    /// Write input cells, each once, to the model and through the live
+    /// engine as one incremental round. Returns the writes that put them
+    /// back. A value of its measure's type enters the engine as that cell;
+    /// anything else clears it, exactly what a rebuild would seed
+    /// ([`improv_engine::session::input_cell`]).
+    fn put_cells(&mut self, cells: Vec<CellWrite>) -> Vec<CellWrite> {
+        let edits = cells
+            .iter()
+            .map(|((m, at), v)| improv_engine::session::Edit {
+                measure: *m,
+                coord: encode_coord(at),
+                value: (self.model.measures.get(m).zip(v.as_ref()))
+                    .and_then(|(m, v)| improv_engine::session::input_cell(m.value_type, v)),
+            })
+            .collect();
+        let back = write_cells(&mut self.model, cells);
+        if let Some(engine) = &mut self.engine {
+            match engine.apply(edits) {
+                Ok(s) => self.snapshot = s,
+                // A fresh engine agrees with the model.
+                Err(_) => drop(self.rebuild_keeping_layout()),
             }
         }
-
-        // Push the delta through the engine (if any derived measures exist) and
-        // keep the recomputed snapshot for rendering.
-        if let Some(engine) = &mut self.engine {
-            self.snapshot = engine
-                .apply(vec![improv_engine::session::Edit {
-                    measure,
-                    coord: key,
-                    value: cell,
-                }])
-                .map_err(|e| e.to_string())?;
-        }
         self.reselect();
-        Ok(())
+        back
     }
 
     /// Replace the viewed derived measure's formula. Its type and categories
@@ -1904,10 +1968,16 @@ impl App {
 
     // -- undo/redo ---------------------------------------------------------
 
-    /// Record `prior`, the model before a change, as an undo point. A new
-    /// change makes the undone future unreachable.
+    /// Record a change just made to the model, which was `prior`, as an
+    /// undo step.
     fn record_history(&mut self, prior: Model) {
-        push_bounded(&mut self.undo_stack, prior);
+        self.record_step(Step::back_to(prior, &self.model));
+    }
+
+    /// Record `step`, which puts back a change just made. A new change makes
+    /// the undone future unreachable.
+    fn record_step(&mut self, step: Step) {
+        push_bounded(&mut self.undo_stack, step);
         self.redo_stack.clear();
         self.changed();
     }
@@ -1932,8 +2002,8 @@ impl App {
         }
     }
 
-    /// Undo the last change to the model: the model before it comes back,
-    /// rebuilt into a fresh engine.
+    /// Undo this session's last change to the model. What other programs
+    /// changed since stays.
     pub fn undo(&mut self) {
         self.travel(true);
     }
@@ -1943,31 +2013,63 @@ impl App {
         self.travel(false);
     }
 
-    /// Swap in the model from the undo (`back`) or the redo stack, moving
-    /// the current one onto the other. The layout and the cursor stay while
-    /// the viewed measure still has the same categories (H1-26).
+    /// Put back the last step of the undo (`back`) or the redo stack, and
+    /// push the step that reverses that onto the other. The layout and the
+    /// cursor stay while the viewed measure still has the same categories
+    /// (H1-26).
     fn travel(&mut self, back: bool) {
-        let (from, to, verb, done) = if back {
-            (&mut self.undo_stack, &mut self.redo_stack, "undo", "undone")
+        let (from, verb, done) = if back {
+            (&mut self.undo_stack, "undo", "undone")
         } else {
-            (&mut self.redo_stack, &mut self.undo_stack, "redo", "redone")
+            (&mut self.redo_stack, "redo", "redone")
         };
         // A view saved, renamed or deleted is an undo step, as in the GUI
         // (H1-15), so views come and go with the model.
-        let Some(model) = from.pop() else {
+        let Some(step) = from.pop() else {
             self.status = Some(format!("nothing to {verb}"));
             return;
         };
-        push_bounded(to, std::mem::replace(&mut self.model, model));
+        let (reverse, built) = self.put_back(step);
+        let to = if back {
+            &mut self.redo_stack
+        } else {
+            &mut self.undo_stack
+        };
+        push_bounded(to, reverse);
         self.changed();
         self.applied_view = self
             .applied_view
             .filter(|v| self.model.views.contains_key(v));
-        let built = self.rebuild_keeping_layout();
         self.status = Some(match built {
             Ok(()) => done.to_string(),
             Err(e) => format!("{done}; formulas not recomputed: {e}"),
         });
+    }
+
+    /// Put `step` back. Returns the step that reverses it, and whether the
+    /// formulas still build.
+    fn put_back(&mut self, step: Step) -> (Step, Result<(), String>) {
+        let Some(mut restored) = step.structure else {
+            let reverse = Step {
+                structure: None,
+                cells: self.put_cells(step.cells),
+            };
+            return (reverse, Ok(()));
+        };
+        restored.inputs = std::mem::take(&mut self.model.inputs);
+        // A cell another program set in a measure or an item that now goes
+        // has no place left, so it goes too.
+        let gone: Vec<CellWrite> = (restored.inputs.keys())
+            .filter(|c| has_place(&self.model, c) && !has_place(&restored, c))
+            .map(|c| (c.clone(), None))
+            .collect();
+        let replaced = std::mem::replace(&mut self.model, *restored);
+        let cells = write_cells(&mut self.model, gone.into_iter().chain(step.cells));
+        let reverse = Step {
+            structure: Some(Box::new(replaced)),
+            cells,
+        };
+        (reverse, self.rebuild_keeping_layout())
     }
 
     /// [`App::rebuild`] after the model was swapped, keeping the layout and
@@ -2056,51 +2158,30 @@ impl App {
         if self.unsaved || self.autosave_due || Some(tx) != self.save_token.tx() {
             return false;
         }
-        let mut n = 0;
-        let mut model = self.model.clone();
-        for (k, v) in &cells {
-            if model.inputs.get(k) != Some(v) {
-                model.inputs.insert(k.clone(), v.clone());
-                n += 1;
-            }
-        }
-        let gone: Vec<_> = (model.inputs.keys())
-            .filter(|k| !cells.contains_key(*k))
-            .cloned()
-            .collect();
-        n += gone.len();
-        for k in gone {
-            model.inputs.remove(&k);
-        }
         self.save_token = token;
-        if n == 0 {
+        let mine = &self.model.inputs;
+        let set = (cells.iter())
+            .filter(|(k, v)| mine.get(*k) != Some(*v))
+            .map(|(k, v)| (k.clone(), Some(v.clone())));
+        let cleared = (mine.keys())
+            .filter(|k| !cells.contains_key(*k))
+            .map(|k| (k.clone(), None));
+        let theirs: Vec<CellWrite> = set.chain(cleared).collect();
+        if theirs.is_empty() {
             return true;
         }
-        let edits: Vec<improv_engine::session::Edit> = (model.inputs.iter())
-            .filter(|(k, v)| self.model.inputs.get(*k) != Some(*v))
-            .map(|((m, at), v)| (*m, at, Some(v)))
-            .chain(
-                (self.model.inputs.keys())
-                    .filter(|k| !model.inputs.contains_key(*k))
-                    .map(|(m, at)| (*m, at, None)),
-            )
-            .map(|(m, at, v)| improv_engine::session::Edit {
-                measure: m,
-                coord: improv_engine::encode_coord(at),
-                value: (model.measures.get(&m).zip(v))
-                    .and_then(|(x, v)| improv_engine::session::input_cell(x.value_type, v)),
-            })
-            .collect();
-        self.model = model;
-        self.saved = Some(self.model.clone());
-        let applied = match &mut self.engine {
-            Some(e) => e.apply(edits).map(|s| self.snapshot = s).is_ok(),
-            None => true,
-        };
-        if !applied {
-            let _ = self.rebuild_keeping_layout();
+        // A cell they changed is theirs now: what this session did to it
+        // before is no longer there to undo or redo.
+        let taken: HashSet<&CellId> = theirs.iter().map(|(k, _)| k).collect();
+        for stack in [&mut self.undo_stack, &mut self.redo_stack] {
+            for step in stack.iter_mut() {
+                step.cells.retain(|(k, _)| !taken.contains(k));
+            }
+            stack.retain(|s| s.structure.is_some() || !s.cells.is_empty());
         }
-        self.reselect();
+        let n = theirs.len();
+        self.put_cells(theirs);
+        self.saved = Some(self.model.clone());
         self.status = Some(format!("{} changed by another program", plural(n, "cell")));
         true
     }
@@ -4288,6 +4369,8 @@ pub(crate) mod tests {
             app.apply_edit(0, 0, i as f64).unwrap();
         }
         assert_eq!(app.undo_stack.len(), UNDO_DEPTH);
+        let one_cell = |s: &Step| s.structure.is_none() && s.cells.len() == 1;
+        assert!(app.undo_stack.iter().all(one_cell), "never a whole model");
         // The five oldest points are gone: undoing it all stops at 4.
         for _ in 0..UNDO_DEPTH {
             app.undo();
@@ -4376,5 +4459,111 @@ pub(crate) mod tests {
         app.cancel_command();
         assert!(app.command.is_none());
         assert!(app.status.is_none());
+    }
+
+    /// Another program's cells, as [`App::take_inputs`] receives them: this
+    /// session's, with `at` of measure `m` set to `v`.
+    fn theirs(app: &mut App, m: u32, at: &[(u32, u32)], v: f64) {
+        let at = Coordinate::from_pairs(at.iter().map(|(c, i)| (CategoryId(*c), ItemId(*i))));
+        (app.unsaved, app.autosave_due) = (false, false); // as after an autosave
+        app.saved = Some(app.model.clone());
+        let mut cells = app.model.inputs.clone();
+        cells.insert((MeasureId(m), at), Value::Number(v));
+        let token = app.save_token.clone();
+        assert!(app.take_inputs(token.tx().unwrap(), cells, token));
+    }
+
+    /// Undo puts back what this session changed and nothing else: a cell
+    /// another program set since stays, whether the step undone was a cell
+    /// or a change of the structure, and is not written back by the save.
+    #[test]
+    fn undo_keeps_the_cells_another_program_set() {
+        let path = tmp_path(".undo-theirs.db");
+        let _guard = TmpFile(path.clone());
+        let p = path.to_str().unwrap();
+        let mut app = App::new(revenue_model()).unwrap();
+        // The session holds a token, as one that loaded the file does.
+        let mut s = improv_store::Store::open(p).unwrap();
+        s.save_model(&app.model).unwrap();
+        s.load_model().unwrap();
+        app.save_token = s.take_save_token();
+        view(&mut app, MeasureId(101));
+        let to_save =
+            |app: &App| improv_store::ChangeSet::between(app.saved.as_ref().unwrap(), &app.model);
+
+        app.apply_edit(0, 0, 111.0).unwrap();
+        theirs(&mut app, 101, &[(1, 11), (2, 21)], 999.0);
+        app.undo();
+        assert_eq!(app.grid.value_at(0, 0), Some(100.0), "mine is undone");
+        assert_eq!(app.grid.value_at(1, 1), Some(999.0), "theirs stays");
+        assert_eq!(to_save(&app).cells.len(), 1);
+        view(&mut app, MeasureId(102));
+        assert_eq!(app.grid.value_at(1, 1), Some(19980.0), "20 * 999");
+        app.redo();
+        view(&mut app, MeasureId(101));
+        assert_eq!(app.grid.value_at(0, 0), Some(111.0));
+        assert_eq!(app.grid.value_at(1, 1), Some(999.0));
+
+        // A structural step: a new input measure, which they then fill.
+        let run = |app: &mut App, kind, line: &str| {
+            app.begin_command(kind);
+            app.command.as_mut().unwrap().1 = line.into();
+            app.commit_command();
+        };
+        run(&mut app, CommandKind::Input, "Units: Time");
+        let units = app.model.measure_by_name("Units").unwrap().id.0;
+        theirs(&mut app, 101, &[(1, 10), (2, 21)], 555.0);
+        theirs(&mut app, units, &[(1, 10)], 7.0);
+        let with_units = app.model.clone();
+        app.undo();
+        assert!(app.model.measure_by_name("Units").is_none());
+        let at =
+            |t, p| Coordinate::from_pairs([(CategoryId(1), ItemId(t)), (CategoryId(2), ItemId(p))]);
+        assert_eq!(
+            app.model.input(MeasureId(101), &at(10, 21)),
+            Some(&Value::Number(555.0))
+        );
+        assert!(
+            app.model.inputs.keys().all(|(m, _)| m.0 != units),
+            "a cell of a measure that is gone goes with it"
+        );
+        app.redo();
+        assert_eq!(app.model, with_units, "and comes back with it");
+
+        // A delete, and its undo: the cells it took, and theirs since.
+        run(&mut app, CommandKind::Delete, "WidgetA");
+        theirs(&mut app, 101, &[(1, 11), (2, 21)], 321.0);
+        app.undo();
+        assert_eq!(
+            app.model.input(MeasureId(101), &at(10, 20)),
+            Some(&Value::Number(111.0))
+        );
+        assert_eq!(
+            app.model.input(MeasureId(101), &at(11, 21)),
+            Some(&Value::Number(321.0))
+        );
+    }
+
+    /// A cell another program changed after this session did is theirs: the
+    /// session's own edit of it is no longer there to undo.
+    #[test]
+    fn undo_leaves_a_cell_another_program_changed_since() {
+        let path = tmp_path(".undo-same.db");
+        let _guard = TmpFile(path.clone());
+        let p = path.to_str().unwrap();
+        let mut app = App::new(revenue_model()).unwrap();
+        let mut s = improv_store::Store::open(p).unwrap();
+        s.save_model(&app.model).unwrap();
+        s.load_model().unwrap();
+        app.save_token = s.take_save_token();
+        view(&mut app, MeasureId(101));
+        app.apply_edit(0, 0, 111.0).unwrap();
+        app.apply_edit(0, 1, 5.0).unwrap();
+        theirs(&mut app, 101, &[(1, 10), (2, 20)], 500.0);
+        app.undo();
+        assert_eq!(app.grid.value_at(0, 1), Some(50.0));
+        app.undo();
+        assert_eq!(app.grid.value_at(0, 0), Some(500.0), "theirs");
+        assert_eq!(app.status.as_deref(), Some("nothing to undo"));
     }
 }
