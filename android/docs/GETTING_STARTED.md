@@ -14,7 +14,8 @@ When you launch Improv, it opens on the **workbook library**. Tap **New**,
 name the workbook, choose **Example model**, and tap **Create** to load the
 **3D Financial Cube** (`Time × Product × Region`) persisted in a local Mentat
 `.db` store. From the library you can later open, rename, or delete any
-workbook; a blank starter is the other create option (see Part 2).
+workbook; a blank starter is the other create option (see Part 2). If a workbook
+cannot be read, the library says why and leaves its file as it is.
 
 ### 1. Understand the 3D Cube Layout
 - **Categories & Items**:

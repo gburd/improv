@@ -45,6 +45,11 @@ impl From<String> for ImprovFfiError {
     }
 }
 
+/// `e` as the message Kotlin shows.
+fn message(e: impl std::fmt::Display) -> ImprovFfiError {
+    ImprovFfiError::Message(e.to_string())
+}
+
 /// One point on an axis: its joined label and the (category, item) pins that
 /// locate it in the model. The grid's rows and columns are built from these.
 type AxisTuple = (String, Vec<(CategoryId, ItemId)>);
@@ -148,7 +153,7 @@ pub const VIEWPORT_CELL_STRIDE_BYTES: usize = 24;
 
 struct EngineState {
     db_path: String,
-    store: Option<Store>,
+    store: Store,
     model: Model,
     engine: Option<Engine>,
     snapshot: Snapshot,
@@ -255,28 +260,18 @@ impl EngineState {
 
     fn save_structure(&mut self) -> Result<(), ImprovFfiError> {
         self.update_default_view();
-        let EngineState { store, model, .. } = self;
-        if let Some(store) = store.as_mut() {
-            let changes = ChangeSet {
-                structure: true,
-                ..Default::default()
-            };
-            store
-                .save_changes(model, &changes)
-                .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
-        }
-        Ok(())
+        let changes = ChangeSet {
+            structure: true,
+            ..Default::default()
+        };
+        self.store
+            .save_changes(&self.model, &changes)
+            .map_err(message)
     }
 
     fn save_full_model(&mut self) -> Result<(), ImprovFfiError> {
         self.update_default_view();
-        let EngineState { store, model, .. } = self;
-        if let Some(store) = store.as_mut() {
-            store
-                .save_model(model)
-                .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
-        }
-        Ok(())
+        self.store.save_model(&self.model).map_err(message)
     }
 
     fn update_default_view(&mut self) {
@@ -596,27 +591,24 @@ pub struct ImprovMobileEngine {
 #[uniffi::export]
 impl ImprovMobileEngine {
     /// Opens an existing `.db` Mentat store (or creates a new one at `db_path`).
-    /// Pass `""` for an in-memory store. If the store is newly created and empty,
-    /// the 3D sample model (`Time × Product × Region`) is loaded automatically.
+    /// Pass `""`, and only that, for an in-memory store. If the store holds no
+    /// model, the 3D sample model (`Time × Product × Region`) is saved to it.
+    ///
+    /// Fails, saving nothing, when the store cannot be opened or its model
+    /// cannot be read: a model that did not load is not an empty one.
     #[uniffi::constructor]
-    pub fn open_or_create(db_path: String) -> Arc<Self> {
-        let mut store_opt = Store::open(&db_path).ok();
-        let mut model = store_opt
-            .as_mut()
-            .and_then(|s| s.load_model().ok())
-            .unwrap_or_default();
+    pub fn open_or_create(db_path: String) -> Result<Arc<Self>, ImprovFfiError> {
+        let mut store = Store::open(&db_path).map_err(message)?;
+        let mut model = store.load_model().map_err(message)?;
 
-        let is_empty = model.categories.is_empty() && model.measures.is_empty();
-        if is_empty {
+        if model.categories.is_empty() && model.measures.is_empty() {
             model = build_sample_3d_model();
-            if let Some(s) = store_opt.as_mut() {
-                let _ = s.save_model(&model);
-            }
+            store.save_model(&model).map_err(message)?;
         }
 
         let mut state = EngineState {
             db_path,
-            store: store_opt,
+            store,
             model,
             engine: None,
             snapshot: Snapshot::default(),
@@ -629,9 +621,9 @@ impl ImprovMobileEngine {
         state.sync_axes_with_model();
         let _ = state.rebuild_engine();
 
-        Arc::new(Self {
+        Ok(Arc::new(Self {
             state: Mutex::new(state),
-        })
+        }))
     }
 
     /// Returns the filesystem path of the backing SQLite/Mentat `.db` store (or `""` if in-memory).
@@ -1563,12 +1555,9 @@ impl ImprovMobileEngine {
                 .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
         }
         let EngineState { store, model, .. } = &mut *state;
-        if let Some(store) = store.as_mut() {
-            store
-                .save_cells(model, &[(measure_id, coord)])
-                .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
-        }
-        Ok(())
+        store
+            .save_cells(model, &[(measure_id, coord)])
+            .map_err(message)
     }
 
     /// Returns autocomplete suggestions from `improv_client::completion` and
@@ -1824,7 +1813,7 @@ mod tests {
     // viewport both ways, run analytics, and exercise the main edits.
     #[test]
     fn sample_3d_model_evaluates_and_populates_viewport_buffer() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         let cats = eng.get_categories();
         assert_eq!(cats.len(), 3);
         let formulas = eng.get_formulas();
@@ -1899,36 +1888,73 @@ mod tests {
 
     // ---- open_or_create / blank model / db path ----
 
+    /// A store file of this test's own, removed when dropped.
+    struct TempDb(std::path::PathBuf);
+
+    impl TempDb {
+        fn new(test: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("improv_ffi_{test}_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDb(dir)
+        }
+
+        fn path(&self) -> String {
+            self.0.join("workbook.db").to_string_lossy().into_owned()
+        }
+
+        fn open(&self) -> Arc<ImprovMobileEngine> {
+            ImprovMobileEngine::open_or_create(self.path()).unwrap()
+        }
+
+        /// Runs `sql` on the store file, behind the engine's back.
+        fn sql(&self, sql: &str) {
+            let store = mentat::Store::open(&self.path()).unwrap();
+            store.sqlite_ref().execute_batch(sql).unwrap();
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
     #[test]
-    fn open_with_unopenable_path_runs_without_a_store() {
-        // A path whose parent directory does not exist cannot be opened as a
-        // store, so the engine runs entirely in memory (store = None). Every
-        // save becomes a no-op, and edits still work against the live model.
-        let eng = ImprovMobileEngine::open_or_create(
-            "/nonexistent-improv-xyz/parent/missing.db".to_string(),
-        );
-        // The sample model still loads (the "no store to seed" branch).
-        assert_eq!(eng.get_categories().len(), 3);
-        // Edits that would normally persist run their save paths with no store.
-        eng.add_category_item("Time".to_string(), "Q5".to_string())
-            .unwrap();
-        eng.set_cell_value(0, 0, 7.0).unwrap();
-        eng.load_sample_model().unwrap();
+    fn a_workbook_that_does_not_load_is_refused_and_left_alone() {
+        let db = TempDb::new("unreadable");
+        let eng = db.open();
         eng.create_blank_model().unwrap();
-        eng.add_category(
-            "Extra".to_string(),
-            vec!["A".to_string()],
-            AxisOrientation::Page,
-        )
-        .unwrap();
-        eng.select_page_item("Extra".to_string(), "A".to_string());
-        // Nothing panicked and the model is still coherent.
-        assert!(!eng.get_measures().is_empty());
+        eng.set_cell_value(0, 0, 4242.0).unwrap();
+        drop(eng);
+        // A saved view this build cannot read, as a later release's might be.
+        let view = "a = (SELECT e FROM idents WHERE v = ':view/json')";
+        let (known, unknown) = (r#""n_rows":1"#, r#""n_rows":"auto""#);
+        db.sql(&format!(
+            "UPDATE datoms SET v = replace(v, '{known}', '{unknown}') WHERE {view};"
+        ));
+
+        let refused = ImprovMobileEngine::open_or_create(db.path()).err().unwrap();
+        assert!(refused.to_string().contains("auto"), "{refused}");
+
+        // With the view readable again, everything the user had is still there.
+        db.sql(&format!(
+            "UPDATE datoms SET v = replace(v, '{unknown}', '{known}') WHERE {view};"
+        ));
+        let eng = db.open();
+        assert_eq!(eng.get_measures().len(), 1);
+        assert_eq!(eng.get_viewport(0, 1, 0, 1).cells[0].numeric_value, 4242.0);
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_opened_is_refused() {
+        let missing_dir = "/nonexistent-improv-xyz/parent/missing.db".to_string();
+        assert!(ImprovMobileEngine::open_or_create(missing_dir).is_err());
     }
 
     #[test]
     fn blank_model_has_period_department_budget() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         let cats = eng.get_categories();
         assert_eq!(cats.len(), 2);
@@ -1946,7 +1972,7 @@ mod tests {
 
     #[test]
     fn single_measure_empty_row_axis_uses_bare_measure_name() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         // Push both categories off the row axis so the row tuple collapses to
         // the single "All" tuple; with one measure the row header is then the
@@ -1960,14 +1986,10 @@ mod tests {
 
     #[test]
     fn open_or_create_persists_and_reloads_from_disk() {
-        let dir = std::env::temp_dir().join(format!("improv_android_ffi_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("reopen.db");
-        let path_str = path.to_string_lossy().to_string();
-
+        let db = TempDb::new("reopen");
         {
-            let eng = ImprovMobileEngine::open_or_create(path_str.clone());
-            assert_eq!(eng.get_db_path(), path_str);
+            let eng = db.open();
+            assert_eq!(eng.get_db_path(), db.path());
             // A freshly created store is seeded with the 3D sample model.
             assert_eq!(eng.get_categories().len(), 3);
             eng.add_category_item("Time".to_string(), "Q5".to_string())
@@ -1975,20 +1997,18 @@ mod tests {
         }
         // Reopening the same path loads the saved model (not the sample again),
         // so the Q5 item added above survives.
-        let eng2 = ImprovMobileEngine::open_or_create(path_str);
-        let time = eng2
+        let time = db
+            .open()
             .get_categories()
             .into_iter()
             .find(|c| c.name == "Time")
             .unwrap();
         assert_eq!(time.items.len(), 5);
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn load_sample_model_resets_to_sample() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         assert_eq!(eng.get_categories().len(), 2);
         eng.load_sample_model().unwrap();
@@ -2000,7 +2020,7 @@ mod tests {
 
     #[test]
     fn categories_report_their_axis_orientation() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         let cats = eng.get_categories();
         // sync_axes_with_model seeds Time->Row, Product->Column, Region->Page.
         let by_name = |n: &str| cats.iter().find(|c| c.name == n).unwrap();
@@ -2013,7 +2033,7 @@ mod tests {
 
     #[test]
     fn adding_a_category_products_cartesian_columns() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         // Blank model has Period (2) x Department (2). Put a third category on
         // the column axis to exercise the cartesian product of two column
@@ -2033,7 +2053,7 @@ mod tests {
 
     #[test]
     fn viewport_windowing_clamps_and_offsets() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Full grid is 24 rows x 3 cols.
         let full = eng.get_viewport(0, 100, 0, 100);
         assert_eq!(full.cells.len(), 24 * 3);
@@ -2066,7 +2086,7 @@ mod tests {
 
     #[test]
     fn viewport_distinguishes_input_derived_and_blank_cells() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         let vp = eng.get_viewport(0, 24, 0, 3);
         // Every input Price/UnitCost/Quantity cell is numeric and not derived.
         let input_cell = vp.cells.iter().find(|c| c.measure_name == "Price").unwrap();
@@ -2088,7 +2108,7 @@ mod tests {
     fn viewport_blank_cell_for_sparse_input() {
         // A model with one category and one input measure, leaving a cell
         // unset so resolve_cell takes its blank branch (tag 0, NaN).
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         // Add a new item but no value for it -> that row is blank.
         eng.add_category_item("Period".to_string(), "P3".to_string())
@@ -2103,7 +2123,7 @@ mod tests {
 
     #[test]
     fn populate_buffer_null_or_tiny_writes_nothing() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Null pointer -> 0.
         assert_eq!(eng.populate_viewport_buffer(0, 4096, 0, 24, 0, 3), 0);
         // Capacity below the 16-byte header -> 0, even with a valid pointer.
@@ -2116,7 +2136,7 @@ mod tests {
 
     #[test]
     fn populate_buffer_truncates_without_overflow() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Room for the header plus exactly two cell records; the full grid
         // needs far more, so the write must stop at the capacity and never
         // touch the guard bytes past it.
@@ -2135,7 +2155,7 @@ mod tests {
 
     #[test]
     fn buffer_bytes_match_cell_tags_and_fields() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         let bytes = eng.get_viewport_bytes(0, 24, 0, 3);
         let (rows, cols, total_rows, total_cols) = read_header(&bytes);
         assert_eq!((rows, cols, total_rows, total_cols), (24, 3, 24, 3));
@@ -2171,7 +2191,7 @@ mod tests {
 
     #[test]
     fn get_viewport_bytes_and_populate_buffer_agree() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         let bytes = eng.get_viewport_bytes(0, 24, 0, 3);
         let mut direct = vec![0u8; bytes.len()];
         let written = eng.populate_viewport_buffer(
@@ -2190,7 +2210,7 @@ mod tests {
     fn derived_error_and_boolean_cells_tag_correctly() {
         // Exercise resolve_cell's derived error (tag 4) and derived
         // non-numeric (tag 3) branches through upsert_formula.
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Division by zero: UnitCost is never zero in the sample, so divide by
         // (Quantity - Quantity) to force a #DIV/0! in every cell.
         eng.upsert_formula("Bad = Price / (Quantity - Quantity)".to_string())
@@ -2230,7 +2250,7 @@ mod tests {
     fn analytics_deterministic_oracle() {
         // A tiny hand-built model with a known single-row series so the
         // statistics have exact expected values.
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         // Blank model: Period {P1,P2} x Department {Core,Growth}, Budget all 0.
         // Set the four Budget cells to 10, 20, 30, 40 via the grid.
@@ -2257,7 +2277,7 @@ mod tests {
 
     #[test]
     fn analytics_odd_count_median() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         eng.add_category_item("Department".to_string(), "Ops".to_string())
             .unwrap();
@@ -2285,7 +2305,7 @@ mod tests {
     fn analytics_all_blank_measure_is_zeroed() {
         // A measure that resolves to all-blank cells reports zeroed stats and
         // no series.
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         // Add an input measure then delete every cell by never setting it is
         // not possible (add_input_measure seeds defaults); instead add a
@@ -2304,7 +2324,7 @@ mod tests {
 
     #[test]
     fn analytics_unknown_measure_falls_back_to_active() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // An unknown name falls back to the active measure, never panics.
         let a = eng.get_slice_analytics("NoSuchMeasure".to_string());
         assert!(a.cell_count > 0);
@@ -2313,7 +2333,7 @@ mod tests {
 
     #[test]
     fn analytics_single_cell() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         eng.delete_measure("nope".to_string()).ok();
         // Reduce to a 1x1 grid by removing one item from each axis is not a
@@ -2330,7 +2350,7 @@ mod tests {
 
     #[test]
     fn add_category_item_errors() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Empty name.
         assert!(eng
             .add_category_item("Time".to_string(), "  ".to_string())
@@ -2352,7 +2372,7 @@ mod tests {
 
     #[test]
     fn add_input_measure_errors_on_blank_and_duplicate() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         assert!(eng.add_input_measure("  ".to_string(), 0.0).is_err());
         // "Time" is a category name already in use.
         assert!(eng.add_input_measure("Time".to_string(), 0.0).is_err());
@@ -2362,7 +2382,7 @@ mod tests {
 
     #[test]
     fn delete_measure_guards() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Unknown measure.
         assert!(eng.delete_measure("Ghost".to_string()).is_err());
         // Price is referenced by Revenue (= Price * Quantity), so it is
@@ -2380,7 +2400,7 @@ mod tests {
 
     #[test]
     fn define_derived_measure_valid_and_parse_error() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Valid symbolic DSL.
         let entry = eng
             .upsert_formula("GrossUp = Revenue + COGS".to_string())
@@ -2434,7 +2454,7 @@ mod tests {
 
     #[test]
     fn cyclic_formula_is_rejected_and_rolls_back() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Build a mutual cycle in two steps. The first definition succeeds.
         eng.upsert_formula("Alpha = Revenue + 1".to_string())
             .unwrap();
@@ -2460,7 +2480,7 @@ mod tests {
 
     #[test]
     fn apply_what_if_multiplier_paths() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Unknown measure.
         assert!(eng
             .apply_what_if_multiplier("Ghost".to_string(), 1.1)
@@ -2481,7 +2501,7 @@ mod tests {
 
     #[test]
     fn set_cell_value_paths() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         // Row 0 is Budget (an input measure) in the blank model.
         eng.set_cell_value(0, 0, 123.0).unwrap();
@@ -2493,7 +2513,7 @@ mod tests {
         assert!(eng.set_cell_value(0, 999, 1.0).is_err());
 
         // Setting a derived cell is rejected.
-        let eng2 = ImprovMobileEngine::open_or_create(String::new());
+        let eng2 = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Find a row whose measure is Revenue (derived) in the sample grid.
         let grid = eng2.get_viewport(0, 24, 0, 3);
         let derived_row = grid
@@ -2527,7 +2547,7 @@ mod tests {
 
     #[test]
     fn pivot_and_select_page_item() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Move Region (a page category) onto the row axis by name.
         eng.pivot_category("Region".to_string(), AxisOrientation::Row, 0);
         let region = eng
@@ -2574,7 +2594,7 @@ mod tests {
 
     #[test]
     fn add_category_defaults_and_errors() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Empty name.
         assert!(eng
             .add_category(String::new(), vec![], AxisOrientation::Row)
@@ -2617,7 +2637,7 @@ mod tests {
 
     #[test]
     fn set_cell_value_ignores_coords_outside_the_measure() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Add a new row category the existing input measures do not span.
         eng.add_category(
             "Scenario".to_string(),
@@ -2653,7 +2673,7 @@ mod tests {
 
     #[test]
     fn get_measures_and_formulas_shape() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         let measures = eng.get_measures();
         assert_eq!(measures.len(), 6);
         // Inputs have no formula text; derived do.
@@ -2678,7 +2698,7 @@ mod tests {
 
     #[test]
     fn autocomplete_offers_keywords_and_candidates() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // A prefix matching an NL keyword offers it.
         let eq = eng.autocomplete_formula("Margin eq".to_string());
         assert!(eq.iter().any(|s| s == "equals"));
@@ -2700,7 +2720,7 @@ mod tests {
 
     #[test]
     fn export_measure_csv_to_file_and_text() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         let dir = std::env::temp_dir().join(format!("improv_csv_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("revenue.csv");
@@ -2732,7 +2752,7 @@ mod tests {
 
     #[test]
     fn import_csv_errors_and_new_items() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Empty content.
         assert!(eng.import_csv_text(String::new(), String::new()).is_err());
         // Only one column (no value column).
@@ -2773,7 +2793,7 @@ mod tests {
 
     #[test]
     fn rename_via_redefining_a_derived_measure_in_place() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Redefining an existing derived measure keeps its id and updates the
         // formula (the "rename/redefine" path through upsert_formula).
         let before = measure_id_of(&eng, "Margin");
@@ -2791,11 +2811,11 @@ mod tests {
     // active measure). They exist because EngineState's helpers must stay
     // correct even mid-edit, so exercise them directly on a crafted state.
 
-    /// A bare EngineState over `model` with no store and no engine.
+    /// A bare EngineState over `model` with an in-memory store and no engine.
     fn bare_state(model: Model) -> EngineState {
         EngineState {
             db_path: String::new(),
-            store: None,
+            store: Store::open("").unwrap(),
             model,
             engine: None,
             snapshot: Snapshot::default(),
@@ -2915,7 +2935,7 @@ mod tests {
     #[test]
     fn update_default_view_noop_without_active_measure() {
         // With no active measure, update_default_view returns early and adds
-        // no view; save_structure then persists nothing (no store).
+        // no view.
         let mut state = bare_state(Model::new());
         state.save_structure().unwrap();
         assert!(state.model.views.is_empty());
@@ -2964,7 +2984,7 @@ mod tests {
 
     #[test]
     fn scalar_formula_then_redefine_inherits_categories() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // A scalar formula has no categories.
         let s = eng.upsert_formula("Const = 2 + 3".to_string()).unwrap();
         assert_eq!(s.measure_name, "Const");
@@ -2976,7 +2996,7 @@ mod tests {
 
     #[test]
     fn analytics_empty_when_slice_is_all_blank() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // A derived measure that is #DIV/0! in every cell: resolve_cell marks
         // such cells not-blank but their value is NaN, so none are finite and
         // `values` ends up empty -> the zeroed-summary return.
@@ -2992,7 +3012,7 @@ mod tests {
 
     #[test]
     fn analytics_skips_blank_series_rows() {
-        let eng = ImprovMobileEngine::open_or_create(String::new());
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
         // A new Period item with no Budget values: its row is all-blank, so
         // the per-row series skips it (the row_has_val == false branch) while

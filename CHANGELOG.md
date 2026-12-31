@@ -20,6 +20,14 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **The release archives and Linux packages no longer carry `improv-cosmic`'s
   man page and completions.** The program itself is not in them; it is built
   from source.
+- **Android: a workbook that cannot be read is no longer replaced by the
+  example.** When a stored workbook failed to load (one unreadable row was
+  enough, or a view saved by a later release), opening it saved the example
+  model over it and said "Opened". A workbook whose file could not be
+  opened at all ran in memory, reported every edit as done, and was gone
+  when the app closed. Both now leave the file alone, stay in the library,
+  and say what went wrong. A new workbook whose file cannot be made is not
+  listed.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

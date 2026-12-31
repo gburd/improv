@@ -1079,7 +1079,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_upsert_formula() != 4350.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_improv_android_ffi_checksum_constructor_improvmobileengine_open_or_create() != 6443.toShort()) {
+    if (lib.uniffi_improv_android_ffi_checksum_constructor_improvmobileengine_open_or_create() != 23657.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -2058,11 +2058,15 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
         
     /**
      * Opens an existing `.db` Mentat store (or creates a new one at `db_path`).
-     * Pass `""` for an in-memory store. If the store is newly created and empty,
-     * the 3D sample model (`Time × Product × Region`) is loaded automatically.
-     */ fun `openOrCreate`(`dbPath`: kotlin.String): ImprovMobileEngine {
+     * Pass `""`, and only that, for an in-memory store. If the store holds no
+     * model, the 3D sample model (`Time × Product × Region`) is saved to it.
+     *
+     * Fails, saving nothing, when the store cannot be opened or its model
+     * cannot be read: a model that did not load is not an empty one.
+     */
+    @Throws(ImprovFfiException::class) fun `openOrCreate`(`dbPath`: kotlin.String): ImprovMobileEngine {
             return FfiConverterTypeImprovMobileEngine.lift(
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(ImprovFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_improv_android_ffi_fn_constructor_improvmobileengine_open_or_create(
         FfiConverterString.lower(`dbPath`),_status)
 }

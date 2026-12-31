@@ -23,5 +23,9 @@ improv_client = { path = "../crates/client" }
 thiserror.workspace = true
 uniffi = { version = "0.28", features = ["cli"] }
 
+[dev-dependencies]
+# The tests damage a store file with SQL, to see what opening it then does.
+mentat.workspace = true
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage_nightly)"] }

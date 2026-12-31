@@ -133,7 +133,8 @@ class ImprovViewModel(
     /**
      * Opens the workbook [id], switching the live engine to its `.db` store and
      * seeding the UI state from the model.  Safe to call for the already-open id
-     * (it simply refreshes).
+     * (it simply refreshes).  A workbook that cannot be read is left as it is
+     * and the library says why.
      */
     fun openModel(id: String) {
         val normalized = id.trim()
@@ -147,10 +148,42 @@ class ImprovViewModel(
             refreshFromEngine(selectedRow = 0, selectedCol = 0, status = "Opened '$name'")
             syncSummaryToStore(normalized, name)
         } catch (e: Exception) {
-            engine = null
-            _uiState.update { ImprovUiState() }
-            _libraryState.update { it.copy(errorMessage = "Could not open '$normalized': ${e.message}") }
+            returnToLibrary("Could not open '$normalized': ${e.message}")
+        }
+    }
+
+    /** Closes whatever is open and shows [error] on the library screen. */
+    private fun returnToLibrary(error: String) {
+        closeModel()
+        _libraryState.update { it.copy(errorMessage = error) }
+    }
+
+    /**
+     * Allocates a workbook for [displayName], opens an engine on it, and fills it
+     * with [seed].  When any step fails the half-made workbook is removed, so
+     * the library never lists one that was not created.
+     */
+    private fun createWorkbook(
+        displayName: String,
+        summary: String,
+        status: String,
+        seed: (ImprovMobileEngine) -> Unit,
+    ) {
+        var id: String? = null
+        try {
+            id = modelStore.create(displayName, summary)
+            closeEngine()
+            val created = engineFactory(modelStore.dbPathFor(id))
+            engine = created
+            seed(created)
+            _uiState.value = ImprovUiState(activeModelId = id)
+            refreshFromEngine(selectedRow = 0, selectedCol = 0, status = status)
+            syncSummaryToStore(id, displayName)
             refreshLibrary()
+        } catch (e: Exception) {
+            closeEngine()
+            id?.let { modelStore.delete(it) }
+            returnToLibrary("Could not create '$displayName': ${e.message}")
         }
     }
 
@@ -162,19 +195,7 @@ class ImprovViewModel(
      */
     fun createBlankWorkbook(displayName: String) {
         val name = displayName.trim().ifEmpty { "Untitled Workbook" }
-        try {
-            val id = modelStore.create(name)
-            closeEngine()
-            engine = engineFactory(modelStore.dbPathFor(id))
-            engine!!.createBlankModel()
-            _uiState.value = ImprovUiState(activeModelId = id)
-            refreshFromEngine(selectedRow = 0, selectedCol = 0, status = "Created '$name'")
-            syncSummaryToStore(id, name)
-            refreshLibrary()
-        } catch (e: Exception) {
-            engine = null
-            _libraryState.update { it.copy(errorMessage = "Could not create workbook: ${e.message}") }
-        }
+        createWorkbook(name, "New workbook", "Created '$name'") { it.createBlankModel() }
     }
 
     /**
@@ -184,20 +205,8 @@ class ImprovViewModel(
      */
     fun createSampleWorkbook(displayName: String) {
         val name = displayName.trim().ifEmpty { "Sample Workbook" }
-        try {
-            val id = modelStore.create(name, summary = "Example model")
-            closeEngine()
-            engine = engineFactory(modelStore.dbPathFor(id))
-            // Force the canonical sample even if the db existed from a prior id reuse.
-            engine!!.loadSampleModel()
-            _uiState.value = ImprovUiState(activeModelId = id)
-            refreshFromEngine(selectedRow = 0, selectedCol = 0, status = "Created example '$name'")
-            syncSummaryToStore(id, name)
-            refreshLibrary()
-        } catch (e: Exception) {
-            engine = null
-            _libraryState.update { it.copy(errorMessage = "Could not create example: ${e.message}") }
-        }
+        // Force the canonical sample even if the db existed from a prior id reuse.
+        createWorkbook(name, "Example model", "Created example '$name'") { it.loadSampleModel() }
     }
 
     /** Renames the given workbook's display name and refreshes the library. */

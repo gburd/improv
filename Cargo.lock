@@ -3174,6 +3174,7 @@ dependencies = [
  "improv_storage_csv",
  "improv_storage_mentat",
  "improv_store",
+ "mentatdb",
  "thiserror 2.0.21",
  "uniffi",
 ]

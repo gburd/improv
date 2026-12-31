@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.improv_android_ffi.AxisOrientation
 import uniffi.improv_android_ffi.ImprovMobileEngine
+import java.io.File
 import java.nio.ByteBuffer
 
 class ImprovViewModelTest {
@@ -127,13 +128,55 @@ class ImprovViewModelTest {
     }
 
     @Test
-    fun openUnknownWorkbookSurfacesErrorAndStaysOnLibrary() {
+    fun openingABlankIdIsIgnored() {
         val vm = newViewModel()
-        // No such id; the factory makes an in-memory engine but no persisted model
-        // of that id exists in the library.  Opening a never-created id still opens
-        // a fresh (auto-seeded) engine, so instead assert blank id is ignored.
         vm.openModel("   ")
         assertNull(vm.uiState.value.activeModelId)
+    }
+
+    /** Replaces [old] with [new], of the same length, throughout the closed workbook [id]. */
+    private fun rewriteFile(id: String, old: String, new: String) {
+        val file = File(tempFolder.root, "$id.db")
+        val text = file.readBytes().toString(Charsets.ISO_8859_1)
+        assertTrue(text.contains(old))
+        file.writeBytes(text.replace(old, new).toByteArray(Charsets.ISO_8859_1))
+    }
+
+    @Test
+    fun aWorkbookThatDoesNotLoadShowsAnErrorAndIsNotOverwritten() {
+        val vm = newViewModel()
+        vm.createBlankWorkbook("Budget 2027")
+        val id = vm.uiState.value.activeModelId!!
+        vm.onSelectedCellEditBufferChanged("4242")
+        vm.commitSelectedCellEdit()
+        vm.closeModel()
+
+        // A saved view this build cannot read, as a later release's might be.
+        rewriteFile(id, "\"n_rows\":1", "\"n_rows\":x")
+        vm.openModel(id)
+        assertNull(vm.uiState.value.activeModelId)
+        val error = vm.libraryState.value.errorMessage
+        assertTrue("error: $error", error.orEmpty().startsWith("Could not open '$id'"))
+        assertEquals("Budget 2027", vm.libraryState.value.workbooks.single().displayName)
+
+        rewriteFile(id, "\"n_rows\":x", "\"n_rows\":1")
+        vm.openModel(id)
+        assertEquals(listOf("Budget"), vm.uiState.value.measures.map { it.name })
+        assertEquals("4242", vm.uiState.value.selectedCellFormatted)
+    }
+
+    @Test
+    fun aWorkbookWhoseFileCannotBeMadeIsNotCreated() {
+        // Every path lies in a directory that does not exist, as when the
+        // storage refuses the file.
+        val vm = ImprovViewModel(
+            modelStore = ModelStore(tempFolder.root),
+            engineFactory = { ImprovMobileEngine.openOrCreate("$it.missing/workbook.db") },
+        )
+        vm.createBlankWorkbook("Plan")
+        assertNull(vm.uiState.value.activeModelId)
+        assertTrue(vm.libraryState.value.errorMessage.orEmpty().startsWith("Could not create 'Plan'"))
+        assertTrue(vm.libraryState.value.workbooks.isEmpty())
     }
 
     // ---- Editing (guarded on an open engine) -------------------------------
