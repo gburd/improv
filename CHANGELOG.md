@@ -6,6 +6,31 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+A release of fixes, from a review of the whole project: wrong numbers, lost
+data, and access rules that could be got around. Everyone should upgrade, and
+soon anyone who runs improv-server or pg_improv with access policies, or
+improv-server on a network.
+
+**After upgrading:**
+
+- Compare the totals you rely on if a model has `IF`, `REDUCE`, `SCAN` or a
+  `PREV` balance over measures with missing cells ("Changed", below), or a
+  model file with more than a few dozen items in a category and a formula that
+  depends on their order. The new numbers are the right ones.
+- Look for formulas that were typed with a decimal without its zero (`.5`) in
+  a GUI, the TUI or through the server: they were saved as another number.
+- A measure that shows blank since its formula was edited shows again once the
+  formula is entered again.
+- A category, description or SQL source that came back after you removed it
+  has to be removed once more.
+- pg_improv: after `ALTER EXTENSION pg_improv UPDATE` and a restart, run
+  `improv.recalc` once on each `trigger` or `commit` model whose tables are
+  written by sessions with different `DateStyle` or `TimeZone` settings, and
+  `improv.set_sync_mode('<model>', 'trigger')` once on each `trigger` model
+  over a partitioned table.
+- improv-server without tokens now answers only as `localhost` or an IP
+  address. If clients reach it by a name, give it a token or a certificate.
+
 ### Changed
 - **Some formulas over missing cells give other numbers.** Models that hold
   such a formula show new values without an edit, so compare the totals you
@@ -53,6 +78,7 @@ this project follows [Semantic Versioning](https://semver.org/).
   or name another. So is a measure computed by a formula, which used to
   export 0 cells and report success; `export-csv` computes it. A category
   called `Order` or `Group` no longer fails.
+
 ### Added
 - **DuckDB: grand totals.** A model for `improv()` can have a measure over no
   category, such as `Total = SUM(Sales OVER Month)` in a model with only
@@ -60,6 +86,8 @@ this project follows [Semantic Versioning](https://semver.org/).
   refused.
 
 ### Fixed
+
+#### Formulas and results
 - **Running totals and other order-dependent formulas are right in larger
   model files.** A model file with more than a few dozen items in a category
   loaded them in no particular order, so `PREV`, `LAST`, `NPV`, `IRR` and
@@ -68,139 +96,6 @@ this project follows [Semantic Versioning](https://semver.org/).
   gained new names. Items now always load in the order of their ids, and an
   import lists new items in the order of the file. Existing files were
   stored correctly: opening one is enough.
-- **What you clear on a measure stays cleared in a model file.** Taking a
-  category off a measure, clearing its description or dropping its SQL
-  source was undone by the next open. A measure that got its old category
-  back showed blank, because its cells no longer matched it, and the next
-  structural change made through improv-server deleted those cells. The save
-  now removes what the measure lost. A file an earlier release left in that
-  state opens with the categories the measure was last saved with (one that
-  had left all of them still shows its old ones: define it again), and its
-  cells show again. A description or SQL source that already came back has
-  to be cleared once more.
-- **Deleting a measure bound to a Postgres table no longer locks everyone
-  out of the model.** The save removed the measure and left its binding, so
-  every later open failed with `cell for unknown measure`. The binding now
-  goes with the measure, and a model already in that state opens again.
-- **Dates in Postgres tables are the right day in every time zone.** A bound
-  `date` column was read in the session's time zone: in Berlin, 2 January
-  loaded as 1 January, 23:00 UTC, and editing that cell was refused as a
-  conflict. Improv's connections now use UTC and ISO dates, as pg_improv's
-  worker does. A category fed by a `date` column names its items
-  `2026-01-02` for everyone; a role with another `DateStyle` may see items
-  under the old spelling left over, without cells.
-- **Renaming an item that comes from a Postgres table is refused.** The save
-  changed the name in the model only, so the next load showed the renamed
-  item empty beside a new one, under the old name, with all its cells. The
-  message now names the column to change. Items no bound table names can
-  still be renamed.
-- **A new item in a Postgres model cannot replace someone else's.** Loading a
-  model adds items for new values in its bound tables without counting as a
-  change to the model, so two people could end up using one item id, and the
-  second save renamed the first one's item, together with its cells, views
-  and policies. That save is now a conflict: reload and add the item again.
-- **One save to a Postgres model can delete an item and give its name to a
-  new one, or swap two items' names.** It failed on `item_name_uniq`.
-- **An import or a SQL refresh keeps the measure's number format and
-  description.** Each `refresh-sql` and each `serve-refresh` tick reset the
-  format to General and the description to `imported from SQL: …`.
-- **A SQL import with a long query in a non-English script no longer
-  crashes.** The query is shortened for the measure's description, and the
-  cut could fall inside a character.
-- **Opening a model file never mixes two versions of it.** While another
-  program was saving, a load could take some cells from before the save and
-  some from after, and `eval`, `show` and the exports printed the mixture.
-- **A full disk is reported as one for a DuckDB model.** A save that could
-  not be written said that another writer had changed the model and to
-  reload, which would have thrown the work away.
-- **A CSV export that fails leaves the old file alone.** The file was emptied
-  before the formula was evaluated.
-- **A mistyped model name is an error, and writes nothing.** `improv list
-  'postgres://…?model=typo'` printed an empty listing and left a new, empty
-  model behind, and so did a `duckdb:` target. Pointed at some other
-  SQLite database, a command added Improv's tables to it. Now only
-  `improv init` and the imports create a model; every other command says
-  that there is none, or that the file is not an Improv model.
-- **A model name in a URL is percent-decoded.** `?model=My%20Plan` made a
-  model with that literal name in Postgres and DuckDB; it now names
-  `My Plan`. A model already made under the literal name still opens by it.
-- **A `nan` or an infinity can no longer make a model impossible to open.**
-  In a scenario (`improv scenario m.db high 100 nan --at …`) or in a cell of
-  a Postgres model it was stored as null, and every later command failed.
-  A save now refuses it and names the cell or the scenario. A model that
-  already holds one opens again: a scenario drops that override, and a cell
-  shows `#NUM!` until it is given a number or cleared. A `NaN` in a float
-  column bound to a measure shows as `#NUM!` too, where it used to stop the
-  whole model from loading.
-- **A Postgres model with a value of the wrong type in a cell opens again.**
-  improv-server 0.15.0 could store a number in a measure of true/false
-  values or dates, and every program then failed with `5 is not a boolean
-  value`. Only that cell is lost now: it shows `#VALUE!`, and so do the
-  formulas that use it, until it is set to a value of the right type or
-  cleared.
-- **Decimals load back exactly.** A number with 16 or 17 digits could change
-  in its last digit when it was read from JSON: about one in ten on a
-  Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,
-  and in DuckDB's `improv_calc`. On a bound table this also refused some
-  edits as conflicts that were not. `serde_json` now reads doubles exactly
-  (`float_roundtrip`).
-- **`improv-gui` from the `.deb` or `.rpm` starts on a minimal system.** The
-  packages did not name the X11 and OpenGL libraries it opens at run time, so
-  without a full desktop it stopped with `libXcursor.so.1: cannot open shared
-  object file`. They now recommend them, and `apt` and `dnf` install them.
-- **The release archives and Linux packages no longer carry `improv-cosmic`'s
-  man page and completions.** The program itself is not in them; it is built
-  from source.
-- **Android: a workbook that cannot be read is no longer replaced by the
-  example.** When a stored workbook failed to load (one unreadable row was
-  enough, or a view saved by a later release), opening it saved the example
-  model over it and said "Opened". A workbook whose file could not be
-  opened at all ran in memory, reported every edit as done, and was gone
-  when the app closed. Both now leave the file alone, stay in the library,
-  and say what went wrong. A new workbook whose file cannot be made is not
-  listed.
-- **Android: selecting a cell far down a large sheet no longer crashes.**
-  In a sheet 50 columns wide, any cell past row 55 closed the app.
-- **Android: a what-if no longer changes the stored values.** Each "+10%"
-  tap multiplied every cell of the measure for good, rounded it to two
-  decimals (a rate of 0.004 became 0), and could not be undone. A what-if
-  now only changes what is shown, computed, and exported. A strip above the
-  grid names the measures it covers and has a Reset button; those measures
-  take no edits until then. Closing the workbook ends the what-if.
-- **Android: a change whose save failed is saved with the next one.** It
-  stayed on screen, but nothing wrote it later, so it was missing the next
-  time the workbook opened. Closing a workbook now also tries again, and
-  says so if the changes are lost.
-- **Android: importing a CSV over a formula is refused.** Export and Import
-  share one text box, so exporting Revenue and tapping Import turned its
-  formula into fixed numbers, with no way back. An import that breaks a
-  formula reading the measure now changes nothing; it used to report an
-  error and blank every computed cell.
-- **Android: a constant formula shows its value.** `Budget = 5` was accepted
-  and left every cell of Budget empty. It also turned the input measure into
-  a formula with no way back; a formula named after an input measure is now
-  refused, as in the TUI. A formula such an edit already left blank shows
-  its value once you enter it again.
-- **Android: an edit no longer changes cells you did not touch.** A measure
-  that does not vary by a category on the rows or columns shows the same
-  value for each of its items, and typing in one changed them all. Such an
-  edit is now refused; with the category on the page axis it works.
-- **Android: a category with a numeric name, such as "2025", works.** Adding
-  an item to it failed, and every later category, item, and pivot of that
-  session went unsaved, some without a word. A pivot or page choice that
-  cannot be saved now says so.
-- **Android: a typed value is entered when you go on to something else.**
-  Tapping another cell, or anything else but Set or the keyboard's Done key,
-  dropped it. Text that is not a number is refused with a message.
-- **Android: rows past the 100th and columns past the 50th can be reached.**
-  They were left out without a word; the example's six measures reach that
-  at 17 items on the rows. A strip above a larger grid now says which part
-  it shows, such as "Rows 1 to 100 of 4,000", and has buttons for the rest.
-- **Android: moving between cells of a large sheet does less work.** Each
-  tap recomputed the statistics over the whole sheet; now only a change or
-  another measure does.
-- **Android: `NaN` and `Infinity` are refused as cell values**, typed or
-  imported. No store can hold them, so one stopped later saves.
 - **A `FIXPOINT` gives the same answer after an edit as a fresh build.** The
   live engine (the GUI, the TUI, improv-server, pg_improv's logical mode)
   started each re-solve from the previous result. For a step with several
@@ -265,6 +160,91 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **In German, a LAMBDA cannot take a German function's name.** `Rest =
   LAMBDA(a; b; a - b)` was accepted, but `Rest(Price; 2)` still called the
   built-in `REST` (`MOD`). It is refused now, as an English name already was.
+
+#### Model files, Postgres models, and imports
+- **What you clear on a measure stays cleared in a model file.** Taking a
+  category off a measure, clearing its description or dropping its SQL
+  source was undone by the next open. A measure that got its old category
+  back showed blank, because its cells no longer matched it, and the next
+  structural change made through improv-server deleted those cells. The save
+  now removes what the measure lost. A file an earlier release left in that
+  state opens with the categories the measure was last saved with (one that
+  had left all of them still shows its old ones: define it again), and its
+  cells show again. A description or SQL source that already came back has
+  to be cleared once more.
+- **Deleting a measure bound to a Postgres table no longer locks everyone
+  out of the model.** The save removed the measure and left its binding, so
+  every later open failed with `cell for unknown measure`. The binding now
+  goes with the measure, and a model already in that state opens again.
+- **Dates in Postgres tables are the right day in every time zone.** A bound
+  `date` column was read in the session's time zone: in Berlin, 2 January
+  loaded as 1 January, 23:00 UTC, and editing that cell was refused as a
+  conflict. Improv's connections now use UTC and ISO dates, as pg_improv's
+  worker does. A category fed by a `date` column names its items
+  `2026-01-02` for everyone; a role with another `DateStyle` may see items
+  under the old spelling left over, without cells.
+- **Renaming an item that comes from a Postgres table is refused.** The save
+  changed the name in the model only, so the next load showed the renamed
+  item empty beside a new one, under the old name, with all its cells. The
+  message now names the column to change. Items no bound table names can
+  still be renamed.
+- **A new item in a Postgres model cannot replace someone else's.** Loading a
+  model adds items for new values in its bound tables without counting as a
+  change to the model, so two people could end up using one item id, and the
+  second save renamed the first one's item, together with its cells, views
+  and policies. That save is now a conflict: reload and add the item again.
+- **One save to a Postgres model can delete an item and give its name to a
+  new one, or swap two items' names.** It failed on `item_name_uniq`.
+- **A `nan` or an infinity can no longer make a model impossible to open.**
+  In a scenario (`improv scenario m.db high 100 nan --at …`) or in a cell of
+  a Postgres model it was stored as null, and every later command failed.
+  A save now refuses it and names the cell or the scenario. A model that
+  already holds one opens again: a scenario drops that override, and a cell
+  shows `#NUM!` until it is given a number or cleared. A `NaN` in a float
+  column bound to a measure shows as `#NUM!` too, where it used to stop the
+  whole model from loading.
+- **A Postgres model with a value of the wrong type in a cell opens again.**
+  improv-server 0.15.0 could store a number in a measure of true/false
+  values or dates, and every program then failed with `5 is not a boolean
+  value`. Only that cell is lost now: it shows `#VALUE!`, and so do the
+  formulas that use it, until it is set to a value of the right type or
+  cleared.
+- **Decimals load back exactly.** A number with 16 or 17 digits could change
+  in its last digit when it was read from JSON: about one in ten on a
+  Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,
+  and in DuckDB's `improv_calc`. On a bound table this also refused some
+  edits as conflicts that were not. `serde_json` now reads doubles exactly
+  (`float_roundtrip`).
+- **An import or a SQL refresh keeps the measure's number format and
+  description.** Each `refresh-sql` and each `serve-refresh` tick reset the
+  format to General and the description to `imported from SQL: …`.
+- **A SQL import with a long query in a non-English script no longer
+  crashes.** The query is shortened for the measure's description, and the
+  cut could fall inside a character.
+- **Opening a model file never mixes two versions of it.** While another
+  program was saving, a load could take some cells from before the save and
+  some from after, and `eval`, `show` and the exports printed the mixture.
+- **A full disk is reported as one for a DuckDB model.** A save that could
+  not be written said that another writer had changed the model and to
+  reload, which would have thrown the work away.
+- **A CSV export that fails leaves the old file alone.** The file was emptied
+  before the formula was evaluated.
+- **A mistyped model name is an error, and writes nothing.** `improv list
+  'postgres://…?model=typo'` printed an empty listing and left a new, empty
+  model behind, and so did a `duckdb:` target. Pointed at some other
+  SQLite database, a command added Improv's tables to it. Now only
+  `improv init` and the imports create a model; every other command says
+  that there is none, or that the file is not an Improv model.
+- **A model name in a URL is percent-decoded.** `?model=My%20Plan` made a
+  model with that literal name in Postgres and DuckDB; it now names
+  `My Plan`. A model already made under the literal name still opens by it.
+- **A path that is not an Improv model is refused, and left alone.**
+  `import-csv` and `import-sql` into another program's SQLite file wrote the
+  model's tables into it, which is easy to do with `import-sql`'s two paths
+  swapped. `improv show` prints a cell that holds an error as its code
+  (`#NUM!`), as `eval` does.
+
+#### The desktop and web GUIs
 - **Clicking away from a cell stores what you typed in it.** In
   `improv-gui`, in its server view and in the web GUI, a click on another
   cell moved the cursor while the typing went on into the old cell, so
@@ -275,12 +255,6 @@ this project follows [Semantic Versioning](https://semver.org/).
   text the cell refuses stays in the editor, as before. An editor opened and
   left unchanged stores nothing, so a value with more than 15 digits keeps
   them all.
-- **`improv-cosmic` no longer writes a cell's text into another measure.**
-  With a cell being edited, picking another measure, page or view, pivoting
-  or pressing Swap left the editor open over the new grid, and Enter then
-  wrote the text into whatever cell was under it. The text is now stored in
-  the cell it was typed in before the grid changes. A text the cell refuses
-  keeps the editor and the grid as they are.
 - **A formula edited to range over other categories no longer shows blank.**
   In `improv-gui` and `improv-cosmic`, changing `Revenue = Price * Quantity`
   to `SUM(Quantity OVER Time)`, or to a formula that computes true and
@@ -307,18 +281,6 @@ this project follows [Semantic Versioning](https://semver.org/).
   file imported under another name took over the first file's measure and
   mixed the two files' cells. The id is now blank unless you type one, and
   blank means a new measure.
-- **Opening a second model in an `improv-cosmic` window works.** The window
-  went on listening to the first model's thread, so the second one stayed at
-  "Loading…".
-- **`improv-cosmic` no longer loses the last change when it closes.** The
-  window closed while the last edit was still being computed and saved, and
-  never asked about a model that was in memory only or a change that could
-  not be saved. Dropping a file on the window, or Open…, discarded them the
-  same way. It now waits for the save, and asks before anything is lost.
-- **Save As in `improv-cosmic` no longer erases a model.** Choosing a file
-  that already holds a model replaced everything in it, even while another
-  Improv program had it open. It is now refused, as in `improv-gui`; choose
-  another file.
 - **Copy and Cut in `improv-gui` take the whole number.** They wrote the
   text the cell shows, so a value cut and pasted back came back rounded to
   the measure's decimals, and in a German locale 1234 with thousands
@@ -347,6 +309,32 @@ this project follows [Semantic Versioning](https://semver.org/).
   always English, so in a German locale `1,500` stored 1500 there and 1.5 in
   a local model's window. Both now follow `IMPROV_LOCALE`, or the system's
   locale.
+- **The web GUI reads and shows numbers in the browser's language.** It took
+  `1,500` as 1500 for everyone; in a German browser it is now 1.5, as in the
+  desktop GUI on a German system.
+- **Live updates in the web GUI keep accented letters.** A character that the
+  network split in two ("Zürich") showed as replacement characters until the
+  cell was read again.
+- **`improv-cosmic` no longer writes a cell's text into another measure.**
+  With a cell being edited, picking another measure, page or view, pivoting
+  or pressing Swap left the editor open over the new grid, and Enter then
+  wrote the text into whatever cell was under it. The text is now stored in
+  the cell it was typed in before the grid changes. A text the cell refuses
+  keeps the editor and the grid as they are.
+- **Opening a second model in an `improv-cosmic` window works.** The window
+  went on listening to the first model's thread, so the second one stayed at
+  "Loading…".
+- **`improv-cosmic` no longer loses the last change when it closes.** The
+  window closed while the last edit was still being computed and saved, and
+  never asked about a model that was in memory only or a change that could
+  not be saved. Dropping a file on the window, or Open…, discarded them the
+  same way. It now waits for the save, and asks before anything is lost.
+- **Save As in `improv-cosmic` no longer erases a model.** Choosing a file
+  that already holds a model replaced everything in it, even while another
+  Improv program had it open. It is now refused, as in `improv-gui`; choose
+  another file.
+
+#### The TUI and the CLI
 - **Undo in the TUI keeps other people's cells.** On a Postgres model the
   TUI takes in the cells other programs change, but `u` then put back the
   whole model as it was before your edit, their cells included, and saved
@@ -354,22 +342,6 @@ this project follows [Semantic Versioning](https://semver.org/).
   a cell someone else has changed since keeps their value. An undo step is
   also no longer a copy of the model: 50 edits of a model of a million
   cells took 11 GiB.
-- **`improv stream` no longer loses a feed.** It saved once, at end of
-  input, so Ctrl-C (the only way to end `tail -F log | improv stream`), a
-  consumer that stopped reading, another program's save, or one `nan` line
-  lost every edit it had already printed results for. It now saves about
-  once a second and whenever it ends. When another program has saved, it
-  loads that model, makes its edits again, and prints what changed. A line
-  that is not UTF-8, or that the store refuses, costs only itself. When
-  interrupted it saves first; a second Ctrl-C ends it at once.
-- **`improv set`, `scenario` and `stream` refuse `nan`, `inf` and numbers
-  too large for a double** (`1e999`), with a message that says so.
-- **`improv stream` and `improv scenario` refuse a computed measure's
-  cell**, as `improv set` does. They took the value, reported success, and
-  stored it where the formula hides it.
-- **Item names with a comma or a space can be named** in the CLI's `--at`
-  (`--at 'Customer=Smith, J'`) and in an `improv stream` line (`Price 15
-  Region=North America`). Both were refused.
 - **Pasting cells into the TUI fills cells.** A paste arrived as typed keys
   with the tabs dropped, so `10<Tab>20` and `30<Tab>40` pasted over a cell
   set it to 3040. Rows of tab-separated cells, as a spreadsheet copies
@@ -390,6 +362,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   status box names the cell and its value. An edit also stays on the cell it
   was started on: when another program added or removed an item meanwhile,
   Enter wrote it to a neighbouring cell.
+- **`improv-tui https://…` does not ask over and over for a page it cannot
+  have.** On a page of more than 200,000 cells it sent the same refused request
+  several times a second. It asks again after five seconds, or when the model
+  changes.
 - **A broken formula no longer locks a model in the TUI, and an import may
   not break one.** An import can give a measure another type or other
   categories, and a formula that reads it may then not build; `improv-tui`
@@ -397,8 +373,22 @@ this project follows [Semantic Versioning](https://semver.org/).
   cells blank, names the formula and the reason in the status box, and
   computes again once it is mended. `improv import-csv`, `import-sql` and
   the TUI's `I` refuse an import that would break a formula, naming it.
-- **The first example in `man improv` works.** Its two measures named no
-  categories, so its `save-view` line failed.
+- **`improv stream` no longer loses a feed.** It saved once, at end of
+  input, so Ctrl-C (the only way to end `tail -F log | improv stream`), a
+  consumer that stopped reading, another program's save, or one `nan` line
+  lost every edit it had already printed results for. It now saves about
+  once a second and whenever it ends. When another program has saved, it
+  loads that model, makes its edits again, and prints what changed. A line
+  that is not UTF-8, or that the store refuses, costs only itself. When
+  interrupted it saves first; a second Ctrl-C ends it at once.
+- **`improv set`, `scenario` and `stream` refuse `nan`, `inf` and numbers
+  too large for a double** (`1e999`), with a message that says so.
+- **`improv stream` and `improv scenario` refuse a computed measure's
+  cell**, as `improv set` does. They took the value, reported success, and
+  stored it where the formula hides it.
+- **Item names with a comma or a space can be named** in the CLI's `--at`
+  (`--at 'Customer=Smith, J'`) and in an `improv stream` line (`Price 15
+  Region=North America`). Both were refused.
 - **A failed `improv` command leaves nothing behind.** `import-sql` and
   `refresh-sql` made an empty file for a source that did not exist, a failed
   `import-csv` or `import-sql` left a new empty model, and `define` printed
@@ -413,94 +403,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   replaced that measure without a word: its name was gone, its cells were
   orphaned, and formulas that read it read the new one. Giving a measure a
   new formula, by its own id and name, works as before.
+- **The first example in `man improv` works.** Its two measures named no
+  categories, so its `save-view` line failed.
 
-- **The web GUI reads and shows numbers in the browser's language.** It took
-  `1,500` as 1500 for everyone; in a German browser it is now 1.5, as in the
-  desktop GUI on a German system.
-- **`improv-tui https://…` does not ask over and over for a page it cannot
-  have.** On a page of more than 200,000 cells it sent the same refused request
-  several times a second. It asks again after five seconds, or when the model
-  changes.
-- **A path that is not an Improv model is refused, and left alone.**
-  `import-csv` and `import-sql` into another program's SQLite file wrote the
-  model's tables into it, which is easy to do with `import-sql`'s two paths
-  swapped. `improv show` prints a cell that holds an error as its code
-  (`#NUM!`), as `eval` does.
-- **Passwords stay out of messages.** `improv init` and the TUI's "cannot
-  open model" printed the whole database URL, password included.
-- **DuckDB: `improv()` reads the database it is called in.** With two
-  databases open in one process (two files in a notebook, `.open` in the
-  DuckDB CLI, two `:memory:` databases), `improv()` in the second one read
-  the first one's tables: another table's numbers, or "table does not
-  exist".  Each database now has its own connections.
-- **DuckDB: `improv()` reads one version of its source.** It reads the
-  columns, each category's items and each input with separate queries, and
-  while another session was writing, those could see different versions of
-  the table: revenue from the old price and the new quantity, or a query
-  that failed with "index out of bounds" for an item just inserted.  They
-  now run in one transaction.
-- **DuckDB: `improv()` reads its source as your session would.** It ignored
-  `USE`, so after `USE s2` the source `sales` was still `main.sales`, and it
-  ignored `SET TimeZone`, so a `TIMESTAMPTZ` could be counted on another day
-  than in the same SQL.  It now takes over the session's schema, time zone
-  and calendar, `file_search_path`, `integer_division` and
-  `ieee_floating_point_ops`.  **Results change** for a session that had set
-  one of these.  `TEMP` tables and variables (`getvariable`) still do not
-  reach the source; the guide says what happens then.
-- **DuckDB: `improv_calc` works on text and boolean columns with NULLs.** One
-  NULL in such a column failed the whole query ("UPPER argument 1 must be
-  Text, got Number"), because a missing input counted as a number.  It now
-  has no type: the row's result is NULL where it depends on the input, and
-  `COALESCE(name, "none")` is "none".
-- **DuckDB: `improv_calc` accepts NaN and infinity.** One of them in a column
-  failed the whole query ("inputs are not valid JSON"), because DuckDB's
-  `json_object` writes `NaN` and `Infinity`, which JSON does not have.  They
-  are now numbers, as in `improv()`: `x` gives the value back, and arithmetic
-  on it is `#NUM!` (NULL from `improv_calc`).
-- **DuckDB: `improv_calc` with NULL `inputs` is NULL.** `improv_calc('1+1', i)`
-  was 2 where the column `i` was NULL, though `improv_calc('1+1', NULL)` was
-  NULL, and DuckDB 2.0 dropped rows from a join that 1.5.6 kept.  Both
-  functions now return NULL when either argument is NULL.  **Results change**
-  for a formula that needs no inputs and is given NULL: leave `inputs` out.
-- **DuckDB: `improv()` tells the planner how many rows it returns.** DuckDB
-  assumed about one, so a join with a small table was built around the
-  model's rows instead of the small table's.
-- **DuckDB: an error in the data names its line of the model.** A value that
-  could not be read (text where the source casts to a number) gave DuckDB's
-  message alone, with "Error code 1: Unknown error code" after it.  It now
-  begins with the model line and the name of the input or category.
-- **DuckDB: a way to let the file go.** After `LOAD improv` a database stays
-  open until the process ends: a notebook that closes its file and connects
-  to it again waits forever, and a copy of the database file alone misses
-  what is still in the `.wal`.  DuckDB's extension API leaves no complete
-  fix.  `IMPROV_DUCKDB_POOL=0`, which was ignored, now opens no connections,
-  so the file closes as usual for anyone who uses `improv_calc` and not
-  `improv()`.  The guide describes the rest, with `CHECKPOINT` before a copy.
-- **DuckDB: a model over another model no longer hangs.** A source that uses
-  `improv()` itself (a view over a model) needs a second connection while it
-  holds the first.  On one core there was only one, and with as many callers
-  as connections each could hold one and wait for another; both waited
-  forever.  There are now at least two connections, a call inside another one
-  goes first, and when no connection can come back the call fails and names
-  `IMPROV_DUCKDB_POOL`, the setting to raise.
-- **DuckDB: table names like `from_erp`, and comments in a source.** On
-  DuckDB 1.5.6 a source named `from_...`, `with_...` or `values_...` was
-  taken for a query and failed with a syntax error.  On every version a
-  query that began or ended with a comment failed, and a comment after a
-  table name (`sales -- all rows`) gave `PREV` the rows' order in the table
-  instead of the items' order.
-- **DuckDB: `SET default_order = 'DESC'` no longer reverses a model.** It
-  turned every category's items around, so running totals, growth and
-  `LAST` were computed backwards.
-- **DuckDB: no more "index out of bounds" from `improv()`.** A category
-  column with equal values that print differently (0.0 and -0.0, 1 month and
-  30 days) failed that way; each is now an item.  Where an item is still not
-  in the list (`b` and `B` in a `NOCASE` column, a source that gives other
-  rows each time), the error names the item and the line of the model.
-- **DuckDB: `count` counts any column.** `input Orders = order_date count`
-  failed with "cannot bind a measure to a column of type DATE", and so did
-  enums, UUIDs, and the other types that cannot be an input themselves.  The
-  guide now lists `count_distinct` too.
+#### improv-server
 - **A formula typed over an input measure is refused by the server** (`Price =
   1` in the web GUI's `Name = formula` line, or a PUT with a formula). It used
   to turn the input into a derived measure and delete its cells; for a measure
@@ -585,12 +491,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   ran, up to 5 seconds for each cell.  The status now names each failing
   measure and why until it succeeds, a failed refresh is tried again after a
   minute, and edits go through while functions run.
-- **Live updates in the web GUI keep accented letters.** A character that the
-  network split in two ("Zürich") showed as replacement characters until the
-  cell was read again.
 - **A change made while a client connects to `/v1/changes` is announced.** It
   could be missed until the next change.
 
+#### pg_improv
 - **pg_improv: results no longer depend on the writer's date and time
   settings.** In `trigger` and `commit` modes, and in `improv.recalc`, a
   model read its tables under the settings of whoever wrote. A session with
@@ -602,12 +506,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   with other settings have used a `trigger` or `commit` model, run
   `improv.recalc('<model>')` once after the update to remove the rows under
   the old names.
-
 - **pg_improv: `TRUNCATE ... CASCADE` reaches a `commit`-mode model.** The
   recompute at COMMIT was skipped after a `TRUNCATE` with `CASCADE`, whether
   it named a bound table or reached one through a foreign key, so the
   results kept every deleted row until the next write.
-
 - **pg_improv on PostgreSQL 19: large new models no longer stall.** After a
   full recompute the extension checks that each result row names an item the
   model has. PostgreSQL 19 planned that check, for a measure with one
@@ -616,7 +518,6 @@ this project follows [Semantic Versioning](https://semver.org/).
   `improv.set_sync_mode` and the sync worker, which served no other model
   meanwhile. The check now takes time in proportion to the items on every
   supported version.
-
 - **pg_improv: dropping a bound table no longer blocks every other model.**
   After `DROP TABLE` on a table that a `logical` model binds, no one in the
   database could bind a measure, change a sync mode, or drop a model:
@@ -624,14 +525,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   lost its table is affected now. `improv.status` and `improv.recalc` say
   that the table was dropped and what to do, and the model can still change
   mode, lose the measure, and be dropped.
-
 - **pg_improv: an accented letter no longer stops sync in a `LATIN1` or
   `SQL_ASCII` database.** One value that was not UTF-8, in any column of any
   published table, made the shared slot unreadable, so every `logical` model
   in the database stopped until the slot was dropped by hand. Now only a
   model that binds the column with that value fails, and says so.
   `improv.create_model` warns when the database is not `UTF8`.
-
 - **pg_improv: writes to a partition by name reach `trigger` mode.** A
   statement that named a partition of a bound table (`INSERT INTO
   sales_2026`, or a `COPY` into it) fired no sync trigger, so the results
@@ -640,32 +539,27 @@ this project follows [Semantic Versioning](https://semver.org/).
   `improv.set_sync_mode('<model>', 'trigger')` once. The guide's new section
   on partitioned tables says what each mode sees of `ATTACH`, `DETACH` and
   `TRUNCATE` of a partition.
-
 - **pg_improv: a table with inheritance children is refused outside `manual`
   mode.** Changes to the rows of an `INHERITS` child were missed without an
   error: in `logical` mode all of them, in `trigger` and `commit` modes
   those that named the child. Binding such a table, or switching its model's
   mode, now fails with the reason. A model already in that state keeps
   running as before, and `improv.status` reports it in `last_error`.
-
 - **pg_improv: a `real` column has the same value in every mode.** The sync
   worker read `0.1` in a `real` column as 0.1, while a load of the table
   reads the `real`'s own value, 0.10000000149011612. A cell therefore
   changed when the model was rebuilt (a restart, a `define`, `recalc`), and
   `Price = 0.1` could change from true to false. The worker now reads what a
   load reads, in `sum`, `avg`, `min` and `max` too.
-
 - **pg_improv: `improv.cells` and `improv.what_if` work on a standby.** Both
   failed there with `cannot assign TransactionIds during recovery`, although
   they write nothing. On a primary they no longer use up a transaction id.
-
 - **pg_improv: one open transaction no longer stops every model's sync.**
   The sync worker waited without limit for a lock on one model, so a
   transaction left open after `improv.recalc`, by any model's owner, froze
   every `logical` model in the database, and `improv.status` showed no error.
   The worker now waits 1 s, reports `canceling statement due to lock timeout`
   for that model, retries it, and keeps the others current.
-
 - **pg_improv: a long transaction no longer trips `improv.max_slot_lag`.**
   Any transaction left open while 4 GB of WAL was written (a nightly job, in
   any database of the server) made the worker drop its slot although it was
@@ -674,7 +568,6 @@ this project follows [Semantic Versioning](https://semver.org/).
   how far the worker is behind; `max_slot_wal_keep_size` still caps the WAL
   itself. When a new slot has to wait for open transactions,
   `improv.status` says so.
-
 - **pg_improv: sync recovers from a dropped publication.** When
   `improv_db` was dropped and a bound table written before the sync worker
   made it again, that write could not be decoded. On Postgres 15 to 17 no
@@ -684,7 +577,6 @@ this project follows [Semantic Versioning](https://semver.org/).
   results stayed wrong. The worker now makes a new slot when the publication
   was replaced, or when it cannot read the slot ten times in a row, and
   rebuilds every model.
-
 - **pg_improv: changing a model in use no longer deadlocks with its
   writers.** `improv.set_sync_mode` and `improv.drop_model` on a model in
   `trigger` mode locked the model before its tables, the reverse of what a
@@ -692,7 +584,6 @@ this project follows [Semantic Versioning](https://semver.org/).
   `deadlock detected`. The tables are locked first now, and the call waits
   for the writes in progress. In `commit` mode, a write whose COMMIT waited
   while the model was dropped is no longer rolled back.
-
 - **pg_improv: one damaged cell no longer stops a model.** 0.15.0 could
   store a cell of `improv.cell` that its measure cannot have: a number that
   is not finite, as null, or a number in a true/false or a date measure.
@@ -701,13 +592,148 @@ this project follows [Semantic Versioning](https://semver.org/).
   `#NUM!` or `#VALUE!`, as in the GUI and the CLI. The results that read it
   have no row, since a result column holds no errors, and all others are
   computed. Set or clear the cell to repair it.
-
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that
   `pg_restore` brings models back without naming this exception. The backup
   runbook now has a parallel procedure that keeps them, and the repair for a
   database already restored that way; `tests/txn.sh` runs both.
+
+#### DuckDB
+- **DuckDB: `improv()` reads the database it is called in.** With two
+  databases open in one process (two files in a notebook, `.open` in the
+  DuckDB CLI, two `:memory:` databases), `improv()` in the second one read
+  the first one's tables: another table's numbers, or "table does not
+  exist".  Each database now has its own connections.
+- **DuckDB: `improv()` reads one version of its source.** It reads the
+  columns, each category's items and each input with separate queries, and
+  while another session was writing, those could see different versions of
+  the table: revenue from the old price and the new quantity, or a query
+  that failed with "index out of bounds" for an item just inserted.  They
+  now run in one transaction.
+- **DuckDB: `improv()` reads its source as your session would.** It ignored
+  `USE`, so after `USE s2` the source `sales` was still `main.sales`, and it
+  ignored `SET TimeZone`, so a `TIMESTAMPTZ` could be counted on another day
+  than in the same SQL.  It now takes over the session's schema, time zone
+  and calendar, `file_search_path`, `integer_division` and
+  `ieee_floating_point_ops`.  **Results change** for a session that had set
+  one of these.  `TEMP` tables and variables (`getvariable`) still do not
+  reach the source; the guide says what happens then.
+- **DuckDB: `improv_calc` works on text and boolean columns with NULLs.** One
+  NULL in such a column failed the whole query ("UPPER argument 1 must be
+  Text, got Number"), because a missing input counted as a number.  It now
+  has no type: the row's result is NULL where it depends on the input, and
+  `COALESCE(name, "none")` is "none".
+- **DuckDB: `improv_calc` accepts NaN and infinity.** One of them in a column
+  failed the whole query ("inputs are not valid JSON"), because DuckDB's
+  `json_object` writes `NaN` and `Infinity`, which JSON does not have.  They
+  are now numbers, as in `improv()`: `x` gives the value back, and arithmetic
+  on it is `#NUM!` (NULL from `improv_calc`).
+- **DuckDB: `improv_calc` with NULL `inputs` is NULL.** `improv_calc('1+1', i)`
+  was 2 where the column `i` was NULL, though `improv_calc('1+1', NULL)` was
+  NULL, and DuckDB 2.0 dropped rows from a join that 1.5.6 kept.  Both
+  functions now return NULL when either argument is NULL.  **Results change**
+  for a formula that needs no inputs and is given NULL: leave `inputs` out.
+- **DuckDB: `improv()` tells the planner how many rows it returns.** DuckDB
+  assumed about one, so a join with a small table was built around the
+  model's rows instead of the small table's.
+- **DuckDB: an error in the data names its line of the model.** A value that
+  could not be read (text where the source casts to a number) gave DuckDB's
+  message alone, with "Error code 1: Unknown error code" after it.  It now
+  begins with the model line and the name of the input or category.
+- **DuckDB: a way to let the file go.** After `LOAD improv` a database stays
+  open until the process ends: a notebook that closes its file and connects
+  to it again waits forever, and a copy of the database file alone misses
+  what is still in the `.wal`.  DuckDB's extension API leaves no complete
+  fix.  `IMPROV_DUCKDB_POOL=0`, which was ignored, now opens no connections,
+  so the file closes as usual for anyone who uses `improv_calc` and not
+  `improv()`.  The guide describes the rest, with `CHECKPOINT` before a copy.
+- **DuckDB: a model over another model no longer hangs.** A source that uses
+  `improv()` itself (a view over a model) needs a second connection while it
+  holds the first.  On one core there was only one, and with as many callers
+  as connections each could hold one and wait for another; both waited
+  forever.  There are now at least two connections, a call inside another one
+  goes first, and when no connection can come back the call fails and names
+  `IMPROV_DUCKDB_POOL`, the setting to raise.
+- **DuckDB: table names like `from_erp`, and comments in a source.** On
+  DuckDB 1.5.6 a source named `from_...`, `with_...` or `values_...` was
+  taken for a query and failed with a syntax error.  On every version a
+  query that began or ended with a comment failed, and a comment after a
+  table name (`sales -- all rows`) gave `PREV` the rows' order in the table
+  instead of the items' order.
+- **DuckDB: `SET default_order = 'DESC'` no longer reverses a model.** It
+  turned every category's items around, so running totals, growth and
+  `LAST` were computed backwards.
+- **DuckDB: no more "index out of bounds" from `improv()`.** A category
+  column with equal values that print differently (0.0 and -0.0, 1 month and
+  30 days) failed that way; each is now an item.  Where an item is still not
+  in the list (`b` and `B` in a `NOCASE` column, a source that gives other
+  rows each time), the error names the item and the line of the model.
+- **DuckDB: `count` counts any column.** `input Orders = order_date count`
+  failed with "cannot bind a measure to a column of type DATE", and so did
+  enums, UUIDs, and the other types that cannot be an input themselves.  The
+  guide now lists `count_distinct` too.
+
+#### Android
+- **Android: a workbook that cannot be read is no longer replaced by the
+  example.** When a stored workbook failed to load (one unreadable row was
+  enough, or a view saved by a later release), opening it saved the example
+  model over it and said "Opened". A workbook whose file could not be
+  opened at all ran in memory, reported every edit as done, and was gone
+  when the app closed. Both now leave the file alone, stay in the library,
+  and say what went wrong. A new workbook whose file cannot be made is not
+  listed.
+- **Android: selecting a cell far down a large sheet no longer crashes.**
+  In a sheet 50 columns wide, any cell past row 55 closed the app.
+- **Android: a what-if no longer changes the stored values.** Each "+10%"
+  tap multiplied every cell of the measure for good, rounded it to two
+  decimals (a rate of 0.004 became 0), and could not be undone. A what-if
+  now only changes what is shown, computed, and exported. A strip above the
+  grid names the measures it covers and has a Reset button; those measures
+  take no edits until then. Closing the workbook ends the what-if.
+- **Android: a change whose save failed is saved with the next one.** It
+  stayed on screen, but nothing wrote it later, so it was missing the next
+  time the workbook opened. Closing a workbook now also tries again, and
+  says so if the changes are lost.
+- **Android: importing a CSV over a formula is refused.** Export and Import
+  share one text box, so exporting Revenue and tapping Import turned its
+  formula into fixed numbers, with no way back. An import that breaks a
+  formula reading the measure now changes nothing; it used to report an
+  error and blank every computed cell.
+- **Android: a constant formula shows its value.** `Budget = 5` was accepted
+  and left every cell of Budget empty. It also turned the input measure into
+  a formula with no way back; a formula named after an input measure is now
+  refused, as in the TUI. A formula such an edit already left blank shows
+  its value once you enter it again.
+- **Android: an edit no longer changes cells you did not touch.** A measure
+  that does not vary by a category on the rows or columns shows the same
+  value for each of its items, and typing in one changed them all. Such an
+  edit is now refused; with the category on the page axis it works.
+- **Android: a category with a numeric name, such as "2025", works.** Adding
+  an item to it failed, and every later category, item, and pivot of that
+  session went unsaved, some without a word. A pivot or page choice that
+  cannot be saved now says so.
+- **Android: a typed value is entered when you go on to something else.**
+  Tapping another cell, or anything else but Set or the keyboard's Done key,
+  dropped it. Text that is not a number is refused with a message.
+- **Android: rows past the 100th and columns past the 50th can be reached.**
+  They were left out without a word; the example's six measures reach that
+  at 17 items on the rows. A strip above a larger grid now says which part
+  it shows, such as "Rows 1 to 100 of 4,000", and has buttons for the rest.
+- **Android: moving between cells of a large sheet does less work.** Each
+  tap recomputed the statistics over the whole sheet; now only a change or
+  another measure does.
+- **Android: `NaN` and `Infinity` are refused as cell values**, typed or
+  imported. No store can hold them, so one stopped later saves.
+
+#### Packages
+- **`improv-gui` from the `.deb` or `.rpm` starts on a minimal system.** The
+  packages did not name the X11 and OpenGL libraries it opens at run time, so
+  without a full desktop it stopped with `libXcursor.so.1: cannot open shared
+  object file`. They now recommend them, and `apt` and `dnf` install them.
+- **The release archives and Linux packages no longer carry `improv-cosmic`'s
+  man page and completions.** The program itself is not in them; it is built
+  from source.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
@@ -757,6 +783,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   whole row, with measures the policies hide and columns no measure binds.
   The role now gets the kind of failure and its SQLSTATE; the details go to
   the server log, and the owner still sees them.
+- **Passwords stay out of messages and logs.** `improv init` and the TUI's
+  "cannot open model" printed the whole database URL, password included.
+  improv-server wrote it to its log when a store's policies could not be read
+  or its formulas did not build, and its audit log showed a password that
+  holds a `/` or a `?`. If a log of yours has one, change that password.
 - **Dependency updates** for the advisories published since 0.15.0:
   serde_json 1.0.158 (RUSTSEC-2026-0649, -0650, -0659), zbus 5.19.2
   (RUSTSEC-2026-0724, -0740) and zvariant 5.15.2 (RUSTSEC-2026-0741), in
