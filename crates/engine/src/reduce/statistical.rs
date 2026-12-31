@@ -207,7 +207,8 @@ fn on_nums(code: u32, xs: Vec<f64>, k: f64) -> Num {
         13 => mode(&xs),
         14 | 15 => {
             let k = snap(k).floor();
-            if k < 1.0 || k > xs.len() as f64 {
+            // (NaN is in no range.)
+            if !(1.0..=xs.len() as f64).contains(&k) {
                 return Err(err::NUM);
             }
             let xs = sorted(xs);
@@ -1259,6 +1260,10 @@ mod tests {
         assert_eq!(go(1035, &r, &[nv(0.5)]), e(err::NUM));
         assert_eq!(go(1034, &r, &[nv(0.0)]), e(err::NUM));
         assert_eq!(go(1034, &r, &[nv(9.0)]), e(err::NUM));
+        // LARGE to QUARTILE.EXC: NaN is out of every range.
+        for id in 1034..=1039 {
+            assert_eq!(go(id, &r, &[nv(f64::NAN)]), e(err::NUM), "{id}");
+        }
         assert_eq!(go(1036, &r, &[nv(0.5)]), nv(3.5));
         assert_eq!(go(1036, &r, &[nv(1.5)]), e(err::NUM));
         assert_eq!(

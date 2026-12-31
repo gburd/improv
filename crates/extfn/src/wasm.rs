@@ -184,6 +184,11 @@ pub(crate) fn run_wasm(wasm: &[u8], inputs: &[f64], fuel: u64) -> Result<f64, Ex
     })?;
 
     match results[0] {
+        // Python's NaN is no JSON either: no store can keep one.
+        Val::F64(v) if !f64::from(v).is_finite() => Err(runtime_err(format!(
+            "wasm result {} is not a finite number",
+            f64::from(v)
+        ))),
         Val::F64(v) => Ok(f64::from(v)),
         ref other => Err(runtime_err(format!(
             "wasm `improv_call` returned non-f64: {other:?}"
@@ -391,8 +396,9 @@ mod tests {
             r#"wat:(module (func (export "improv_call") (param f64) (result f64) local.get 0))"#,
             vec![ValueType::Number],
         );
-        let out = eval(&f, &[Value::Boolean(true)], Duration::from_secs(5)).unwrap();
-        assert!(matches!(out, Value::Number(n) if n.is_nan()), "{out:?}");
+        // And NaN is no result.
+        let e = eval(&f, &[Value::Boolean(true)], Duration::from_secs(5)).unwrap_err();
+        assert!(e.to_string().contains("NaN is not a finite number"), "{e}");
     }
 
     #[cfg(feature = "wat")]

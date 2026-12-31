@@ -65,10 +65,13 @@ impl Locale {
     /// thousands, the locale's decimal separator. `-$1,500.25` and
     /// `$-1,500` in English, `€1.500,25` in German. Groups must be three
     /// digits, so `1,50` (a decimal comma?) is refused, not guessed. In
-    /// German `1.500` is the canonical `1.5`, as the grid shows it.
+    /// German `1.500` is the canonical `1.5`, as the grid shows it. `nan`,
+    /// `inf` and a number too large for a float (`1e999`) are refused: no
+    /// store can keep one, so a model holding one cannot be saved.
     pub fn parse_number(&self, text: &str) -> Option<f64> {
+        let finite = |x: f64| x.is_finite().then_some(x);
         if let Ok(x) = text.parse::<f64>() {
-            return Some(x);
+            return finite(x);
         }
         let (group, decimal) = (self.group(), self.decimal);
         fn sign(t: &str) -> (bool, &str) {
@@ -101,7 +104,7 @@ impl Locale {
             int.replace(group, ""),
             if frac.is_empty() { "0" } else { frac }
         );
-        s.parse().ok()
+        s.parse().ok().and_then(finite)
     }
 
     /// What [`Self::parse_number`] takes, for a refusal: `type 1500,
@@ -353,6 +356,10 @@ mod tests {
             ("1.50,0", None),
         ] {
             assert_eq!(de.parse_number(text), want, "de {text:?}");
+        }
+        let too_large = format!("$1{}", "0".repeat(400));
+        for text in ["nan", "NaN", "inf", "-inf", "infinity", "1e999", &too_large] {
+            assert_eq!(en.parse_number(text), None, "{text:?}");
         }
         assert_eq!(en.number_hint(), "type 1500, 1,500.25 or $1,500");
         assert_eq!(de.number_hint(), "type 1500, 1.500,25 or €1.500");

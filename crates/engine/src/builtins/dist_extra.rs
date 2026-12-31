@@ -883,7 +883,7 @@ fn tukey(id: u32, a: &[CellValue]) -> R {
         // Below the support, before the parameters are checked (R's order).
         return ok_num(tails(lower, log, 0.0, 1.0));
     }
-    domain(k >= 2.0 && df >= 2.0 && r >= 1.0)?;
+    domain(k >= 2.0 && k.is_finite() && df >= 2.0 && r >= 1.0)?;
     let p = |q: f64| tukey_p(q, k, df, r);
     ok_num(if id == 1657 {
         let below = p(v);
@@ -1963,6 +1963,11 @@ mod tests {
         assert_eq!(tukey_p(1e-300, 3.0, 10.0, 1.0), 0.0);
         assert_eq!(tukey_p(1e-300, 3.0, 1.0, 1.0), 0.0);
         assert!(range_cdf(f64::NAN, 3.0).is_nan());
+        // Infinitely many means: this never returned.
+        let inf = f64::INFINITY;
+        for args in [[4.0, inf, inf], [4.0, inf, 10.0]] {
+            assert_eq!(call(1657, &nums(&args)), Err(err::NUM));
+        }
         assert!(geom(1.0, &[f64::NAN], Op::D(false)).is_nan());
         assert!(geom(1.0, &[1.5], Op::D(false)).is_nan());
         // The bivariate normal on h·k > 0, h·k = 0 with h + k ≥ 0 and < 0,

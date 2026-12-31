@@ -136,6 +136,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   before used its old stored cells. `refresh-ext` and the scheduler now join
   the arguments as a formula does and compute the derived ones. Arguments that
   share no category are refused instead of giving an empty measure.
+- **`nan`, `inf` and `1e999` are refused where a number is typed into a
+  cell** (the GUI, the TUI, the web GUI and COSMIC). They were accepted, and
+  then every later save of the model failed. An external function that returns
+  one is an error too. `LARGE` and `SMALL` no longer crash on a NaN already in
+  a model, and `R.PTUKEY` no longer hangs on an infinite number of means.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
