@@ -450,6 +450,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   `json_object` writes `NaN` and `Infinity`, which JSON does not have.  They
   are now numbers, as in `improv()`: `x` gives the value back, and arithmetic
   on it is `#NUM!` (NULL from `improv_calc`).
+- **DuckDB: `improv_calc` with NULL `inputs` is NULL.** `improv_calc('1+1', i)`
+  was 2 where the column `i` was NULL, though `improv_calc('1+1', NULL)` was
+  NULL, and DuckDB 2.0 dropped rows from a join that 1.5.6 kept.  Both
+  functions now return NULL when either argument is NULL.  **Results change**
+  for a formula that needs no inputs and is given NULL: leave `inputs` out.
 - **DuckDB: a way to let the file go.** After `LOAD improv` a database stays
   open until the process ends: a notebook that closes its file and connects
   to it again waits forever, and a copy of the database file alone misses

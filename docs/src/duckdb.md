@@ -86,7 +86,9 @@ financial, text, dates, engineering). An aggregation over a category
   is the input's type: number, boolean or text (DuckDB's `json_object`
   writes a `DATE` as text). A JSON `null` is a missing input, and a result
   that depends on it is NULL: `improv_calc('x + 1', '{"x": null}')` is NULL,
-  while `IF(TRUE, 5, x)` is still 5.
+  while `IF(TRUE, 5, x)` is still 5. When `formula` or the whole `inputs` is
+  NULL, so is the result. For a formula without inputs, leave `inputs` out or
+  pass `'{}'`.
 - **NaN and infinity** in a column are numbers, as in a model: comparing them
   works (`x > 10` is true for infinity), and arithmetic on them is `#NUM!`,
   so NULL from `improv_calc`. A literal may spell them as `json_object` does,

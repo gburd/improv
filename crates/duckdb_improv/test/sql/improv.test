@@ -71,6 +71,18 @@ SELECT improv_calc('"text"');
 ----
 NULL
 
+# NULL inputs give NULL, from a column as from a literal.
+query III
+SELECT improv_calc('1 + 1', NULL) IS NULL, improv_calc('1 + 1', i) IS NULL, improv_calc_text('1 + 1', i) IS NULL FROM (VALUES (NULL::VARCHAR), ('{}')) t(i) ORDER BY i;
+----
+true	false	false
+true	true	true
+
+query I
+SELECT count(*) FROM (VALUES (1), (2), (3)) l(k) LEFT JOIN (VALUES (1, '{}')) r(k, i) USING (k) WHERE improv_calc('1 + 1', r.i) = 2;
+----
+1
+
 # A NULL in a text or boolean column is a missing value of that column.
 query TRT
 SELECT improv_calc_text('UPPER(name)', json_object('name', name)), improv_calc('IF(member, amt * 2, amt)', json_object('member', member, 'amt', amt)), improv_calc_text('COALESCE(name, "none")', json_object('name', name)) FROM (VALUES ('ada', true, 10), ('bob', false, 20), (NULL, NULL, NULL)) t(name, member, amt) ORDER BY name;

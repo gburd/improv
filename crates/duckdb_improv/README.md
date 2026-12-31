@@ -39,7 +39,7 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
 - **inputs** is a JSON object (`json_object(...)` or a literal). A key is an
   input name; its JSON type is the input's type (number, boolean, string).
   JSON `null` is a missing input: a result that depends on it is NULL. A
-  NULL `formula` gives NULL. A formula that does not parse or type-check,
+  NULL `formula` or `inputs` gives NULL. A formula that does not parse or type-check,
   or bad JSON, fails the query.
 - Compiled formulas are cached (1024 entries, shared by all threads), keyed
   by formula text and the inputs' names and types.

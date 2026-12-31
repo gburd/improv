@@ -229,24 +229,21 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(Cache::default)
 }
 
-/// Run `f` on each row's value: NULL formula -> NULL; a formula that does
-/// not compile (or bad inputs JSON) fails the query.
+/// Pass each row's value to `put`. A NULL argument gives NULL, as the
+/// functions are registered: DuckDB plans joins on it. A formula that does
+/// not compile, or inputs that are not JSON, fail the query.
 fn calc_rows(
     input: &DataChunkHandle,
     mut put: impl FnMut(usize, Option<CellValue>),
 ) -> Result<(), BoxErr> {
     let has_inputs = input.num_columns() > 1;
     for i in 0..input.len() {
-        let Some(formula) = str_arg(input, 0, i) else {
-            put(i, None);
-            continue;
+        let inputs = has_inputs.then(|| str_arg(input, 1, i));
+        let value = match (str_arg(input, 0, i), inputs) {
+            (None, _) | (_, Some(None)) => None,
+            (Some(formula), inputs) => cache().calc(&formula, inputs.flatten().as_deref())?,
         };
-        let inputs = if has_inputs {
-            str_arg(input, 1, i)
-        } else {
-            None
-        };
-        put(i, cache().calc(&formula, inputs.as_deref())?);
+        put(i, value);
     }
     Ok(())
 }
