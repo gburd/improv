@@ -73,8 +73,13 @@ Changes in ${VERSION}:
 
 ${CHANGES}
 
-Install from PGXN (\`pgxn install pg_improv\`, which needs cargo-pgrx) or from
-source with \`cargo pgrx install\`:
+Each release has packages for apt.postgresql.org's and yum.postgresql.org's
+servers (x86_64):
+  https://github.com/gburd/improv/releases
+
+To build it, get the source with \`pgxn download pg_improv\` (it builds with
+cargo-pgrx, not make, so \`pgxn install\` cannot build it) or from the
+repository, and follow crates/pg_improv/README.md:
   ${REPO_WEB}
 
 Documentation: https://gregburd.codeberg.page/improv/postgres.html
