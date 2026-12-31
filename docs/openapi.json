@@ -718,7 +718,7 @@
       },
       "Version": { "type": "string", "description": "The model's version: opaque, compare for equality only." },
       "Value": {
-        "description": "A cell value: a number, boolean or string, or an object for a date or an error value.",
+        "description": "A cell value: a number, boolean or string, or an object for a date or an error value. An enum measure's is its index, a whole number.",
         "oneOf": [
           { "type": "number" },
           { "type": "boolean" },
@@ -905,7 +905,7 @@
             "items": { "type": "integer" },
             "description": "An input measure's categories (default: all)."
           },
-          "type": { "enum": ["Number", "Boolean", "Text", "DateTime"] }
+          "type": { "enum": ["Number", "Boolean", "Text", "DateTime", "Enum"] }
         }
       },
       "UpdateMeasure": {

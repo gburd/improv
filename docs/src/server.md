@@ -63,7 +63,8 @@ return typed values, and answer with only what the caller may see.
 | GET | `/v1/changes` | read | | Server-Sent Events: what changed (see below). |
 
 A value is a JSON number, boolean or string, or `{"date": "2025-01-31T00:00:00+00:00"}`
-or `{"error": "#DIV/0!"}` (a computed error). A coordinate (`at`) is
+or `{"error": "#DIV/0!"}` (a computed error); an enum measure's value is
+its index, a whole number. A coordinate (`at`) is
 `[category id, item id]` pairs. A refused request gets
 `{"error": …, "index": n, "diagnostic": {"span": [6, 12], "message": …, "hint": …}}`:
 `index` names the edit of a batch that failed, and `diagnostic` places a

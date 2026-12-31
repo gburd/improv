@@ -2358,3 +2358,46 @@ fn a_structural_undo_keeps_what_others_built() {
     }
     assert_eq!(cell(&a, 100, &[(2, 20)]), Some(WireValue::Number(11.0)));
 }
+
+/// An enum cell takes its index, as typed; nothing else.
+#[test]
+fn enum_cells_are_set_by_index() {
+    let (mut a, path) = seeded();
+    let grade = Request::Define(DefineReq {
+        name: Some("Grade".into()),
+        categories: Some(vec![2]),
+        value_type: Some(ValueType::Enum),
+        ..Default::default()
+    });
+    let id = done(&mut a, grade).id.unwrap();
+    let typed = improv_client::wire::parse_typed(
+        a.model(),
+        &improv_core_model::Locale::en(),
+        ValueType::Enum,
+        "3",
+    );
+    let edit = |value| {
+        Request::Edit(EditReq {
+            edits: vec![CellEdit {
+                measure: id,
+                at: vec![(2, 20)],
+                value: Some(value),
+            }],
+        })
+    };
+    done(&mut a, edit(typed.unwrap()));
+    assert_eq!(cell(&a, id, &[(2, 20)]), Some(WireValue::Number(3.0)));
+    let m = improv_store::Store::open(&path)
+        .unwrap()
+        .load_model()
+        .unwrap();
+    let at = Coordinate::from_pairs([(CategoryId(2), ItemId(20))]);
+    assert_eq!(m.input(MeasureId(id), &at), Some(&Value::Enum(3)));
+    for bad in [1.5, -1.0, 4_294_967_296.0, f64::NAN] {
+        let r = refused(&mut a, edit(WireValue::Number(bad)));
+        assert_eq!(
+            said(r),
+            (400, "Grade: this measure holds enum indexes".into())
+        );
+    }
+}

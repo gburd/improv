@@ -41,6 +41,9 @@ impl WireValue {
             (WireValue::Number(_), ValueType::Number) => Err("not a finite number".into()),
             (WireValue::Bool(b), ValueType::Boolean) => Ok(Value::Boolean(*b)),
             (WireValue::Text(t), ValueType::Text) => Ok(Value::Text(t.clone())),
+            (WireValue::Number(n), ValueType::Enum) if f64::from(*n as u32) == *n => {
+                Ok(Value::Enum(*n as u32))
+            }
             (WireValue::Date { date }, ValueType::DateTime) => {
                 chrono::DateTime::parse_from_rfc3339(date)
                     .map(|d| Value::DateTime(d.with_timezone(&chrono::Utc)))
@@ -694,6 +697,7 @@ mod tests {
                 ValueType::DateTime,
                 Value::DateTime(d),
             ),
+            (WireValue::Number(3.0), ValueType::Enum, Value::Enum(3)),
         ] {
             assert_eq!(w.to_value(ty), Ok(v.clone()));
             assert_eq!(WireValue::from_value(&v), w);
@@ -703,7 +707,7 @@ mod tests {
             (WireValue::Number(1.0), ValueType::Boolean, "true or false"),
             (WireValue::Bool(true), ValueType::Text, "text"),
             (WireValue::Text(date.into()), ValueType::DateTime, "dates"),
-            (WireValue::Number(1.0), ValueType::Enum, "enum indexes"),
+            (WireValue::Number(1.5), ValueType::Enum, "enum indexes"),
             (
                 WireValue::Error {
                     error: "#N/A".into(),
@@ -714,11 +718,7 @@ mod tests {
         ] {
             assert_eq!(w.to_value(ty), Err(format!("this measure holds {words}")));
         }
-        // An enum and an error value go out as a number and an error code.
-        assert_eq!(
-            WireValue::from_value(&Value::Enum(3)),
-            WireValue::Number(3.0)
-        );
+        // An error value goes out as its code.
         let e = Value::Error(ValueError::new(ValueErrorKind::DivisionByZero));
         let we = WireValue::from_value(&e);
         assert_eq!(

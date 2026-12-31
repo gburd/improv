@@ -848,7 +848,8 @@ Request body: [ViewBody](#viewbody).
         "Number",
         "Boolean",
         "Text",
-        "DateTime"
+        "DateTime",
+        "Enum"
       ]
     }
   },
@@ -1292,7 +1293,7 @@ Request body: [ViewBody](#viewbody).
 
 ```json
 {
-  "description": "A cell value: a number, boolean or string, or an object for a date or an error value.",
+  "description": "A cell value: a number, boolean or string, or an object for a date or an error value. An enum measure's is its index, a whole number.",
   "oneOf": [
     {
       "type": "number"

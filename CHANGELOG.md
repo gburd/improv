@@ -505,6 +505,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   removed the measures, items and cells others had added since. It is now
   refused (409, "the model's structure changed since") when another session or
   program changed the structure after it.
+- **Enum cells can be edited in the web GUI and on improv-server.** Every
+  value was refused with "this measure holds enum indexes"; a whole number is
+  now the index it names.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
