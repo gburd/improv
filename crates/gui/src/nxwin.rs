@@ -75,6 +75,23 @@ fn main_slot() -> Id {
     Id::unique("nxwin::main")
 }
 
+/// Whether this frame's input acts on something other than the text edit
+/// `id`: a press outside it, or a screen reader's click on another widget.
+/// Read before the frame's widgets are drawn, so the edit can be stored
+/// before what was pressed acts.
+pub fn pressed_outside(ctx: &egui::Context, id: egui::Id) -> bool {
+    use egui::accesskit::Action;
+    let (pressed, asked) = ctx.input(|i| {
+        let asked = i.events.iter().any(|e| {
+            matches!(e, egui::Event::AccessKitActionRequest(r)
+                if r.action == Action::Click && r.target_node != id.accesskit_id())
+        });
+        (i.pointer.any_pressed(), asked)
+    });
+    // (`read_response` outside `input`: both take egui's context lock.)
+    asked || (pressed && !ctx.read_response(id).is_some_and(|r| r.contains_pointer()))
+}
+
 /// Is the window with this id the key window (the most recently clicked
 /// [`NxWindow`])? The id is [`NxWindow::id`].
 pub fn is_key(ctx: &Context, id: Id) -> bool {

@@ -124,7 +124,8 @@ The window has five regions:
   Cells are white with thin black rules; the selection and its row and column
   headers turn gray. Click a cell to select it and type to replace its
   value; **double-click** it (or press Enter / F2) to edit it with its value
-  selected. Enter commits, Esc cancels. A number cell takes `1500`,
+  selected. Enter commits, Esc cancels, and a click anywhere else commits
+  what you typed to the cell you typed it in. A number cell takes `1500`,
   `-3.5`, `1,500.25` and `$1,500` (a leading `$`, `€`, `£` or `¥`; in a
   German locale, `IMPROV_LOCALE=de`, `1.500,25` and `€1.500`). An entry
   the cell refuses (`1,50` in a number cell) stays in the editor, with

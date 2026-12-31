@@ -2909,6 +2909,60 @@ impl ImprovApp {
         self.focused_mut().open_editor(measure, key, seed);
     }
 
+    /// Store the open cell editor's text when the user presses anything
+    /// outside it (another cell, a tile, a menu, another measure) or closes
+    /// the window, as every spreadsheet does, and before what was pressed
+    /// acts: the text belongs to the cell it was typed in.
+    fn commit_on_press(&mut self, ctx: &egui::Context) {
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        for mi in 0..self.matrices.len() {
+            if self.matrices[mi].editing.is_none() {
+                continue;
+            }
+            let id = egui::Id::unique(("cell_editor", self.matrices[mi].uid));
+            if !closing && !crate::nxwin::pressed_outside(ctx, id) {
+                continue;
+            }
+            self.commit_open_edit(mi);
+            // A refused text stays open to be corrected, but only on screen:
+            // hidden by a new page or pivot, it would hold the keyboard unseen.
+            if ctx.read_response(id).is_none() {
+                self.matrices[mi].editing = None;
+            }
+        }
+    }
+
+    /// Store what matrix `mi`'s cell editor holds, and close it. A text the
+    /// cell refuses keeps it open, with the reason on the status line (H1-16).
+    /// A text nobody changed stores nothing: the value may have more digits
+    /// than the 15 the editor shows.
+    fn commit_open_edit(&mut self, mi: usize) {
+        let Some(m) = self.matrices.get_mut(mi) else {
+            return;
+        };
+        let Some((measure, key)) = m.editing.take() else {
+            return;
+        };
+        let text = std::mem::take(&mut m.edit_buf);
+        let held = self.cell_text(measure, &key);
+        if held.as_deref().unwrap_or_default() == text {
+            return;
+        }
+        match self.commit_cell_text(measure, key.clone(), &text) {
+            Ok(msg) => self.status = msg,
+            Err(e) => {
+                self.status = format!("edit error: {e}");
+                // A failed save is no refusal: the cell has the edit.
+                if self.cell_text(measure, &key) == held {
+                    let m = &mut self.matrices[mi];
+                    m.edit_select = Some(text.len()..text.len());
+                    m.editing = Some((measure, key));
+                    m.edit_buf = text;
+                }
+            }
+        }
+    }
+
     /// Start editing the cursor cell with `typed` as its whole text and the
     /// caret after it: typing on a cell replaces its value, as in every
     /// spreadsheet (H1-1). A cell that is not editable says why.
@@ -5226,6 +5280,7 @@ impl ImprovApp {
         self.run_queued_import(ctx);
         self.point_for_help(ctx);
         self.poll_saves(ctx);
+        self.commit_on_press(ctx);
         // The close box waits for the running save, and warns once if a
         // change was not saved.
         if ctx.input(|i| i.viewport().close_requested()) && !self.close_allowed() {
@@ -9285,7 +9340,7 @@ impl ImprovApp {
 
         // Edits collected during rendering, applied after the table closure so
         // we don't borrow `self` mutably inside it.
-        let mut commit: Option<(CoordKey, String)> = None;
+        let mut commit = false;
         let mut clicked_derived = false;
         let mut cancel = false;
         // The cursor cell a click chose, applied after the closure.
@@ -9682,9 +9737,8 @@ impl ImprovApp {
                                                     });
                                                     if esc {
                                                         cancel = true;
-                                                    } else if resp.lost_focus() || enter {
-                                                        commit =
-                                                            Some((key.clone(), edit_buf.clone()));
+                                                    } else if enter {
+                                                        commit = true;
                                                     }
                                                 } else {
                                                     // Typed display: text, booleans, dates, and
@@ -9737,6 +9791,12 @@ impl ImprovApp {
         ui.spacing_mut().item_spacing = spacing;
         crate::theme::content(ui);
 
+        // An editor still open refused its text (`commit_on_press`): the cursor
+        // stays with it, and what is typed next corrects it.
+        if self.matrices.iter().any(|m| m.editing.is_some()) {
+            (clicked_cell, drag_from, begin_edit, item_click) = (None, None, None, None);
+            (dragging, clicked_derived) = (false, false);
+        }
         // Apply what the closure recorded. A click in ANY matrix also focuses it,
         // so typing follows the mouse rather than staying on whichever matrix had
         // the keyboard.
@@ -9766,8 +9826,10 @@ impl ImprovApp {
             if let Some((key, text)) = begin_edit {
                 m.open_editor(measure, key, text);
             }
-            if cancel || commit.is_some() {
+            if cancel {
                 m.editing = None;
+            }
+            if cancel || commit {
                 // It asked for the keyboard this frame; the grid takes it back
                 // now, not a frame later.
                 let id = egui::Id::unique(("cell_editor", uid));
@@ -9789,19 +9851,8 @@ impl ImprovApp {
         if clicked_derived {
             self.status = "derived cells are computed, not editable".into();
         }
-        if let Some((key, text)) = commit {
-            self.status = match self.commit_cell_text(measure, key.clone(), &text) {
-                Ok(msg) => msg,
-                Err(e) => {
-                    // Refused: the editor stays open with what was typed (H1-16).
-                    if let Some(m) = self.matrices.get_mut(mi) {
-                        m.edit_select = Some(text.len()..text.len());
-                        m.editing = Some((measure, key));
-                        m.edit_buf = text;
-                    }
-                    format!("edit error: {e}")
-                }
-            };
+        if commit {
+            self.commit_open_edit(mi);
         }
         Some(hscroll)
     }
@@ -17706,6 +17757,83 @@ mod tests {
         assert!(app.matrices[0].editing.is_none());
         let k: CoordKey = improv_engine::smallvec::smallvec![(1, 10), (2, 20)];
         assert_eq!(app.cell_text(MeasureId(101), &k).as_deref(), Some("100"));
+    }
+
+    /// Typing in a cell and then clicking anywhere else stores the text where
+    /// it was typed: another cell (which then takes what is typed next), the
+    /// tiles, another measure. A text the cell refuses keeps the editor and
+    /// the cursor; a text nobody changed stores nothing.
+    #[test]
+    fn a_click_elsewhere_stores_the_text_where_it_was_typed() {
+        use egui::{Key, Modifiers as M};
+        let (mut app, mut desk) = grid_desk();
+        let q = |app: &ImprovApp, t: u32, p: u32| {
+            let k: CoordKey = improv_engine::smallvec::smallvec![(1, t), (2, p)];
+            app.cell_text(MeasureId(101), &k).unwrap_or_default()
+        };
+        let cursor = |app: &ImprovApp| (app.matrices[0].cursor_row, app.matrices[0].cursor_col);
+        // As a pointer does: the press and the release a frame apart.
+        let press_release = |desk: &mut Desk, app: &mut ImprovApp, at: egui::Pos2| {
+            desk.time += 1.0;
+            let _ = desk.frame(app, vec![egui::Event::PointerMoved(at)]);
+            let _ = desk.frame(app, vec![press(at, true)]);
+            let _ = desk.frame(app, vec![press(at, false)]);
+            desk.settle(app);
+        };
+        type_text(&mut desk, &mut app, "42");
+        let at = cell_rect(&desk, &app, 1, 1).center();
+        press_release(&mut desk, &mut app, at);
+        assert_eq!((q(&app, 10, 20), cursor(&app)), ("42".into(), (1, 1)));
+        type_text(&mut desk, &mut app, "7");
+        key(&mut desk, &mut app, Key::Enter, M::NONE);
+        assert_eq!(
+            (q(&app, 10, 20), q(&app, 11, 21)),
+            ("42".into(), "7".into())
+        );
+
+        // Refused: the editor keeps its text and the cursor stays with it.
+        type_text(&mut desk, &mut app, "1,50");
+        let at = cell_rect(&desk, &app, 0, 1).center();
+        press_release(&mut desk, &mut app, at);
+        assert!(
+            app.status.starts_with("edit error: not a number"),
+            "{}",
+            app.status
+        );
+        assert_eq!(
+            (app.matrices[0].edit_buf.as_str(), cursor(&app)),
+            ("1,50", (1, 1))
+        );
+        type_text(&mut desk, &mut app, "0");
+        press_release(&mut desk, &mut app, at);
+        assert_eq!((q(&app, 11, 21), cursor(&app)), ("1500".into(), (0, 1)));
+
+        // A press on the desk, with nothing there to click.
+        type_text(&mut desk, &mut app, "8");
+        let win = win_rect(&desk.ctx, &app, 0);
+        press_release(
+            &mut desk,
+            &mut app,
+            win.right_bottom() + egui::vec2(30.0, 30.0),
+        );
+        assert_eq!(
+            (q(&app, 10, 21), app.matrices[0].editing.is_none()),
+            ("8".into(), true)
+        );
+
+        // Opened and left alone: no change, so no undo step and no rounding.
+        let k: CoordKey = improv_engine::smallvec::smallvec![(1, 10), (2, 21)];
+        app.set_cell(MeasureId(101), k.clone(), Value::Number(0.1 + 0.2))
+            .unwrap();
+        let steps = app.undo_stack.len();
+        key(&mut desk, &mut app, Key::F2, M::NONE);
+        let at = cell_rect(&desk, &app, 0, 0).center();
+        press_release(&mut desk, &mut app, at);
+        assert_eq!(app.undo_stack.len(), steps);
+        assert_eq!(
+            app.input(MeasureId(101), &decode(&k)),
+            Some(&Value::Number(0.1 + 0.2))
+        );
     }
 
     #[test]

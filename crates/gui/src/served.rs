@@ -165,6 +165,23 @@ enum Prompt {
     SaveView,
 }
 
+/// Window `uid`'s cell editor.
+fn edit_id(uid: u64) -> egui::Id {
+    egui::Id::unique(("edit", uid))
+}
+
+/// Take what was typed so far in the cell editor `id` on the cell `at` (kept
+/// in egui's memory while it is open), and forget it.
+fn take_edit(ctx: &egui::Context, id: egui::Id, at: &improv_client::wire::At) -> Option<String> {
+    let key = id.with(("buf", at));
+    ctx.data_mut(|d| {
+        let text = d.get_temp(key);
+        d.remove::<String>(key);
+        d.remove::<bool>(key.with("sel"));
+        text
+    })
+}
+
 impl<S: ModelService> WebApp<S> {
     pub fn new(ctx: &egui::Context, mut svc: S, token: Option<String>) -> Self {
         crate::theme::apply(ctx);
@@ -452,6 +469,7 @@ impl<S: ModelService> WebApp<S> {
             self.login_panel(root);
             return;
         }
+        self.commit_on_press(ctx);
         self.fetch_windows();
         self.keys(ctx);
         let mut browser_button = None;
@@ -511,6 +529,27 @@ impl<S: ModelService> WebApp<S> {
         probe.live = self.svc.live();
         self.title = format!("improv-web: {}", self.status);
         self.probe = probe;
+    }
+
+    /// Send an open cell editor's text when the user presses anything outside
+    /// it, as Enter does and before what was pressed acts: the text belongs
+    /// to the cell it was typed in.
+    fn commit_on_press(&mut self, ctx: &egui::Context) {
+        for i in 0..self.wins.len() {
+            let w = &mut self.wins[i];
+            let id = edit_id(w.uid);
+            if w.editing.is_none() || !crate::nxwin::pressed_outside(ctx, id) {
+                continue;
+            }
+            let Some((at, seed, _)) = w.editing.take() else {
+                continue;
+            };
+            let measure = w.sheet.measure;
+            let text = take_edit(ctx, id, &at).unwrap_or(seed);
+            if let Some(m) = self.structure.measure(measure).cloned() {
+                self.commit_cell(&m, at, &text);
+            }
+        }
     }
 
     fn login_panel(&mut self, root: &mut egui::Ui) {
@@ -1187,7 +1226,7 @@ impl<S: ModelService> WebApp<S> {
                         if let Some((_, seed, select)) =
                             w.editing.as_ref().filter(|(a, ..)| *a == at)
                         {
-                            let id = egui::Id::unique(("edit", w.uid));
+                            let id = edit_id(w.uid);
                             // The text lives in egui's memory while the
                             // editor is open; `seed` (the old value) only
                             // starts it.
@@ -1230,10 +1269,7 @@ impl<S: ModelService> WebApp<S> {
                             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                             let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                             if enter || esc {
-                                ui.ctx().data_mut(|d| {
-                                    d.remove::<String>(key);
-                                    d.remove::<bool>(key.with("sel"));
-                                });
+                                let _ = take_edit(ui.ctx(), id, &at);
                                 *out.commit = Some(if enter {
                                     (at.clone(), buf)
                                 } else {
@@ -1286,6 +1322,10 @@ impl<S: ModelService> WebApp<S> {
                                 i.has_accesskit_action_request(resp.id, Action::Focus),
                             )
                         });
+                        if resp.clicked() {
+                            // Typing goes to the cell clicked.
+                            resp.request_focus();
+                        }
                         if resp.clicked() || resp.has_focus() {
                             *out.cursor = Some((ri, ci));
                         }
@@ -1402,6 +1442,15 @@ impl<S: ModelService> WebApp<S> {
             return; // Esc
         }
         let text = text.trim();
+        // Nobody changed the text: send nothing. The value may have more
+        // digits than the 15 the editor shows.
+        let held = match self.cache.get(m.id, &at) {
+            Cell::Value(v) => v.typed(),
+            _ => String::new(),
+        };
+        if text == held {
+            return;
+        }
         let value = if text.is_empty() {
             None
         } else {
@@ -2150,6 +2199,28 @@ mod tests {
         frame(&ctx, &mut app, vec![key(egui::Key::Escape)]);
         settle(&ctx, &mut app);
         assert!(app.wins.iter().all(|w| w.editing.is_none()));
+        // Typed, then another cell clicked: the text is stored where it was
+        // typed, and what is typed next goes to the cell clicked.
+        let q = |app: &App, t: u32| {
+            let at = vec![(1, t), (2, 20)];
+            match app.cache.get(101, &at) {
+                Cell::Value(v) => v.typed(),
+                _ => String::new(),
+            }
+        };
+        let other = (app.probe.cells.iter())
+            .find(|c| c["measure"] == "Quantity" && c["text"] == "120")
+            .cloned()
+            .unwrap();
+        click(&ctx, &mut app, at(&cell), 2, primary);
+        frame(&ctx, &mut app, vec![egui::Event::Text("42".into())]);
+        click(&ctx, &mut app, at(&other), 1, primary);
+        assert!(app.wins.iter().all(|w| w.editing.is_none()), "stored");
+        frame(&ctx, &mut app, vec![egui::Event::Text("7".into())]);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![key(egui::Key::Enter)]);
+        settle(&ctx, &mut app);
+        assert_eq!((q(&app, 10), q(&app, 11)), ("42".into(), "7".into()));
         // A tile's context menu moves its category.
         let tile = (app.probe.tiles.iter())
             .find(|t| t["measure"] == "Quantity" && t["axis"] == "Rows")

@@ -161,6 +161,16 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **In German, a LAMBDA cannot take a German function's name.** `Rest =
   LAMBDA(a; b; a - b)` was accepted, but `Rest(Price; 2)` still called the
   built-in `REST` (`MOD`). It is refused now, as an English name already was.
+- **Clicking away from a cell stores what you typed in it.** In
+  `improv-gui`, in its server view and in the web GUI, a click on another
+  cell moved the cursor while the typing went on into the old cell, so
+  typing 42, clicking another cell and typing 7 stored 427 in the first
+  one. A click anywhere outside the editor (another cell, a tile, a menu,
+  the close box) now stores the text where it was typed, as Enter does, and
+  the cell clicked takes what is typed next. In a local model's window, a
+  text the cell refuses stays in the editor, as before. An editor opened and
+  left unchanged stores nothing, so a value with more than 15 digits keeps
+  them all.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
