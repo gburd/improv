@@ -192,6 +192,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   so Enter stored 3.14 for 3.14159 at two decimals, and in a German locale
   1.234 for 1234 with thousands separators. It now opens the value itself,
   as Enter and F2 do.
+- **The close box asks before it discards a model that was never saved.**
+  `improv-gui` with no file works in memory; Quit warned about unsaved work
+  there, but the window's close box dropped it without a word. Both now warn
+  once, and again after any further change.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

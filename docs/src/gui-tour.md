@@ -173,8 +173,8 @@ a trailing `•` while the model has edits that are not saved: any edit of an
 in-memory model, or a model whose autosave is still running or failed. To keep an
 in-memory model, choose **File ▸ Save** and type a path: the model is
 written there, the window switches to it and autosaves to it from then on,
-and Undo still works. Quitting an edited in-memory model asks for a second
-Quit.
+and Undo still works. Quitting an edited in-memory model, or closing its
+window, warns first; a second Quit or close discards it.
 
 Every edit autosaves, in one transaction, in the background: the window
 does not wait for the file. The title's `•` stays until the store has the

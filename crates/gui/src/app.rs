@@ -427,8 +427,8 @@ pub struct ImprovApp {
     formula_target: FormulaEditor,
     /// Whether the model browser window is shown (File ▸ Model Browser…).
     show_browser: bool,
-    /// Quit was picked once on an unsaved in-memory model; the next Quit
-    /// closes. Any other command disarms it.
+    /// Quit, or the close box, was picked once with changes that are not
+    /// saved; the next one closes. Any other command or change disarms it.
     quit_armed: bool,
     /// The model has edits that are not persisted: an in-memory model with
     /// undo history, or a db model with a save still queued or one that
@@ -3245,6 +3245,8 @@ impl ImprovApp {
     fn record_step(&mut self, step: Step) {
         push_bounded(&mut self.undo_stack, step);
         self.redo_stack.clear();
+        // The last Quit did not warn about this change.
+        self.quit_armed = false;
     }
 
     /// The model the last undo step restores, if it is a whole-model step.
@@ -5314,7 +5316,7 @@ impl ImprovApp {
         self.commit_on_press(ctx);
         // The close box waits for the running save, and warns once if a
         // change was not saved.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.close_allowed() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_allowed() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_build(ctx);
@@ -6311,23 +6313,16 @@ impl ImprovApp {
         }
     }
 
-    /// Whether Quit may close now. It waits for the queued saves first
-    /// (H3). Edits that are not saved (an in-memory model's, or a store
-    /// model's whose save failed) only warn and arm the first Quit; a second
-    /// one closes.
+    /// Whether the window may close now (Quit, or its close box). It waits for
+    /// the queued saves first (H3). Edits that are not saved (an in-memory
+    /// model's, or a store model's whose save failed) only warn and arm the
+    /// first one; a second closes.
     fn quit_allowed(&mut self) -> bool {
         if self.db.is_empty() && self.can_undo() && !self.quit_armed {
             self.quit_armed = true;
             self.status = "unsaved in-memory model: Quit again to discard".into();
             return false;
         }
-        self.close_allowed()
-    }
-
-    /// Whether the window may close (Quit, or its close box): once the
-    /// running save has landed, unless a store model has changes no save
-    /// wrote. Then the first close warns and arms; a second one closes.
-    fn close_allowed(&mut self) -> bool {
         let failed = self.finish_saves().err();
         if self.quit_armed {
             return true;
@@ -16822,6 +16817,32 @@ mod tests {
             !closes(&press_command_key(&mut app, egui::Key::Q, None)),
             "Hide disarmed it"
         );
+
+        // The close box warns the same way, once per change.
+        let close = |app: &mut ImprovApp| {
+            let raw = egui::RawInput {
+                viewports: std::iter::once((
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        events: vec![egui::ViewportEvent::Close],
+                        ..Default::default()
+                    },
+                ))
+                .collect(),
+                ..Default::default()
+            };
+            let out = egui::Context::default().test_ui(raw, |ui| app.frame(ui));
+            !(out.viewport_output.values())
+                .any(|v| v.commands.contains(&egui::ViewportCommand::CancelClose))
+        };
+        app.quit_armed = false;
+        assert!(!close(&mut app), "the first close warns");
+        assert_eq!(app.status, "unsaved in-memory model: Quit again to discard");
+        let k = app.cursor_key().expect("a cell");
+        app.set_cell(app.selected().unwrap(), k, Value::Number(5.0))
+            .unwrap();
+        assert!(!close(&mut app), "a change since: it warns again");
+        assert!(close(&mut app));
     }
 
     /// The native title names the document; an in-memory edit adds ` •`.
