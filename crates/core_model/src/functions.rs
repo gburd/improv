@@ -647,6 +647,15 @@ pub fn lambda_slot_of(id: crate::MeasureId) -> Option<(u32, u32)> {
     (d < 2048).then_some((d / 2, d % 2))
 }
 
+/// Which `REDUCE`/`SCAN` of its formula `body` is the LAMBDA body of: the
+/// `k` of its placeholders ([`lambda_slot`]), 0 if it reads neither. Inside
+/// a `FIXPOINT` it may read the iterate too, whose `k` is lower.
+pub fn lambda_index(body: &crate::Expr) -> u32 {
+    let slots = body.referenced_measures().into_iter();
+    let ks = slots.filter_map(|m| lambda_slot_of(m).map(|(k, _)| k));
+    ks.max().unwrap_or(0)
+}
+
 mod analysis;
 mod array;
 mod date;

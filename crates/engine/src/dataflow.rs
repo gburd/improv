@@ -3172,6 +3172,28 @@ mod tests {
         assert_eq!((one(&m, &e, 202), one(&m, &e, 205)), (10.0, 3.0));
         assert_eq!(by_month(&m, &e, 203), [x(110.0), none, x(115.0), x(95.0)]);
         assert_eq!(by_month(&m, &e, 204), [x(9.0), none, none, x(-14.0)]);
+        // Several folds in one formula, and one inside a FIXPOINT that
+        // reads the iterate: 5 + 10 = 15; r = r / 2 + (the running sum).
+        for (id, text) in [
+            (
+                210,
+                "Two = REDUCE(0, Wdr OVER Month, LAMBDA(a, v, a + v)) \
+                 + REDUCE(0, Wdr OVER Month, LAMBDA(b, w, MAX(b, w))) * 2",
+            ),
+            (
+                211,
+                "Fix = FIXPOINT(Wdr, LAMBDA(r, \
+                 SCAN(0, Wdr OVER Month, LAMBDA(a, v, a + v + 0 * r)) + r / 2))",
+            ),
+        ] {
+            define_shaped(&mut m, id, text);
+        }
+        let out = evaluate(&m, &[MeasureId(210), MeasureId(211)]).unwrap();
+        assert_eq!(out[&MeasureId(210)][&key(&[])], CellValue::num(15.0));
+        let fix = |i: u32| out[&MeasureId(211)][&key(&[(1, i)])].as_num().unwrap();
+        for (i, want) in [(10, 20.0), (12, 30.0), (13, -10.0)] {
+            assert!((fix(i) - want).abs() < 1e-8, "{} at {i}", fix(i));
+        }
         // The gap moves to the first month, then closes.
         for (i, v) in [(0, none), (1, x(2.0)), (0, x(7.0))] {
             let c = Coordinate::from_pairs([(CategoryId(1), ItemId(10 + i))]);

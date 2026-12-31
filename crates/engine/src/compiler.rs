@@ -161,7 +161,7 @@ fn compile_fixpoint(ctx: &CompileContext, target: MeasureId, args: &[Expr]) -> R
             "FIXPOINT's tolerance must be 0 or more".into(),
         ));
     }
-    let (_, _, ty) = fixpoint_parts(ctx, target, init, body, functions::lambda_slot(0, 0))?;
+    let (_, _, ty) = fixpoint_parts(ctx, target, init, body, MeasureId(SLOT_BASE - 1))?;
     Ok(PlanNode {
         kind: PlanNodeKind::Fixpoint {
             init: init.clone(),
@@ -348,7 +348,6 @@ pub fn derived_shape(
 /// the items of T where x has a cell (the accumulator is the value at the
 /// last of them, `init` before the first; the value is `x` at this item), and
 /// REDUCE keeps its last value.
-/// Only as the whole formula: define the fold as its own measure.
 fn compile_fold(ctx: &CompileContext, last: bool, args: &[Expr]) -> Result<PlanNode> {
     let (init, x, body) = match args {
         [i, Expr::Ref(x, spec), b] if spec.over.len() == 1 => (i, (*x, spec.over[0]), b),
@@ -370,8 +369,8 @@ fn compile_fold(ctx: &CompileContext, last: bool, args: &[Expr]) -> Result<PlanN
             ctx.category_name(cat)
         )));
     }
-    // The placeholders of this lambda (one fold per formula, so k = 0).
-    let (acc, val) = (functions::lambda_slot(0, 0), functions::lambda_slot(0, 1));
+    let k = functions::lambda_index(body);
+    let (acc, val) = (functions::lambda_slot(k, 0), functions::lambda_slot(k, 1));
     let body = rename_ref(body, val, xid);
     crate::scalar::check(&body).map_err(|e| {
         CompileError::Unsupported(format!("a fold's LAMBDA body must be scalar: {e}"))

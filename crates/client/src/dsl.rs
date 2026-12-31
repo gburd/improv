@@ -130,8 +130,9 @@ fn call(model: &Model, func: FuncId, args: &[Expr]) -> Option<String> {
             let [cat] = spec.over.as_slice() else {
                 return None;
             };
+            let k = functions::lambda_index(body);
             Some(format!(
-                "{name}({}, {} OVER {}, LAMBDA(acc0, val0, {}))",
+                "{name}({}, {} OVER {}, LAMBDA(acc{k}, val{k}, {}))",
                 expr(model, init)?,
                 reference(model, *x, &spec.by)?,
                 category(model, *cat)?,
@@ -344,6 +345,8 @@ mod tests {
             "LINEST(Quantity, Price, Price OVER Time, FALSE, TRUE INTO Region, Slot)",
             "SCAN(0, Quantity OVER Time, LAMBDA(acc0, val0, acc0 + val0 * 2))",
             "REDUCE(0, Quantity OVER Time, LAMBDA(acc0, val0, acc0 + val0))",
+            "REDUCE(0, Quantity OVER Time, LAMBDA(acc0, val0, acc0 + val0)) \
+             / REDUCE(1, Quantity OVER Time, LAMBDA(acc1, val1, acc1 * val1))",
             "FIXPOINT(Quantity, LAMBDA(acc0, acc0 / 2 + Price), 50, 1e-10)",
             "FIXPOINT(Price, LAMBDA(acc0, acc0 / 2))",
             "Margin(Price, Quantity * 2)",
