@@ -837,8 +837,7 @@ fn cmd_scenario(
     let mut store = open(db)?;
     let mut model = store.load_model().map_err(|e| e.to_string())?;
     let mid = resolve_measure(&model, measure)?;
-    let vt = model.measures[&mid].value_type;
-    let value = parse_value(value_arg, vt)?;
+    let value = parse_value(value_arg, settable(&model, mid)?)?;
     let coord = resolve_coord(&model, mid, at)?;
 
     // Find an existing scenario by name, else mint a new id.
@@ -869,6 +868,19 @@ fn cmd_scenario(
     Ok(())
 }
 
+/// The type of the values that may be set in `measure`, which is in the
+/// model: a computed measure's cells are its formula's to set.
+fn settable(model: &Model, measure: MeasureId) -> Result<ValueType, String> {
+    let m = &model.measures[&measure];
+    if !m.is_input() {
+        return Err(format!(
+            "measure {} {} is computed by its formula, not set: set one of its inputs",
+            m.id.0, m.name.0
+        ));
+    }
+    Ok(m.value_type)
+}
+
 fn cmd_set(
     db: &str,
     measure: &str,
@@ -879,15 +891,7 @@ fn cmd_set(
     let mut model = store.load_model().map_err(|e| e.to_string())?;
 
     let mid = resolve_measure(&model, measure)?;
-    let measure = &model.measures[&mid];
-    if !measure.is_input() {
-        return Err(format!(
-            "measure {} {} is computed by its formula, not set: set one of its inputs",
-            mid.0, measure.name.0
-        ));
-    }
-    let vt = measure.value_type;
-    let value = parse_value(value_arg, vt)?;
+    let value = parse_value(value_arg, settable(&model, mid)?)?;
     let coord = resolve_coord(&model, mid, at)?;
 
     model.set_input(mid, coord.clone(), value);
@@ -1255,12 +1259,7 @@ fn apply_stream_line(
     }
 
     let mid = resolve_measure(model, measure_tok)?;
-    let vt = model
-        .measures
-        .get(&mid)
-        .ok_or_else(|| format!("no measure {}", mid.0))?
-        .value_type;
-    let value = parse_value(value_tok, vt)?;
+    let value = parse_value(value_tok, settable(model, mid)?)?;
     let coord = match coord_tok {
         Some(spec) => resolve_coord(model, mid, &parse_pairs(spec)?)?,
         None => Coordinate::new(),

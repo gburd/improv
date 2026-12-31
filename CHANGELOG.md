@@ -248,6 +248,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   a cell someone else has changed since keeps their value. An undo step is
   also no longer a copy of the model: 50 edits of a model of a million
   cells took 11 GiB.
+- **`improv stream` and `improv scenario` refuse a computed measure's
+  cell**, as `improv set` does. They took the value, reported success, and
+  stored it where the formula hides it.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

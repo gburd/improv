@@ -1986,3 +1986,30 @@ fn policy_commands() {
     );
     stdout_has(&ok(&["policy", "show", d]), "no policies");
 }
+
+/// The stored number of measure `m` at `at`.
+fn stored(db: &str, m: u32, at: &[(u32, u32)]) -> Option<f64> {
+    use improv_core_model::{CategoryId, Coordinate, ItemId, MeasureId};
+    let at = Coordinate::from_pairs(at.iter().map(|(c, i)| (CategoryId(*c), ItemId(*i))));
+    load(db)
+        .input(MeasureId(m), &at)
+        .and_then(|v| v.as_number())
+}
+
+/// A computed measure's cells come from its formula: `stream` and
+/// `scenario` refuse to set one, as `set` does.
+#[test]
+fn stream_and_scenario_refuse_a_computed_measure() {
+    let (_dir, db) = model("no-derived-cells");
+    let why = "measure 102 Revenue is computed by its formula, not set";
+    let at = ["--at", "Time=Q1,Product=WidgetA"];
+    fails_with(&["set", &db, "Revenue", "5", at[0], at[1]], why);
+    fails_with(&["scenario", &db, "s", "Revenue", "5", at[0], at[1]], why);
+    let o = improv_stdin(
+        &["stream", &db, "Revenue"],
+        b"Revenue 5 Time=Q1,Product=WidgetA\n",
+    );
+    stdout_has(&String::from_utf8_lossy(&o.stderr), why);
+    assert_eq!(stored(&db, 102, &[(1, 10), (2, 20)]), None);
+    assert!(load(&db).scenarios.is_empty());
+}
