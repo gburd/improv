@@ -118,7 +118,8 @@ each model it changed:
 - **The channel** is `improv_` and the model's id (`improv.model.id`),
   not its name: a name is any text, a channel an identifier.
 - **`<tx>`** is the model's version, `improv.model_version.tx`. It moves
-  with a structural change (a `define`, a binding, a mode switch) and
+  with a structural change (a `define`, a binding, a mode switch), with a
+  change of the access policies, and
   with every save from a `postgres://` model in a GUI or the CLI.
 - **`<data>`** is the model's data generation, `improv.stale.data_gen`.
   It moves when the transaction applied the model's inputs or wrote its
@@ -399,6 +400,22 @@ memberships applies from another session's next statement. See the
 [pg_improv README](https://codeberg.org/gregburd/improv/src/branch/main/crates/pg_improv/README.md#access-policies)
 for every path, the audit log and what is not covered, which
 `tests/policies.sh` checks.
+
+## Durability
+
+In logical mode the worker writes a model's share of a batch and records
+that model's position in **one** transaction, and confirms the shared slot
+once every model has applied the batch, so after a crash or
+`pg_terminate_backend` it re-reads and re-applies only what was not
+recorded; nothing is lost or counted twice, and rolled-back writes never
+appear. A model that fails records `last_error` and rebuilds from its
+tables on its next poll, so it never holds the other models' slot back. A
+slot retains WAL until confirmed, so set `max_slot_wal_keep_size` and watch
+`improv.status(model).lag_bytes`.
+
+See `crates/pg_improv/README.md` for the full SQL API, limits
+(`improv.max_cells`), and the benchmark table.
+s.sh` checks.
 
 ## Durability
 

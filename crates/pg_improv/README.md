@@ -300,7 +300,7 @@ table above, and `tests/logical.sh` checks crash recovery.
 | --- | --- | --- | --- | --- |
 | When results update | In the writer's statement, before it returns | In the writer's transaction, just before COMMIT | After the commit, by a background worker (eventual) | When you call it, in your transaction |
 | Consistency | Transactional: commit both or neither; read-your-writes | Transactional: commit both or neither; reads before COMMIT see the old results | Lags the commit | Transactional, in your snapshot |
-| Writer cost | Added latency and result-row locks on every write statement (batched per statement) | One full recompute of the written tables' dependents per transaction, and the result-row locks from then to the commit | None | None until you call it |
+| Writer cost | Added latency on every write statement (batched per statement), and the model's lock from the first one to the end of the transaction: writers take turns, and may deadlock (`40P01`) without sharing a row, so be ready to retry | One full recompute of the written tables' dependents per transaction, and the result-row locks from then to the commit | None | None until you call it |
 | On the bound tables | Four statement triggers each | Nothing | A publication; `REPLICA IDENTITY FULL` if no PK | Nothing |
 | Requirements | None | The library preloaded (`shared_preload_libraries` or `session_preload_libraries`) | `wal_level=logical`, `REPLICA IDENTITY` (FULL or a PK) on bound tables | None |
 | Failure mode | A failing recompute fails the writer's statement | A failing recompute aborts the COMMIT, naming the model | A stuck worker retains WAL (bounded by `max_slot_wal_keep_size`) | Errors are yours to handle |
