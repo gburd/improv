@@ -2,7 +2,7 @@
 
 <!-- Generated from docs/openapi.json by `UPDATE_DOCS=1 cargo test -p improv_cli`. Do not edit. -->
 
-JSON HTTP API over one Improv model. Every path is also served without the /v1 prefix (an alias kept for older clients). `x-improv-scope` names the token scope a route needs: public (no token), read, or write. A missing or unknown token gets 401, a read token on a write route 403, an over-limit body 413, a caller over its rate limit 429. With --tls-cert and --tls-key the server speaks HTTPS only; off loopback, a server with tokens refuses to start without TLS unless IMPROV_ALLOW_PLAIN=1.
+JSON HTTP API over one Improv model. Every path is also served without the /v1 prefix (an alias kept for older clients). `x-improv-scope` names the token scope a route needs: public (no token), read, or write. A missing or unknown token gets 401, a read token on a write route 403, an over-limit body 413, a caller over its rate limit 429, and a request that runs out of time 408 (nothing was written). A server without tokens and without TLS refuses (403) a request whose Host is a name other than localhost; an IP address is accepted. With --tls-cert and --tls-key the server speaks HTTPS only; off loopback, a server with tokens refuses to start without TLS unless IMPROV_ALLOW_PLAIN=1.
 
 The server serves this document at `/v1/openapi.json`. Point any
 OpenAPI viewer at that URL, or at
