@@ -240,6 +240,86 @@ Q = 1');
 ----
 improv: source must not be NULL
 
+# --- the source is read as the caller's session would -------------------------------
+
+# The caller's schema, after another session's was used on the same pooled
+# connections: `USE` and an unqualified name must not depend on what came before.
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE TABLE s2.sales AS SELECT 2030 AS year, 7 AS qty;
+
+statement ok
+CREATE TABLE "s2".only_s2 AS SELECT 2031 AS year, 8 AS qty;
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE SCHEMA other.s2;
+
+statement ok
+CREATE TABLE other.s2.sales AS SELECT 2040 AS year, 9 AS qty;
+
+statement ok
+USE other.s2;
+
+query TR
+SELECT "Time", value FROM improv('sales', 'category Time = year
+input Quantity = qty sum
+Q = Quantity');
+----
+2040	9.0
+
+statement ok
+USE memory.s2;
+
+query TR
+SELECT "Time", value FROM improv('sales', 'category Time = year
+input Quantity = qty sum
+Q = Quantity');
+----
+2030	7.0
+
+query TR
+SELECT "Time", value FROM improv('only_s2', 'category Time = year
+input Quantity = qty sum
+Q = Quantity');
+----
+2031	8.0
+
+statement ok
+USE memory.main;
+
+query R
+SELECT sum(value) FROM improv('sales', 'category Time = year
+input Quantity = qty sum
+Q = Quantity');
+----
+310.0
+
+# Settings that change what a query returns.
+statement ok
+SET integer_division = true;
+
+query TR
+SELECT "K", value FROM improv('SELECT 1 AS k, 7 / 2 AS v', 'category K = k
+input V = v
+W = V');
+----
+1	3.0
+
+statement ok
+RESET integer_division;
+
+query TR
+SELECT "K", value FROM improv('SELECT 1 AS k, 7 / 2 AS v', 'category K = k
+input V = v
+W = V');
+----
+1	3.5
+
 # The source is read on the extension's own connection: a TEMP table (one
 # connection's) is not visible to it.
 statement ok

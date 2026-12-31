@@ -197,9 +197,14 @@ improv: model line 7: definition: parse error at 9: unknown measure: Revnue
 
 - The source is read through the extension's own connections to the same
   database (a small pool, `IMPROV_DUCKDB_POOL`, default one per core up to
-  8). It sees committed data: not rows the calling transaction has written
-  but not committed, and not the caller's `TEMP` tables. Materialize those
-  into a regular table first.
+  8), all of it in one transaction. It means what it means in your session:
+  the schema `USE` chose, the time zone and calendar, `file_search_path`,
+  `integer_division` and `ieee_floating_point_ops` apply.
+- Three things of your session do not reach it. Rows your transaction has
+  written but not committed are not seen. A `TEMP` table is not either: its
+  name is an error, or, if a regular table has the same name, that table is
+  read. And `getvariable('x')` is NULL. Copy what you need into a regular
+  table first, and write a variable's value into the source text.
 - The whole result is computed at bind time and written out a chunk at a
   time, so it suits models up to a few million cells: 2.5M distinct cells
   take about 5 s and 1.5 GB. For a model that stays live as its data changes, use

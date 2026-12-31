@@ -22,10 +22,10 @@ use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use duckdb::core::{DataChunkHandle, Inserter, LogicalTypeHandle, LogicalTypeId};
-use duckdb::ffi::duckdb_string_t;
+use duckdb::ffi::{self, duckdb_string_t};
 use duckdb::types::{DuckString, ValueRef};
 use duckdb::vscalar::{ScalarFunctionSignature, VScalar};
-use duckdb::vtab::{arrow::WritableVector, BindInfo, InitInfo, TableFunctionInfo, VTab};
+use duckdb::vtab::{arrow::WritableVector, BindInfo, InitInfo, TableFunctionInfo, VTab, Value};
 use duckdb::{duckdb_entrypoint_c_api, Connection, Result};
 use improv_duckdb_model::calc::{self, Cache};
 use improv_duckdb_model::{self as dm, CellValue, ValueType};
@@ -338,6 +338,47 @@ impl VTab for ImprovFunctions {
 // improv(source, model).
 // ---------------------------------------------------------------------------
 
+/// The settings a session can have for itself that change what a query over
+/// the same data returns: which table a bare name means, which file a
+/// relative path means, which day a `TIMESTAMPTZ` falls on, and division.
+const SESSION_SETTINGS: [&std::ffi::CStr; 6] = [
+    c"search_path",
+    c"file_search_path",
+    c"TimeZone",
+    c"Calendar",
+    c"integer_division",
+    c"ieee_floating_point_ops",
+];
+
+/// The `SET` statements that give another connection the calling session's
+/// [`SESSION_SETTINGS`]. One this DuckDB does not know is left out
+/// (`TimeZone` and `Calendar` come with the ICU extension).
+fn session_settings(bind: &BindInfo) -> String {
+    // `BindInfo` keeps the C handle to itself; it is the struct's only field.
+    const _: () = assert!(size_of::<BindInfo>() == size_of::<ffi::duckdb_bind_info>());
+    let mut sql = String::new();
+    // SAFETY: the handle is valid during the bind, and so is the context,
+    // which is destroyed before returning. `Value` frees each value.
+    unsafe {
+        let info = *std::ptr::from_ref(bind).cast::<ffi::duckdb_bind_info>();
+        let mut context = std::ptr::null_mut();
+        ffi::duckdb_table_function_get_client_context(info, &mut context);
+        for name in SESSION_SETTINGS {
+            let value = ffi::duckdb_client_context_get_config_option(
+                context,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+            );
+            if !value.is_null() {
+                let value = Value::from(value).to_string().replace('\'', "''");
+                sql += &format!("SET {} = '{value}';", name.to_string_lossy());
+            }
+        }
+        ffi::duckdb_destroy_client_context(&mut context);
+    }
+    sql
+}
+
 /// Run `sql` on `c` and map each row.
 fn query<T>(
     c: &Connection,
@@ -379,9 +420,19 @@ struct ModelBind {
 /// Read the source and evaluate the model at bind time (the columns depend
 /// on the spec). The cells stay in the engine's form; `func` writes each
 /// chunk's rows from them, so no row is materialized beyond its chunk.
-fn evaluate(pool: &Pool, source: &str, model: &str) -> Result<(dm::Spec, dm::Cells), BoxErr> {
+/// `settings` ([`session_settings`]) makes the source mean what it means to
+/// the caller.
+fn evaluate(
+    pool: &Pool,
+    settings: &str,
+    source: &str,
+    model: &str,
+) -> Result<(dm::Spec, dm::Cells), BoxErr> {
     let spec = dm::parse_spec(model)?;
     let lease = pool.lease();
+    lease
+        .execute_batch(settings)
+        .map_err(|e| format!("improv: cannot take over the session's settings: {e}"))?;
     // One transaction, so every read below sees the same version of the
     // source. Dropping it rolls back.
     let c = lease.unchecked_transaction()?;
@@ -430,7 +481,7 @@ impl VTab for ImprovModel {
         let model = param(bind, 1).ok_or("improv: model must not be NULL")?;
         // SAFETY: the entrypoint registers `improv` with an `Arc<Pool>`.
         let pool = unsafe { &*bind.get_extra_info::<Arc<Pool>>() };
-        let (spec, cells) = evaluate(pool, &source, &model)?;
+        let (spec, cells) = evaluate(pool, &session_settings(bind), &source, &model)?;
         bind.add_result_column("measure", varchar());
         for c in &spec.categories {
             bind.add_result_column(&c.name, varchar());

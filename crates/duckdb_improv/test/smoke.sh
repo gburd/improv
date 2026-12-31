@@ -89,6 +89,15 @@ input Shas = sha count_distinct
 Shown = Shas * 1');
 SELECT 'cdref=' || string_agg(region || '=' || n, ',' ORDER BY region)
   FROM (SELECT region, count(DISTINCT sha) AS n FROM shas GROUP BY region);
+-- The session's time zone decides which day a TIMESTAMPTZ falls on.
+CREATE TABLE ev(ts TIMESTAMPTZ, v DOUBLE);
+INSERT INTO ev VALUES ('2024-01-01 02:00:00+00', 1), ('2024-01-01 12:00:00+00', 2);
+SET TimeZone = 'America/New_York';
+SELECT 'zone=' || string_agg("Day" || ':' || value_text, ',' ORDER BY "Day")
+  FROM improv('SELECT ts::DATE AS d, v FROM ev', 'category Day = d
+input V = v sum
+W = V');
+RESET TimeZone;
 -- Joins like any table.
 SELECT 'join=' || string_agg(i."Product" || ':' || i.value_text, ',' ORDER BY i."Product")
   FROM improv('sales', revenue_model()) i JOIN (VALUES ('WidgetA')) p(name) ON p.name = i."Product"
@@ -126,6 +135,7 @@ expect "nfun=$nfun"
 expect "boolagg=Mixed:n=true,Mixed:s=false"
 expect "distinct=n=2,s=0"
 expect "cdref=n=2,s=0"
+expect "zone=2023-12-31:1,2024-01-01:2"
 expect "pmtsig=PMT(rate, nper, pv, [fv=0], [type=0])|financial|number"
 expect "search=PMT"
 expect "cell=Revenue[2024,WidgetA]=1000"

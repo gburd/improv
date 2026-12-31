@@ -47,10 +47,12 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
   `VALUES`, or parenthesized). It is read at bind time through one of the
   extension's own connections (a pool per database, cloned from the loading
   connection in the entrypoint, `IMPROV_DUCKDB_POOL`, default one per core
-  up to 8). It therefore sees committed data, not the
-  calling transaction's uncommitted writes, and not the caller's `TEMP`
-  tables (they belong to one connection): materialize into a regular table
-  first.
+  up to 8), in one transaction, with the caller's settings that change what
+  a query returns (`SESSION_SETTINGS` in `src/lib.rs`: the schema, the time
+  zone, ...). It therefore sees committed data, not the calling
+  transaction's uncommitted writes, and not the caller's `TEMP` tables or
+  variables (they belong to one connection): materialize into a regular
+  table first.
 - **model**: one item per line; blank lines and `#` / `--` comments skipped.
 
   ```text

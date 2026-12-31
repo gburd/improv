@@ -427,6 +427,14 @@ this project follows [Semantic Versioning](https://semver.org/).
   the table: revenue from the old price and the new quantity, or a query
   that failed with "index out of bounds" for an item just inserted.  They
   now run in one transaction.
+- **DuckDB: `improv()` reads its source as your session would.** It ignored
+  `USE`, so after `USE s2` the source `sales` was still `main.sales`, and it
+  ignored `SET TimeZone`, so a `TIMESTAMPTZ` could be counted on another day
+  than in the same SQL.  It now takes over the session's schema, time zone
+  and calendar, `file_search_path`, `integer_division` and
+  `ieee_floating_point_ops`.  **Results change** for a session that had set
+  one of these.  `TEMP` tables and variables (`getvariable`) still do not
+  reach the source; the guide says what happens then.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
