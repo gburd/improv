@@ -3038,14 +3038,11 @@ impl ImprovApp {
         // build (cycle, type/dimension error), which would otherwise leave the
         // app with a saved-but-broken model and a dead engine.
         let mut candidate = structure_of(self.model_mut());
-        let m = candidate
-            .measures
-            .get_mut(&measure)
-            .ok_or_else(|| format!("no measure with id {}", measure.0))?;
-        m.kind = MeasureKind::Derived(formula);
-        self.publish_structure(candidate).inspect_err(|e| {
-            self.formula_error = formula_fault(&self.model, text, e);
-        })
+        redefine(&mut candidate, measure, formula)
+            .and_then(|()| self.publish_structure(candidate))
+            .inspect_err(|e| {
+                self.formula_error = formula_fault(&self.model, text, e);
+            })
     }
 
     /// Whether `measure`'s formula is currently enabled (the reference's `✓`).
@@ -4692,9 +4689,55 @@ fn check_engine(model: &mut Model) -> Result<(), String> {
     try_build_engine(&structure_of(model)).map(drop)
 }
 
-/// Give each formula that reads `changed` (directly or not) the categories
-/// it now ranges over, as [`ImprovApp::add_derived_measure`] gave them, after
-/// `changed`'s categories did. A formula that no longer compiles is the
+/// Make `formula` the definition of `measure`, with the type and categories it
+/// computes, and reshape the formulas that read it.
+fn redefine(
+    model: &mut Model,
+    measure: MeasureId,
+    formula: improv_core_model::Formula,
+) -> Result<(), String> {
+    let m = model
+        .measures
+        .get_mut(&measure)
+        .ok_or_else(|| format!("no measure with id {}", measure.0))?;
+    m.kind = MeasureKind::Derived(formula);
+    reshape(model, measure).map_err(|e| e.to_string())?;
+    reshape_dependents(model, measure)
+}
+
+/// Give derived measure `id` the type and categories its formula computes.
+/// The same categories keep their order (the default axes). Whether it
+/// changed. A disabled formula that does not compile keeps its shape: the
+/// engine leaves it out, so it stops no other edit.
+fn reshape(
+    model: &mut Model,
+    id: MeasureId,
+) -> Result<bool, improv_engine::compiler::CompileError> {
+    let Some(m) = model.measures.get(&id) else {
+        return Ok(false);
+    };
+    let MeasureKind::Derived(f) = &m.kind else {
+        return Ok(false);
+    };
+    let (value_type, cats) = match improv_engine::compiler::derived_shape(model, id, &m.name.0, f) {
+        Err(_) if formula_disabled(m) => return Ok(false),
+        shape => shape?,
+    };
+    let Some(m) = model.measures.get_mut(&id) else {
+        return Ok(false);
+    };
+    let same = cats.len() == m.categories.len() && cats.iter().all(|c| m.categories.contains(c));
+    let changed = !same || m.value_type != value_type;
+    if !same {
+        m.categories = cats;
+    }
+    m.value_type = value_type;
+    Ok(changed)
+}
+
+/// Give each formula that reads `changed` (directly or not) the type and
+/// categories it now has, as [`ImprovApp::add_derived_measure`] gave them,
+/// after `changed` got others. A formula that no longer compiles is the
 /// error, named.
 fn reshape_dependents(model: &mut Model, changed: MeasureId) -> Result<(), String> {
     let mut ids: Vec<MeasureId> = model
@@ -4707,27 +4750,15 @@ fn reshape_dependents(model: &mut Model, changed: MeasureId) -> Result<(), Strin
     ids.sort_by_key(|m| m.0);
     // A formula reads the shapes of others: as many passes as formulas settle it.
     for _ in 0..=ids.len() {
-        let mut moved = Vec::new();
+        let mut moved = false;
         for &id in &ids {
-            let m = &model.measures[&id];
-            let MeasureKind::Derived(f) = &m.kind else {
-                continue;
-            };
-            let (_, cats) = improv_engine::compiler::derived_shape(model, id, &m.name.0, f)
-                .map_err(|e| format!("{}: {e}", m.name.0))?;
-            let same =
-                cats.len() == m.categories.len() && cats.iter().all(|c| m.categories.contains(c));
-            if !same {
-                moved.push((id, cats));
-            }
+            moved |= reshape(model, id).map_err(|e| {
+                let name = model.measures.get(&id).map_or("", |m| &m.name.0);
+                format!("{name}: {e}")
+            })?;
         }
-        if moved.is_empty() {
+        if !moved {
             break;
-        }
-        for (id, cats) in moved {
-            if let Some(m) = model.measures.get_mut(&id) {
-                m.categories = cats;
-            }
         }
     }
     Ok(())
@@ -10382,6 +10413,74 @@ mod tests {
             MeasureKind::Derived(got) => assert_eq!(*got, f),
             MeasureKind::Input => panic!("stopped being derived"),
         }
+    }
+
+    /// A formula edited to range over other categories, or to compute another
+    /// type, takes its measure along, and the formulas that read it: the grid
+    /// shows its cells (they were blank), and so does a reopened store.
+    #[test]
+    fn an_edited_formula_gives_its_measure_the_new_shape() {
+        let db = temp_db("reshape");
+        let _cleanup = Cleanup(db.clone());
+        let mut m = grid_2x2_model();
+        let twice = parser::parse_expr(&m, "Revenue * 2").unwrap();
+        m.add_measure(Measure {
+            id: MeasureId(103),
+            name: Name("Twice".into()),
+            value_type: ValueType::Number,
+            categories: vec![CategoryId(1), CategoryId(2)],
+            kind: MeasureKind::Derived(twice),
+            description: None,
+            format: None,
+        });
+        Store::open(&db)
+            .and_then(|mut s| s.save_model(&m))
+            .expect("seed");
+        let mut app = ImprovApp::load(&db).expect("load");
+        let shown = |app: &mut ImprovApp, id: u32| {
+            // From another measure, so the axes are laid out anew.
+            app.focused_mut().select(None);
+            app.sync_axis_state();
+            select(app, MeasureId(id));
+            app.sync_axis_state();
+            app.run_command(&egui::Context::default(), Command::SelectAll);
+            app.copy_selection().unwrap()
+        };
+        assert_eq!(shown(&mut app, 103), "2000\t2000\n2400\t3200\n");
+        app.commit_formula(MeasureId(102), "SUM(Quantity OVER Time)")
+            .expect("fewer categories");
+        assert_eq!(shown(&mut app, 102), "220\n130\n");
+        assert_eq!(shown(&mut app, 103), "440\n260\n", "its reader follows");
+        app.commit_formula(MeasureId(102), "Quantity > 60")
+            .expect_err("Twice cannot double true and false");
+        assert_eq!(shown(&mut app, 102), "220\n130\n", "refused: unchanged");
+        app.commit_formula(MeasureId(103), "Quantity > 60")
+            .expect("another type");
+        assert_eq!(shown(&mut app, 103), "true\tfalse\ntrue\ttrue\n");
+        assert_eq!(
+            app.model.measures[&MeasureId(103)].value_type,
+            ValueType::Boolean
+        );
+        app.commit_formula(MeasureId(103), "Quantity * 2")
+            .expect("back to both categories, as numbers");
+        let mut app = ImprovApp::load(&db).expect("reopen");
+        assert_eq!(shown(&mut app, 103), "200\t100\n240\t160\n");
+        // One saved with the wrong shape by an earlier version: its formula
+        // entered again shows it.
+        app.model_mut()
+            .measures
+            .get_mut(&MeasureId(103))
+            .unwrap()
+            .categories = vec![CategoryId(1)];
+        assert_eq!(shown(&mut app, 103), "\n\n");
+        app.commit_formula(MeasureId(103), "Quantity * 2")
+            .expect("the same text");
+        assert_eq!(shown(&mut app, 103), "200\t100\n240\t160\n");
+        // Unchecked, a formula computes nothing and stops no edit.
+        app.commit_formula(MeasureId(103), "Revenue * 2").unwrap();
+        app.set_formula_enabled(MeasureId(103), false).unwrap();
+        app.commit_formula(MeasureId(102), "Quantity > 60")
+            .expect("no enabled formula breaks");
     }
 
     #[test]

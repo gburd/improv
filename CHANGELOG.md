@@ -177,6 +177,16 @@ this project follows [Semantic Versioning](https://semver.org/).
   wrote the text into whatever cell was under it. The text is now stored in
   the cell it was typed in before the grid changes. A text the cell refuses
   keeps the editor and the grid as they are.
+- **A formula edited to range over other categories no longer shows blank.**
+  In `improv-gui` and `improv-cosmic`, changing `Revenue = Price * Quantity`
+  to `SUM(Quantity OVER Time)`, or to a formula that computes true and
+  false, kept the measure's old categories and type, so its cells were
+  computed but every one of them showed empty, and the model was saved that
+  way. The measure now takes the shape its formula has, as in the TUI and
+  the server, and so do the formulas that read it; a change that would break
+  one of those is refused with the reason. A measure saved blank by an
+  earlier version shows again once its formula is entered again (press Enter
+  on it).
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

@@ -400,6 +400,18 @@ impl App {
                 *model = (*structure).clone();
                 model.inputs = inputs;
                 self.snapshot = snapshot;
+                // A formula may range over other categories now: lay its measure
+                // out anew. Otherwise the pivot stays as it is.
+                if let Some(l) = &self.layout {
+                    let m = l.measure;
+                    let cats = self.model.measures.get(&m).map(|m| &m.categories);
+                    let same = cats.is_some_and(|c| {
+                        c.len() == l.order.len() && c.iter().all(|c| l.order.contains(c))
+                    });
+                    if !same {
+                        self.show(m);
+                    }
+                }
                 self.formula = None;
                 self.status = unsaved.unwrap_or_else(|| "recalculated".into());
             }
@@ -772,8 +784,10 @@ impl App {
         let parsed = crate::formulas::parse(&self.model, &self.locale, &f.text)
             .map_err(|d| (d.message.clone(), d))
             .and_then(|formula| {
-                crate::formulas::with_formula(&self.model, f.measure, formula)
-                    .map_err(|e| (e.clone(), improv_client::diagnostics::Diagnostic::plain(e)))
+                crate::formulas::with_formula(&self.model, f.measure, formula).map_err(|e| {
+                    let d = crate::formulas::build_error(&self.model, &f.text, &e);
+                    (d.message.clone(), d)
+                })
             });
         match parsed {
             Ok(structure) => {
@@ -1884,6 +1898,44 @@ mod tests {
         assert_eq!(rows[0].text, "Price * Quantity * 2");
     }
 
+    /// A formula edited to range over other categories shows its cells (they
+    /// were blank), and the grid takes its new shape; undo brings both back.
+    #[test]
+    fn an_edited_formula_gives_its_measure_the_new_shape() {
+        let (mut app, mut rx) = live(revenue_model());
+        app.show(MeasureId(102));
+        let shown = |app: &App| {
+            app.grid
+                .as_ref()
+                .map_or(vec![], |g| {
+                    (0..g.rows.len())
+                        .map(|r| (0..g.cols.len()).map(|c| (r, c)).collect::<Vec<_>>())
+                        .collect()
+                })
+                .into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|(r, c)| {
+                            let k = app.grid.as_ref().unwrap().key(r, c).unwrap();
+                            sheet::value(&app.model, &app.snapshot, MeasureId(102), &k)
+                                .map_or(String::new(), |v| v.to_string())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = vec![vec!["1000", "1000"], vec!["1200", "1600"]];
+        assert_eq!(shown(&app), before);
+        send(&mut app, Message::EditFormula(0));
+        let text = "SUM(Quantity OVER Time)".into();
+        send(&mut app, Message::FormulaText(text));
+        round(&mut app, &mut rx, Message::FormulaCommit);
+        assert_eq!(app.status, "recalculated");
+        assert_eq!(shown(&app), vec![vec!["220"], vec!["130"]]);
+        round(&mut app, &mut rx, Message::Undo);
+        assert_eq!(shown(&app), before);
+    }
+
     #[test]
     fn a_misspelled_name_is_underlined_and_nothing_is_sent() {
         let (mut app, _rx) = live(revenue_model());
@@ -1899,17 +1951,20 @@ mod tests {
     }
 
     #[test]
-    fn a_cycle_comes_back_located_and_the_editor_stays() {
-        let (mut app, mut rx) = live(revenue_model());
+    fn a_formula_that_does_not_build_is_located_and_the_editor_stays() {
+        let (mut app, _rx) = live(revenue_model());
         send(&mut app, Message::EditFormula(0));
+        // A cycle is refused here, before the service is asked.
         send(&mut app, Message::FormulaText("Revenue + 1".into()));
         send(&mut app, Message::FormulaCommit);
-        let u = next(&mut rx);
-        assert!(matches!(u, Update::Failed(_)), "{u:?}");
-        app.apply(u);
-        let f = app.formula.as_ref().expect("still open");
-        assert!(f.error.is_some());
+        let error = |app: &App| app.formula.as_ref().and_then(|f| f.error.clone());
+        assert!(error(&app).is_some(), "still open, with the reason");
         assert_eq!(app.pending, 0);
+        // One only the service finds comes back to the same place.
+        send(&mut app, Message::FormulaText("Price * 2".into()));
+        assert_eq!(error(&app), None);
+        app.apply(Update::Failed("compile error: Price is out".into()));
+        assert_eq!(error(&app).and_then(|d| d.span), Some(0..5));
     }
 
     #[test]
