@@ -847,8 +847,13 @@ fn sweep() {
             full: true,
             flush: 0,
         },
-        Err(e) => return slot_error(listed, &format!("reading the slot {SLOT}: {e}")),
+        Err(e) => {
+            slot_error(listed, &format!("reading the slot {SLOT}: {e}"));
+            unreadable();
+            return;
+        }
     };
+    UNREAD.set(0);
     slot_ok();
     let mut by_rel: HashMap<u32, Vec<i64>> = HashMap::new();
     for m in listed {
@@ -1050,6 +1055,31 @@ fn slot_error(listed: &[Listed], e: &str) {
         )?;
         Ok(())
     });
+}
+
+/// Reads of the slot that may fail in a row before it is made again.
+const UNREADABLE: u32 = 10;
+
+/// The slot could not be read.  Most such errors pass, but a change that
+/// cannot be decoded stays the next one in the slot for good: pgoutput looks
+/// the publication up as of each change, so one written while it was dropped
+/// fails every read, although the publication is back.  After [`UNREADABLE`]
+/// failures in a row, drop the slot: the next poll makes a new one, and each
+/// model rebuilds from its tables, which hold what the slot could not give.
+fn unreadable() {
+    UNREAD.set(UNREAD.get() + 1);
+    if UNREAD.get() < UNREADABLE {
+        return;
+    }
+    UNREAD.set(0);
+    release_slot();
+    match in_txn(|| drop_slot(SLOT)) {
+        Ok(()) => log!(
+            "pg_improv sync: dropped the slot {SLOT}, which could not be read {UNREADABLE} times \
+             in a row: every model rebuilds from its tables"
+        ),
+        Err(e) => log!("pg_improv sync: dropping the slot {SLOT}, which cannot be read: {e}"),
+    }
 }
 
 /// The slot was read after a [`slot_error`]: clear that error.
@@ -1424,6 +1454,8 @@ thread_local! {
     static PARTITIONS: RefCell<HashMap<i64, Option<String>>> = RefCell::new(HashMap::new());
     /// The flush position the last complete decode read to ([`peek`]).
     static PEEKED_TO: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Reads of the slot that failed since the last good one ([`unreadable`]).
+    static UNREAD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The shared slot's last failure, logged once ([`slot_error`]).
     static SLOT_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
     /// A standby snapshot was logged that the slot has not advanced past.

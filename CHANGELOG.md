@@ -675,6 +675,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   itself. When a new slot has to wait for open transactions,
   `improv.status` says so.
 
+- **pg_improv: sync recovers from a dropped publication.** When
+  `improv_db` was dropped and a bound table written before the sync worker
+  made it again, no `logical` model ever followed its tables again, not even
+  after `improv.sync_publication()`, the runbook's cure: only dropping the
+  replication slot by hand helped. The worker now replaces a slot it cannot
+  read ten times in a row, and rebuilds every model.
+
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that

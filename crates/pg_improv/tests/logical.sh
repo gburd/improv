@@ -1027,4 +1027,18 @@ wait $pid25 || true
 wait_for "$(w24 lo24)" 14 "m_lo24 once the slot could be made" >/dev/null
 wait_for "SELECT last_error IS NULL FROM improv.status('m_lo24')" t "the error clears" >/dev/null
 echo "ok: an open transaction elsewhere neither trips improv.max_slot_lag nor stops a model; a new slot waits for it and status says so"
+
+# 26. the publication dropped, and a bound table written before the worker
+#     makes it again: that write can never be decoded, so the worker makes a
+#     new slot by itself and every model rebuilds
+logpos26=$(wc -c <"$D/log")
+q "BEGIN; DROP PUBLICATION improv_db; UPDATE lo24 SET v = 20; COMMIT"
+q "UPDATE hi24 SET v = 21"
+wait_for "$(w24 lo24)" 20 "m_lo24 after the publication was dropped" >/dev/null
+wait_for "$(w24 hi24)" 21 "m_hi24 after the publication was dropped" >/dev/null
+wait_for "SELECT last_error IS NULL FROM improv.status('m_lo24')" t "the error clears" >/dev/null
+q "UPDATE lo24 SET v = 22"
+wait_for "$(w24 lo24)" 22 "m_lo24 follows again" >/dev/null
+eq14 "$(tail -c +$((logpos26 + 1)) "$D/log" | grep -c "dropped the slot improv_db, which could not be read")" 1 "the slot was made again once"
+echo "ok: a dropped publication and a write that cannot be decoded: the worker makes a new slot and every model follows"
 echo "PASS"
