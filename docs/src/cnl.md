@@ -49,6 +49,12 @@ price times quantity
 The copula is only stripped when one actually follows the first word, so a bare
 expression like `price times quantity` (no copula) still parses correctly.
 
+## Punctuation
+
+A `.` ends the sentence, and a `,` may separate two words. Anywhere else they
+are an error, never dropped: `price times .5`, `price times 1,5` and `price
+times 1,500` are refused. Write `0.5`, `1.5` and `1500`.
+
 ## Operators
 
 | Phrase        | Symbol | Operation |

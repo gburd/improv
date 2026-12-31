@@ -104,6 +104,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   `FIXPOINT(X, LAMBDA(r, ROUND(r, 0)))` kept its old value when X changed.
   A step that reads a measure through `PREV` could also miss a change to that
   measure. Every solve now starts from the initial value.
+- **`Price * .5` is refused, not read as `Price * 5`.** The formula language
+  has no leading `.`, so the formula editors, improv-server and `LANGUAGE
+  improv` tried such a line as controlled English, which dropped every `.` and
+  `,` that was not inside a number: `.5` became 5 and `1,500` was split. A `.`
+  now only ends an English sentence and a `,` only separates words; anywhere
+  else they are an error. **Check formulas entered with a leading `.`**: they
+  were saved with the wrong number.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

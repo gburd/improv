@@ -65,7 +65,7 @@ fn every_operator_spelling_parses() {
 
 #[test]
 fn copula_parens_numbers_and_punctuation() {
-    // "<subject> is ..." strips the subject; `.`/`,` are separators.
+    // "<subject> is ..." strips the subject; the last `.` ends the sentence.
     assert_eq!(
         parse("Revenue is (Price plus 2) times Quantity.").unwrap(),
         bin(
@@ -96,11 +96,46 @@ fn copula_parens_numbers_and_punctuation() {
     assert_eq!(parse("1e999"), Err(NlError::Unexpected("1e999".into())));
     // A word not starting with a digit is a name, even `inf`.
     assert_eq!(parse("inf"), Err(NlError::UnknownMeasure("inf".into())));
-    assert_eq!(parse("1.2.3"), Err(NlError::Unexpected("3".into())));
+    assert_eq!(parse("1.2.3"), Err(NlError::Unexpected(".3".into())));
     // "divided" without "by" is not an operator: trailing junk.
     assert_eq!(
         parse("price divided quantity"),
         Err(NlError::Unexpected("divided".into()))
+    );
+}
+
+/// A front end tries this grammar on what the formula language refused, so a
+/// `.` or `,` that may belong to a number is an error here too: dropping it
+/// read `Price * .5` as ten times as much.
+#[test]
+fn punctuation_in_or_before_a_number_is_refused() {
+    for (text, at) in [
+        ("price * .5", ".5"),
+        ("price - .25", ".25"),
+        ("price * (1 - .1)", ".1)"),
+        ("price times .5.", ".5."),
+        (".5 * price", ".5"),
+        ("price * 1,5", ",5"),
+        ("price * 1,500", ",500"),
+        ("price * 1, 5", ","),
+        ("price * ,5", ",5"),
+        ("price * 1. 5", "."),
+        ("price * 1.e3", ".e3"),
+        ("price * 1 .5", ".5"),
+        ("price * 1 . 5", "."),
+        ("price * 5..", ".."),
+        ("price . quantity", "."),
+    ] {
+        assert_eq!(parse(text), Err(NlError::Unexpected(at.into())), "{text}");
+    }
+    let half = bin(BinaryOp::Mul, r(PRICE), Expr::Literal(Value::Number(0.5)));
+    for text in ["price * 0.5", "price times 0.5.", "price times 0.5 . "] {
+        assert_eq!(parse(text).as_ref(), Ok(&half), "{text}");
+    }
+    // A comma between words is a sentence's.
+    assert_eq!(
+        parse("Revenue is price, times quantity."),
+        Ok(bin(BinaryOp::Mul, r(PRICE), r(QTY)))
     );
 }
 

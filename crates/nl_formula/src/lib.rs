@@ -6,7 +6,7 @@
 //! # Grammar (EBNF-ish)
 //!
 //! ```text
-//! sentence   = [ subject copula ] expr [ "." ]
+//! sentence   = [ subject copula ] expr [ "." ]   (* and "," between words *)
 //! subject    = measure-name          (* ignored; RHS is what we return *)
 //! copula     = "equals" | "is"
 //!
@@ -127,13 +127,18 @@ pub const MAX_PARSE_DEPTH: usize = improv_core_model::MAX_FORMULA_DEPTH + 64;
 /// A token is just a lowercased word, or a symbol. Multi-word operators
 /// ("divided by", "for each", "the sum of") are recognized by the parser from
 /// this flat stream, so the tokenizer stays trivial.
-fn tokenize(text: &str) -> Vec<String> {
+///
+/// Punctuation is dropped only where it is a sentence's: a `.` that ends the
+/// text, and a `,` after a word and before another. Anywhere else it may be
+/// part of a number, and dropping it would change the value: front ends try
+/// this grammar on what the formula language refused, `Price * .5` included.
+fn tokenize(text: &str) -> Result<Vec<String>, NlError> {
     let mut out = Vec::new();
     let mut word = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
         // A number keeps its point and its exponent's sign: `2.5`, `1e-10`.
-        let next_digit = chars.peek().is_some_and(char::is_ascii_digit);
+        let next_digit = chars.peek().is_some_and(|(_, c)| c.is_ascii_digit());
         if next_digit && word.starts_with(|c: char| c.is_ascii_digit()) {
             let point = ch == '.' && !word.contains(['.', 'e']);
             let sign = matches!(ch, '+' | '-') && word.ends_with('e');
@@ -149,7 +154,20 @@ fn tokenize(text: &str) -> Vec<String> {
                 }
                 out.push(ch.to_string());
             }
-            c if c.is_whitespace() || c == '.' || c == ',' => {
+            '.' | ',' => {
+                let rest = &text[i + 1..];
+                let next = rest.trim_start();
+                let dropped = if ch == '.' {
+                    next.is_empty()
+                } else {
+                    next.len() < rest.len() && next.starts_with(char::is_alphabetic)
+                };
+                if !dropped {
+                    let token = text[i..].split_whitespace().next().unwrap_or_default();
+                    return Err(NlError::Unexpected(token.to_string()));
+                }
+            }
+            c if c.is_whitespace() => {
                 if !word.is_empty() {
                     out.push(std::mem::take(&mut word));
                 }
@@ -160,7 +178,7 @@ fn tokenize(text: &str) -> Vec<String> {
     if !word.is_empty() {
         out.push(word);
     }
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -414,7 +432,7 @@ fn is_agg_word(w: &str) -> bool {
 
 /// Parse a controlled sentence into a [`Formula`] (its right-hand-side Expr).
 pub fn parse_nl_formula(ctx: &NlContext, text: &str) -> Result<Formula, NlError> {
-    let toks = tokenize(text);
+    let toks = tokenize(text)?;
     let mut p = Parser {
         toks: &toks,
         pos: 0,
