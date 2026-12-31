@@ -1380,9 +1380,21 @@ impl App {
         id: MeasureId,
         existing: Option<bool>,
     ) -> Result<String, String> {
+        // Formulas name categories, measures and LAMBDAs alike (H1-19).
+        let taken = |name: &Name| {
+            Err(format!(
+                "'{}' is already a category, measure or LAMBDA",
+                name.0
+            ))
+        };
         let mut model = self.model.clone();
         let (show, msg) = match def {
             Definition::Formula(ft) => {
+                let clash = model.category_by_name(&ft.target.0).is_some()
+                    || model.lambda_by_name(&ft.target.0).is_some();
+                if existing.is_none() && clash {
+                    return taken(&ft.target);
+                }
                 if existing == Some(true) {
                     return Err(format!("'{}' is an input measure", ft.target.0));
                 }
@@ -1411,6 +1423,9 @@ impl App {
                         "'{}' is a measure; name the LAMBDA differently",
                         lt.name.0
                     ));
+                }
+                if model.category_by_name(&lt.name.0).is_some() {
+                    return taken(&lt.name);
                 }
                 // Calls store the id, so redefining a name keeps it.
                 let lid = model
@@ -4634,5 +4649,40 @@ pub(crate) mod tests {
         app.undo();
         assert_eq!(app.grid.value_at(0, 0), Some(500.0), "theirs");
         assert_eq!(app.status.as_deref(), Some("nothing to undo"));
+    }
+
+    /// A formula names categories and measures alike, so `=` may not give a
+    /// new measure or LAMBDA a category's name, nor a measure a LAMBDA's.
+    #[test]
+    fn a_definition_may_not_take_a_categorys_name() {
+        let mut app = App::new(revenue_model());
+        let mut define = |line: &str| {
+            app.begin_define();
+            app.edit = Some(line.into());
+            app.commit_edit();
+            let said = app.status.clone();
+            app.cancel_edit();
+            (
+                said.unwrap_or_default(),
+                app.model.measures.len(),
+                app.model.lambdas.len(),
+            )
+        };
+        assert_eq!(define("Time = Quantity * 2").1, 3, "no measure Time");
+        assert_eq!(
+            define("Product = LAMBDA(x, x * 2)").2,
+            0,
+            "no LAMBDA Product"
+        );
+        let (said, ..) = define("Product = Quantity * 2");
+        assert_eq!(said, "'Product' is already a category, measure or LAMBDA");
+        assert_eq!(define("Twice = LAMBDA(x, x * 2)").2, 1);
+        assert_eq!(define("Twice = Quantity * 2").1, 3);
+        // Redefining what is there is not a clash.
+        assert_eq!(
+            define("Twice = LAMBDA(x, x * 3)").0,
+            "defined LAMBDA Twice(x)"
+        );
+        assert_eq!(define("Revenue = Price * 2").0, "defined Revenue");
     }
 }

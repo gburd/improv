@@ -268,6 +268,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   locale with a decimal comma, a grouped number too wide for its column was
   cut at its thousands separator: `123.456` showed as `123.5`. It now shows
   `#####`, as in English.
+- **The TUI's `=` refuses a category's name** for a new measure or LAMBDA,
+  and a LAMBDA's name for a measure, as `improv define` and the server do.
+  A formula could then not name both.
 - **`improv-tui https://...` scrolls.** The grid always showed the first
   rows and columns, so past the first screen the cursor, and every edit, was
   on a cell that was not on screen. The grid now follows the cursor, and the
