@@ -725,7 +725,12 @@ fn models_for(written: &[pg_sys::Oid]) -> Res<Vec<(String, Vec<i64>)>> {
 /// only at the `captured` coordinates when given and the recompute is
 /// element-wise there, else in full.
 fn recompute(name: &str, measures: &[i64], captured: Option<Vec<CapturedRel>>) -> Res<()> {
-    let (mid, name) = lock_model(name)?;
+    let (mid, name) = match lock_model(name) {
+        Ok(m) => m,
+        // Dropped while we waited for the lock: nothing to keep current.
+        Err(_) if super::sync_mode(name)?.is_none() => return Ok(()),
+        Err(e) => return Err(e),
+    };
     let mode = Spi::get_one_with_args::<String>(
         "SELECT sync_mode FROM improv.model WHERE id = $1",
         &[mid.into()],

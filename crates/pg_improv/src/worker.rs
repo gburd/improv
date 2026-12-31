@@ -251,6 +251,7 @@ pub(crate) fn check_served(model: &str) -> Res<()> {
 /// `improv.sync_state`. Idempotent. The worker creates the slot.
 #[pg_extern(security_invoker)]
 fn enable_logical(model: &str) -> Res<()> {
+    lock_publication()?;
     let (mid, name) = lock_model(model)?;
     enable(mid, &name)
 }
@@ -279,6 +280,16 @@ pub(crate) fn disable(mid: i64, _name: &str) -> Res<()> {
     bump_version(mid)
 }
 
+/// Serialize publication changes: two sessions' SET TABLE must not interleave
+/// with each other's catalog reads.  SET TABLE locks every published table,
+/// so a change that locks a table or a model itself takes this lock first
+/// ([`super::trigger::lock_tables`]).
+pub(crate) fn lock_publication() -> Res<()> {
+    Ok(Spi::run(
+        "SELECT pg_advisory_xact_lock(hashtext('improv.sync_publication'))",
+    )?)
+}
+
 /// Set the publication `improv_db` to the union of the relations bound by
 /// every logical-mode model with sync state (creating it when missing), so
 /// one slot carries every model's changes. Run by `bind_measure`,
@@ -286,9 +297,7 @@ pub(crate) fn disable(mid: i64, _name: &str) -> Res<()> {
 /// callable by hand to repair the publication.
 #[pg_extern(security_invoker)]
 fn sync_publication() -> Res<()> {
-    // Serializes publication changes: two sessions' SET TABLE must not
-    // interleave with each other's catalog reads.
-    Spi::run("SELECT pg_advisory_xact_lock(hashtext('improv.sync_publication'))")?;
+    lock_publication()?;
     let rels: Vec<String> = Spi::connect(|c| -> Res<_> {
         c.select(
             // pg_class leaves out a dropped table, whose regclass prints as a

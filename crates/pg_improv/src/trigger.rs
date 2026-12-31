@@ -405,18 +405,24 @@ fn trigger_name(model: &str, kind: &str, op: &str) -> Res<String> {
     Ok(name.replacen("_sync_", &format!("_{kind}_"), 1))
 }
 
+/// Every name a sync or capture trigger of `model` may have.
+fn trigger_names(model: &str) -> Res<Vec<String>> {
+    let mut names = Vec::new();
+    for (kind, _) in TRIGGER_FNS {
+        for (op, _, _) in EVENTS {
+            names.push(trigger_name(model, kind, op)?);
+        }
+    }
+    Ok(names)
+}
+
 /// Drop model `name`'s sync and capture triggers from every relation. As
 /// the extension: the TRIGGER privilege that let a model's owner create
 /// them does not let it drop them (only the table's owner may), and these
 /// are the model's own (named for it, calling `improv.on_change` or
 /// `improv.commit_capture`).
 pub(crate) fn remove_triggers(name: &str) -> Res<()> {
-    let mut names = Vec::new();
-    for (kind, _) in TRIGGER_FNS {
-        for (op, _, _) in EVENTS {
-            names.push(trigger_name(name, kind, op)?);
-        }
-    }
+    let names = trigger_names(name)?;
     super::owner::as_catalog(|| {
         let found: Vec<(String, String)> = Spi::connect(|c| -> Res<_> {
             c.select(
@@ -433,6 +439,58 @@ pub(crate) fn remove_triggers(name: &str) -> Res<()> {
         })?;
         for (rel, tg) in found {
             Spi::run(&format!("DROP TRIGGER {} ON {rel}", pm::quote_ident(&tg)))?;
+        }
+        Ok(())
+    })
+}
+
+/// Before [`lock_model`], for what goes on to change model `name`'s triggers
+/// or its place in the publication: take that work's other locks, in the
+/// order writers take theirs.  A writer in trigger or commit mode has its
+/// table and then waits for the model, so a mode change that held the model
+/// and waited for the table deadlocked with it.  Tables go in oid order, a
+/// partitioned table before its partitions.
+///
+/// Only locks the change needs anyway: ACCESS EXCLUSIVE to drop a trigger,
+/// and, when `entering` trigger or commit mode, SHARE ROW EXCLUSIVE where the
+/// caller may create one.  None for a caller who may not change the model
+/// ([`lock_model`] refuses it), who could otherwise hold up other roles'
+/// writes.
+pub(crate) fn lock_tables(name: &str, entering: bool) -> Res<()> {
+    // SAFETY: a plain read of the backend's current user.
+    let me = unsafe { pg_sys::GetUserId() };
+    if !super::policy::may_act_as(me, super::policy::owner_named(name)?)? {
+        return Ok(());
+    }
+    super::worker::lock_publication()?;
+    let names = trigger_names(name)?;
+    super::owner::as_catalog(|| {
+        let rels: Vec<(pg_sys::Oid, bool)> = Spi::connect(|c| -> Res<_> {
+            c.select(
+                "WITH has AS (SELECT t.tgrelid::oid AS rel FROM pg_trigger t WHERE t.tgname = ANY($1) \
+                   AND t.tgfoid IN ('improv.on_change'::regproc, 'improv.commit_capture'::regproc)), \
+                 gets AS (SELECT p.rel FROM improv.binding b \
+                   JOIN improv.model m ON m.id = b.model_id JOIN pg_class c ON c.oid = b.rel, \
+                   LATERAL (SELECT b.rel::oid UNION SELECT t.relid::oid \
+                            FROM pg_partition_tree(b.rel) t) p(rel) \
+                   WHERE $3 AND m.name = $2 AND has_table_privilege($4, b.rel::oid, 'TRIGGER')) \
+                 SELECT r.rel, r.rel IN (SELECT rel FROM has) \
+                 FROM (SELECT rel FROM has UNION SELECT rel FROM gets) r \
+                 ORDER BY (SELECT count(*) FROM pg_partition_ancestors(r.rel::regclass)), r.rel",
+                None,
+                &[names.into(), name.into(), entering.into(), me.into()],
+            )?
+            .map(|r| Ok((req(&r, 1)?, req(&r, 2)?)))
+            .collect()
+        })?;
+        for (rel, drops) in rels {
+            let mode = match drops {
+                true => pg_sys::AccessExclusiveLock,
+                false => pg_sys::ShareRowExclusiveLock,
+            };
+            // SAFETY: a lock on a relation, in a live transaction. One that
+            // was dropped meanwhile is left out by the reads that follow.
+            unsafe { pg_sys::LockRelationOid(rel, mode as _) };
         }
         Ok(())
     })
@@ -457,6 +515,7 @@ fn set_sync_mode(model: &str, mode: &str) -> Res<()> {
     if mode == "logical" {
         super::worker::check_served(model)?;
     }
+    lock_tables(model, matches!(mode, "trigger" | "commit"))?;
     let (mid, name) = lock_model(model)?;
     pm::validate_name("model", &name)?;
     let bound: Vec<(String, pg_sys::Oid)> = Spi::connect(|c| -> Res<_> {

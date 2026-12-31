@@ -24,6 +24,8 @@
 #   4c. the same dump restored with several jobs, by the runbook's four
 #      commands, and a plain pg_restore -j repaired by its two: every
 #      catalog row is there once, and every model follows writes
+#   5. changing a model in use, beside its writers, in trigger, commit and
+#      logical mode: no statement of any session fails (no deadlock)
 # Usage: tests/txn.sh   (needs pg_improv installed into $PG_BIN's install)
 set -euo pipefail
 PG_BIN=${PG_BIN:-/usr/lib/postgresql/17/bin}
@@ -303,4 +305,48 @@ for db in r3 r4; do
 	DB=$db q "SELECT improv.create_model('fresh')" >/dev/null # ids keep minting
 done
 echo "ok: a parallel restore by the runbook's commands, and its repair of pg_restore -j, keep every model"
+
+# ---- 5. changing a model in use -----------------------------------------------
+# Three writers update a row each of one bound table while its models change.
+# (A mode change locked the model and then the table; a writer has its table
+# first and then waits for the model.)
+q "ALTER SYSTEM SET deadlock_timeout = '200ms'"
+q "SELECT pg_reload_conf()" >/dev/null
+q "CREATE TABLE hot (k text PRIMARY KEY, v float8, u float8)"
+q "INSERT INTO hot SELECT 'k' || g, 0, 0 FROM generate_series(1, 3) g"
+model5() { # name, mode
+	for s in "create_model('$1')" "set_sync_mode('$1','manual')" "bind_category('$1','K','hot','k')" \
+		"bind_measure('$1','V','hot','v')" "define('$1','W = V * 2')" "set_sync_mode('$1','$2')"; do q "SELECT improv.$s"; done
+}
+model5 hotm manual >/dev/null
+for mode in trigger commit logical; do
+	q "SELECT improv.set_sync_mode('hotm','$mode')"
+	rm -f "$D/stop5"
+	: >"$D/out5"
+	writers=()
+	for w in 1 2 3; do
+		(while [ ! -f "$D/stop5" ]; do q "UPDATE hot SET v = v + 1 WHERE k = 'k$w'" >>"$D/out5" 2>&1 || true; done) &
+		writers+=($!)
+	done
+	for i in $(seq 8); do
+		{
+			q "SELECT improv.set_sync_mode('hotm','$mode')"
+			q "SELECT improv.bind_measure('hotm','U$i','hot','u')"
+			q "SELECT improv.drop_measure('hotm','U$i')"
+			model5 "hot$i" "$mode"
+			q "SELECT improv.drop_model('hot$i')"
+		} >>"$D/out5" 2>&1 || true
+	done
+	touch "$D/stop5"
+	wait "${writers[@]}"
+	errors=$(grep "ERROR" "$D/out5" | sort | uniq -c | head -5 || true)
+	[ -z "$errors" ] || fail "$mode mode: changing a model beside its writers: $errors"
+	for _ in $(seq 200); do
+		bad=$(q "SELECT count(*) FROM hot FULL JOIN improv_hotm.w USING (k) WHERE v * 2 IS DISTINCT FROM value")
+		[ "$bad" = 0 ] && break
+		sleep 0.05
+	done
+	eq "$bad" 0 "$mode mode: wrong results after changing the model beside its writers"
+done
+echo "ok: set_sync_mode, bind_measure, drop_measure, create_model and drop_model beside three writers: no statement fails, in trigger, commit and logical mode"
 echo PASS

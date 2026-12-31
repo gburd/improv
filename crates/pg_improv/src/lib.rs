@@ -254,6 +254,16 @@ fn lock_model(name: &str) -> Res<(i64, String)> {
     })
 }
 
+/// Model `name`'s sync mode, read without a lock: for which locks to take
+/// before [`lock_model`]. Read it again under the lock to act on it.
+fn sync_mode(name: &str) -> Res<Option<String>> {
+    Ok(Spi::get_one_with_args::<String>(
+        // A scalar subquery: always one row.
+        "SELECT (SELECT sync_mode FROM improv.model WHERE name = $1)",
+        &[name.into()],
+    )?)
+}
+
 /// Column `i` of `r`, which must not be NULL.
 fn req<T: IntoDatum + FromDatum>(r: &pgrx::spi::SpiHeapTupleData, i: usize) -> Res<T> {
     Ok(r.get::<T>(i)?
@@ -789,6 +799,12 @@ fn bind_measure(
     agg: default!(Option<&str>, "NULL"),
 ) -> Res<()> {
     pm::validate_name("measure", measure)?;
+    // Before the model's lock, in the order of [`trigger::lock_tables`].
+    match sync_mode(model)?.as_deref() {
+        Some("commit") => commit::guard(rel.oid(), rel.name())?,
+        Some("logical") => worker::lock_publication()?,
+        _ => {}
+    }
     let (mid, _) = lock_model(model)?;
     let mode = Spi::get_one_with_args::<String>(
         "SELECT sync_mode FROM improv.model WHERE id = $1",
@@ -1024,6 +1040,9 @@ fn drop_measure(model: &str, measure: &str) -> Res<()> {
 }
 
 fn drop_measure_as(model: &str, measure: &str) -> Res<()> {
+    if sync_mode(model)?.as_deref() == Some("logical") {
+        worker::lock_publication()?; // before the model's: see bind_measure
+    }
     let (mid, model_name) = lock_model(model)?;
     let m = pm::build_model_to_fix(&read_catalog(mid)?, measure)?;
     if let Some(id) = pm::drop_lambda(&m, measure)? {
@@ -1099,6 +1118,7 @@ fn read_results(table: &str, dims: &[String], vt: ValueType) -> Res<pm::ResultRo
 /// Drop a model: its catalog rows and its result schema.
 #[pg_extern(security_invoker)]
 fn drop_model(name: &str) -> Res<()> {
+    trigger::lock_tables(name, false)?;
     let (mid, stored) = lock_model(name)?;
     // The version row goes with the model; bumping first still row-locks it,
     // so a GUI save in flight (it holds `FOR UPDATE` on it) is serialized.
