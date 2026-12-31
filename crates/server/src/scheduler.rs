@@ -26,14 +26,17 @@
 //! [`fn_digest`] (`sha256(name + "\0" + body)`, lowercase hex) is listed, one
 //! per line, in the file named by `IMPROV_EXTFN_ALLOW`. Anything else is
 //! skipped with a logged warning.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use improv_core_model::{MeasureId, RefreshPolicy};
+use improv_core_model::{MeasureId, Model, RefreshPolicy};
 use improv_store::Store;
 
 use crate::AppState;
+
+/// How long a measure whose refresh failed is left alone before the next try.
+const RETRY_SECS: u64 = 60;
 
 /// Snapshot of the scheduler's last tick, for the `/scheduler/status` route.
 #[derive(Clone, Default)]
@@ -42,8 +45,29 @@ pub struct SchedulerStatus {
     /// Ids of measures refreshed on the most recent tick (empty if none were
     /// due, or if the tick errored before refreshing anything).
     pub last_tick_refreshed: Vec<u32>,
-    /// Error from the most recent tick, if any (cleared on a successful tick).
+    /// Why the most recent tick failed, or else the measures whose last
+    /// refresh did, each until it is refreshed.
     pub last_error: Option<String>,
+}
+
+/// What the scheduler remembers of its refreshes.  Times are in whole
+/// seconds since it started.
+#[derive(Default)]
+struct Runs {
+    last: HashMap<MeasureId, u64>,
+    failed: Failed,
+}
+
+/// The measures whose last refresh failed: when, and why.
+type Failed = BTreeMap<MeasureId, (u64, String)>;
+
+impl Runs {
+    fn error(&self) -> Option<String> {
+        let said: Vec<String> = (self.failed.iter())
+            .map(|(m, (_, e))| format!("measure {}: {e}", m.0))
+            .collect();
+        (!said.is_empty()).then(|| said.join("; "))
+    }
 }
 
 pub type SharedStatus = Arc<Mutex<SchedulerStatus>>;
@@ -88,21 +112,18 @@ pub fn spawn_scheduler(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let start = Instant::now();
-        // last_run per measure, in whole seconds since `start` — lives for the
-        // task's lifetime, tracked across iterations like the CLI daemon's
-        // `HashMap<MeasureId, u64>`.
-        let mut last_run: HashMap<MeasureId, u64> = HashMap::new();
+        let mut runs = Runs::default();
         eprintln!(
             "scheduler: refreshing due CALL measures every {}s",
             tick.as_secs()
         );
         loop {
             tokio::time::sleep(tick).await;
-            match tick_once(&state, &allow, &mut last_run, start).await {
+            match tick_once(&state, &allow, &mut runs, start.elapsed().as_secs()).await {
                 Ok(refreshed) => {
                     if let Ok(mut s) = status.lock() {
                         s.last_tick_refreshed = refreshed.iter().map(|m| m.0).collect();
-                        s.last_error = None;
+                        s.last_error = runs.error();
                     }
                 }
                 Err(e) => {
@@ -117,99 +138,137 @@ pub fn spawn_scheduler(
     })
 }
 
-/// One scheduler tick: load the model, refresh due CALL measures, save if any
-/// were refreshed. Returns the ids refreshed. All I/O runs on a blocking
+/// One scheduler tick: refresh the due CALL measures and save them. Returns
+/// the ids refreshed; `runs` has the failures. All I/O runs on a blocking
 /// thread, matching the request handlers' `spawn_blocking` pattern.
 async fn tick_once(
     state: &Arc<AppState>,
     allow: &Allowlist,
-    last_run: &mut HashMap<MeasureId, u64>,
-    start: Instant,
+    runs: &mut Runs,
+    now_secs: u64,
 ) -> Result<Vec<MeasureId>, String> {
-    let now_secs = start.elapsed().as_secs();
-    let path = state.db_path.clone();
-    // Same lock as the API writers: this is a load-modify-save too.
-    let _write = state.write_lock.lock().await;
-    let allow = allow.clone();
-
-    // Load the model, compute due CALL measures against `last_run`, and
-    // refresh them, all on a blocking thread (Mentat's store and the external
-    // runtime's subprocess calls are blocking).
-    let refreshed = tokio::task::spawn_blocking({
-        let last_run_snapshot = last_run.clone();
-        move || -> Result<Vec<MeasureId>, String> {
-            let mut store = Store::open(&path).map_err(|e| e.to_string())?;
-            let mut model = store.load_model().map_err(|e| e.to_string())?;
-
-            let policies: HashMap<MeasureId, RefreshPolicy> = model
-                .external_calls
-                .iter()
-                .map(|(id, c)| (*id, c.refresh_policy))
-                .collect();
-            let due =
-                improv_core_model::schedule::due_measures(&policies, now_secs, &last_run_snapshot);
-
-            // Belt and braces: extfn no longer derives the policy from the
-            // model-controlled `pure` flag (S2), but the allowlist digest
-            // covers only name + body, so pin it anyway. Restored before save.
-            let authored: Vec<(String, bool)> = model
-                .external_fns
-                .iter_mut()
-                .map(|(k, f)| (k.clone(), std::mem::replace(&mut f.pure, true)))
-                .collect();
-
-            let mut refreshed = Vec::new();
-            for mid in &due {
-                let allowed = model
-                    .external_calls
-                    .get(mid)
-                    .and_then(|c| model.external_fns.get(&c.func))
-                    .is_some_and(|f| allow.contains(&fn_digest(&f.name, &f.body)));
-                if !allowed {
-                    eprintln!(
-                        "scheduler: WARNING skipping measure {}: its function is not in \
-                         the IMPROV_EXTFN_ALLOW allowlist",
-                        mid.0
-                    );
-                    continue;
-                }
-                match improv_engine::external::refresh_external_measure(
-                    &mut model,
-                    improv_engine::external::DEFAULT_TIMEOUT,
-                    *mid,
-                ) {
-                    Ok(n) => {
-                        eprintln!(
-                            "scheduler: [{now_secs}s] refreshed measure {} ({n} cells)",
-                            mid.0
-                        );
-                        refreshed.push(*mid);
-                    }
-                    Err(e) => {
-                        // One measure's refresh failing must not stop the
-                        // others, nor crash the tick: log and continue.
-                        eprintln!("scheduler: measure {} refresh failed: {e}", mid.0);
-                    }
-                }
+    let (st, allow) = (state.clone(), allow.clone());
+    let (last, failed) = (runs.last.clone(), runs.failed.clone());
+    let refreshed = tokio::task::spawn_blocking(move || {
+        let mut store = Store::open(&st.db_path).map_err(|e| e.to_string())?;
+        let mut model = store.load_model().map_err(|e| e.to_string())?;
+        let (mut refreshed, failed) = refresh_due(&mut model, &allow, &last, failed, now_secs);
+        if !refreshed.is_empty() {
+            // Same lock as the API writers, but only for the save: a function
+            // may take seconds for each cell, and their requests would time
+            // out waiting. So one of them may have written meanwhile.
+            let _write = st.write_lock.blocking_lock();
+            let now = store.tx_high_water().map_err(|e| e.to_string())?;
+            if store.loaded_tx() != Some(now) {
+                let mut current = store.load_model().map_err(|e| e.to_string())?;
+                refreshed.retain(|m| carry_over(&model, &mut current, *m));
+                model = current;
             }
-            for (k, pure) in authored {
-                if let Some(f) = model.external_fns.get_mut(&k) {
-                    f.pure = pure;
-                }
-            }
-            if !refreshed.is_empty() {
-                store.save_model(&model).map_err(|e| e.to_string())?;
-            }
-            Ok(refreshed)
+            store.save_model(&model).map_err(|e| e.to_string())?;
         }
-    })
-    .await
-    .map_err(|e| format!("task join: {e}"))??;
+        Ok::<_, String>((refreshed, failed))
+    });
+    let (refreshed, failed) = refreshed.await.map_err(|e| format!("task join: {e}"))??;
 
     for mid in &refreshed {
-        last_run.insert(*mid, now_secs);
+        runs.last.insert(*mid, now_secs);
     }
+    runs.failed = failed;
     Ok(refreshed)
+}
+
+/// Refresh the due CALL measures of `model`, in memory. Returns those
+/// refreshed, and the failures that stand: `failed` without what is no
+/// longer due or went well now, and with what failed now. One that failed
+/// less than [`RETRY_SECS`] ago is not tried.
+fn refresh_due(
+    model: &mut Model,
+    allow: &Allowlist,
+    last: &HashMap<MeasureId, u64>,
+    mut failed: Failed,
+    now_secs: u64,
+) -> (Vec<MeasureId>, Failed) {
+    let policies: HashMap<MeasureId, RefreshPolicy> = model
+        .external_calls
+        .iter()
+        .map(|(id, c)| (*id, c.refresh_policy))
+        .collect();
+    let mut due = improv_core_model::schedule::due_measures(&policies, now_secs, last);
+    failed.retain(|m, _| due.contains(m));
+    due.retain(|m| (failed.get(m)).is_none_or(|(at, _)| now_secs >= at + RETRY_SECS));
+
+    // Belt and braces: extfn no longer derives the policy from the
+    // model-controlled `pure` flag (S2), but the allowlist digest
+    // covers only name + body, so pin it anyway. Restored before save.
+    let authored: Vec<(String, bool)> = model
+        .external_fns
+        .iter_mut()
+        .map(|(k, f)| (k.clone(), std::mem::replace(&mut f.pure, true)))
+        .collect();
+
+    let mut refreshed = Vec::new();
+    for mid in due {
+        failed.remove(&mid);
+        let allowed = model
+            .external_calls
+            .get(&mid)
+            .and_then(|c| model.external_fns.get(&c.func))
+            .is_some_and(|f| allow.contains(&fn_digest(&f.name, &f.body)));
+        if !allowed {
+            eprintln!(
+                "scheduler: WARNING skipping measure {}: its function is not in \
+                 the IMPROV_EXTFN_ALLOW allowlist",
+                mid.0
+            );
+            continue;
+        }
+        match improv_engine::external::refresh_external_measure(
+            model,
+            improv_engine::external::DEFAULT_TIMEOUT,
+            mid,
+        ) {
+            Ok(n) => {
+                eprintln!(
+                    "scheduler: [{now_secs}s] refreshed measure {} ({n} cells)",
+                    mid.0
+                );
+                refreshed.push(mid);
+            }
+            Err(e) => {
+                // One measure's refresh failing must not stop the
+                // others, nor crash the tick: log and continue.
+                eprintln!("scheduler: measure {} refresh failed: {e}", mid.0);
+                failed.insert(mid, (now_secs, e.to_string()));
+            }
+        }
+    }
+    for (k, pure) in authored {
+        if let Some(f) = model.external_fns.get_mut(&k) {
+            f.pure = pure;
+        }
+    }
+    (refreshed, failed)
+}
+
+/// Put the cells that measure `mid` was refreshed to in `from` into `to`, the
+/// model as another writer left it since. False, and nothing done, when
+/// `mid` is no longer the same call over the same categories.
+fn carry_over(from: &Model, to: &mut Model, mid: MeasureId) -> bool {
+    let call = |m: &Model| {
+        let c = m.external_calls.get(&mid)?;
+        let over = m.measures.get(&mid)?.categories.clone();
+        Some((c.clone(), m.external_fns.get(&c.func).cloned(), over))
+    };
+    if call(from).is_none() || call(from) != call(to) {
+        return false;
+    }
+    to.inputs.retain(|(m, _), _| *m != mid);
+    for ((m, at), v) in from.inputs.iter().filter(|((m, _), _)| *m == mid) {
+        if at.dims.values().all(|i| to.items.contains_key(i)) {
+            to.inputs.insert((*m, at.clone()), v.clone());
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -382,8 +441,7 @@ mod tests {
         drop(store);
 
         let state = app_state(path.to_str().unwrap());
-        let mut last_run = HashMap::new();
-        let refreshed = tick_once(&state, &Allowlist::default(), &mut last_run, Instant::now())
+        let refreshed = tick_once(&state, &Allowlist::default(), &mut Runs::default(), 0)
             .await
             .expect("a no-op tick must not error");
         assert!(refreshed.is_empty());
@@ -427,6 +485,164 @@ mod tests {
         handle.abort();
     }
 
+    /// A store with [`call_model`]'s H calling a Wasm function that fails
+    /// with `body`, and `Good` (201) one that doubles; and the allowlist.
+    fn failing_model(tag: &str, body: &str) -> (std::path::PathBuf, Allowlist) {
+        let mut m = call_model(RefreshPolicy::OnLoad);
+        let mut good = m.measures[&MeasureId(200)].clone();
+        (good.id, good.name) = (MeasureId(201), Name("Good".into()));
+        m.add_measure(good);
+        let twice = "wat:(module (func (export \"improv_call\") (param f64) (result f64) \
+                     local.get 0 local.get 0 f64.add))";
+        for (id, name, body) in [(200, "double", body), (201, "twice", twice)] {
+            let mut f = m.external_fns["double"].clone();
+            (f.name, f.language, f.body) = (name.into(), Language::Wasm, body.into());
+            m.external_fns.insert(name.into(), f);
+            let mut call = m.external_calls[&MeasureId(200)].clone();
+            call.func = name.into();
+            m.external_calls.insert(MeasureId(id), call);
+        }
+        let path = temp_db_path(tag);
+        Store::open(path.to_str().unwrap())
+            .unwrap()
+            .save_model(&m)
+            .unwrap();
+        let listed = m.external_fns.values().map(|f| fn_digest(&f.name, &f.body));
+        (path, Arc::new(listed.collect()))
+    }
+
+    fn stored(path: &std::path::Path, m: u32) -> Option<Value> {
+        let mut store = Store::open(path.to_str().unwrap()).unwrap();
+        let at = improv_core_model::Coordinate::from_pairs([(CategoryId(2), ItemId(20))]);
+        store
+            .load_model()
+            .unwrap()
+            .input(MeasureId(m), &at)
+            .cloned()
+    }
+
+    /// A refresh that fails is in the status until it succeeds, does not
+    /// stop the others, and is tried again after a minute, not every tick.
+    #[tokio::test]
+    async fn a_failing_refresh_is_reported_and_waits_a_minute() {
+        let (path, allow) = failing_model("failing", "wat:(module)");
+        let state = app_state(path.to_str().unwrap());
+        let mut runs = Runs::default();
+        let tried = |runs: &Runs| runs.failed.get(&MeasureId(200)).map(|(at, _)| *at);
+        for (now, refreshed, last_try) in [
+            (0, vec![201], 0),
+            (5, vec![], 0),
+            (59, vec![], 0),
+            (60, vec![], 60),
+        ] {
+            let got = tick_once(&state, &allow, &mut runs, now).await.unwrap();
+            assert_eq!(got.iter().map(|m| m.0).collect::<Vec<_>>(), refreshed);
+            assert_eq!(tried(&runs), Some(last_try), "at {now} s");
+            let error = runs.error().unwrap();
+            assert!(
+                error.starts_with("measure 200: ") && error.contains("improv_call"),
+                "{error}"
+            );
+        }
+        assert_eq!(stored(&path, 201), Some(Value::Number(6.0)));
+
+        // The status route has it too.
+        let status: SharedStatus = Default::default();
+        let state = Arc::new(AppState::new(
+            path.to_str().unwrap().into(),
+            crate::Auth::Disabled,
+            Some(status.clone()),
+        ));
+        let handle = spawn_scheduler(state.clone(), Duration::from_millis(20), status, allow);
+        let mut said = serde_json::Value::Null;
+        for _ in 0..500 {
+            use tower::util::ServiceExt;
+            let get = axum::http::Request::get("/v1/scheduler/status");
+            let get = get.body(axum::body::Body::empty()).unwrap();
+            let resp = crate::app(state.clone()).oneshot(get).await.unwrap();
+            said = crate::tests::body_json(resp).await["last_error"].clone();
+            if !said.is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        handle.abort();
+        assert!(said.to_string().contains("measure 200: "), "{said}");
+
+        // Mended, it is refreshed, and the error is gone.
+        let mut store = Store::open(path.to_str().unwrap()).unwrap();
+        let mut m = store.load_model().unwrap();
+        m.external_calls.get_mut(&MeasureId(200)).unwrap().func = "twice".into();
+        store.save_model(&m).unwrap();
+        let f = &m.external_fns["twice"];
+        let allow = Arc::new(HashSet::from([fn_digest(&f.name, &f.body)]));
+        let state = app_state(path.to_str().unwrap());
+        let got = tick_once(&state, &allow, &mut runs, 120).await.unwrap();
+        assert_eq!((got, runs.error()), (vec![MeasureId(200)], None));
+    }
+
+    /// Edits go through while a function runs, up to its time limit, and the
+    /// refresh that ends after them keeps them.
+    #[tokio::test]
+    async fn edits_do_not_wait_for_a_running_function() {
+        use tower::util::ServiceExt;
+        let endless = "wat:(module (func (export \"improv_call\") (param f64) (result f64) \
+                       (loop br 0) f64.const 0))";
+        let (path, allow) = failing_model("endless", endless);
+        let state = app_state(path.to_str().unwrap());
+        let (st, al) = (state.clone(), allow.clone());
+        let tick = tokio::spawn(async move {
+            let mut runs = Runs::default();
+            let got = tick_once(&st, &al, &mut runs, 0).await.unwrap();
+            (got, runs.error())
+        });
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        for v in [4.0, 5.0] {
+            let body = serde_json::json!({"coord": {"dims": {"2": 20}}, "value": v});
+            let post = axum::http::Request::post("/v1/measures/100/cells")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let resp = crate::app(state.clone()).oneshot(post).await.unwrap();
+            assert_eq!(resp.status(), 200);
+        }
+        assert!(!tick.is_finished(), "the edits waited for the function");
+        let (got, error) = tick.await.unwrap();
+        assert_eq!(got, [MeasureId(201)]);
+        assert!(error.unwrap().starts_with("measure 200: "));
+        // What it was refreshed from is what it was when the tick began.
+        assert_eq!(stored(&path, 201), Some(Value::Number(6.0)));
+        assert_eq!(stored(&path, 100), Some(Value::Number(5.0)));
+    }
+
+    /// What a refresh found is dropped for a measure that is another one by
+    /// the time it is saved, and for an item that is gone.
+    #[test]
+    fn a_refresh_is_carried_over_only_to_the_same_call() {
+        let mut from = call_model(RefreshPolicy::OnLoad);
+        let h = MeasureId(200);
+        let at = improv_core_model::Coordinate::from_pairs([(CategoryId(2), ItemId(20))]);
+        from.set_input(h, at.clone(), Value::Number(6.0));
+        let changed = |f: fn(&mut Model)| {
+            let mut to = call_model(RefreshPolicy::OnLoad);
+            f(&mut to);
+            let carried = carry_over(&from, &mut to, MeasureId(200));
+            (carried, to.input(MeasureId(200), &at).cloned())
+        };
+        let six = Some(Value::Number(6.0));
+        assert_eq!(changed(|_| ()), (true, six));
+        let gone = changed(|m| drop(m.items.remove(&ItemId(20))));
+        assert_eq!(gone, (true, None));
+        for f in [
+            (|m| drop(m.external_calls.remove(&MeasureId(200)))) as fn(&mut Model),
+            |m| drop(m.measures.remove(&MeasureId(200))),
+            |m| m.external_fns.get_mut("double").unwrap().body = "result = 1".into(),
+            |m| m.measures.get_mut(&MeasureId(200)).unwrap().categories = vec![],
+        ] {
+            assert_eq!(changed(f), (false, None));
+        }
+    }
+
     // S1: an unlisted function never runs, even when it is due.
     #[tokio::test]
     async fn unlisted_function_is_skipped() {
@@ -437,7 +653,7 @@ mod tests {
             .unwrap();
         let state = app_state(path.to_str().unwrap());
         let other: Allowlist = Arc::new(HashSet::from([fn_digest("double", "evil")]));
-        let refreshed = tick_once(&state, &other, &mut HashMap::new(), Instant::now())
+        let refreshed = tick_once(&state, &other, &mut Runs::default(), 0)
             .await
             .unwrap();
         assert!(refreshed.is_empty(), "unlisted function must be skipped");

@@ -509,7 +509,7 @@ The session's last undone change.
 
 | Status | Response |
 | --- | --- |
-| 200 | `enabled` false, or the tick period and the last tick's outcome. Body: `{"properties":{"enabled":{"type":"boolean"},"last_error":{"type":["string","null"]},"last_tick_refreshed":{"items":{"type":"integer"},"type":"array"},"tick_secs":{"type":"integer"}},"required":["enabled"],"type":"object"}`. |
+| 200 | `enabled` false, or the tick period and the last tick's outcome. Body: `{"properties":{"enabled":{"type":"boolean"},"last_error":{"description":"Why the last tick failed, or each measure whose refresh fails and why, until it succeeds.","type":["string","null"]},"last_tick_refreshed":{"items":{"type":"integer"},"type":"array"},"tick_secs":{"type":"integer"}},"required":["enabled"],"type":"object"}`. |
 | 401 | No token, or an unknown one. Body: [Error](#error). |
 | 429 | The caller is over IMPROV_RATE_LIMIT requests a minute. Body: [Error](#error). |
 

@@ -272,7 +272,9 @@ that has `USAGE` on schema `improv`, `SELECT` on its tables, and
   know the model loads.
 - **Scheduler:** `GET /scheduler/status` (token required) returns
   `{"enabled", "tick_secs", "last_tick_refreshed", "last_error"}` when
-  `IMPROV_SCHEDULER=1`. Alert on a non-null `last_error`.
+  `IMPROV_SCHEDULER=1`. Alert on a non-null `last_error`: the store cannot
+  be read or written, or a measure's refresh fails. It stays until that
+  measure is refreshed, which is tried once a minute.
 - **Logs:** plain lines on stderr, with no timestamps, so capture stderr
   with your supervisor (systemd's journal adds the time):
 

@@ -535,5 +535,12 @@ the function name, a NUL byte and the body:
 printf '%s\0%s' double 'result = args[0] * 2' | sha256sum
 ```
 
+A refresh that fails (an error, or more than 5 seconds for one cell) leaves
+the measure's cells as they were and does not stop the others.  It is tried
+again after a minute.  Until it succeeds, `last_error` in
+`GET /v1/scheduler/status` names the measure and says why, and so does the
+log.  Edits do not wait for a running function; the cells it computes are
+those for the values its arguments had when it started.
+
 Scheduler refreshes always run in the `Restricted` sandbox, whatever the
 function's `pure` flag says.

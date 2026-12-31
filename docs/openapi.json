@@ -211,7 +211,10 @@
                     "enabled": { "type": "boolean" },
                     "tick_secs": { "type": "integer" },
                     "last_tick_refreshed": { "type": "array", "items": { "type": "integer" } },
-                    "last_error": { "type": ["string", "null"] }
+                    "last_error": {
+                      "type": ["string", "null"],
+                      "description": "Why the last tick failed, or each measure whose refresh fails and why, until it succeeds."
+                    }
                   }
                 }
               }
