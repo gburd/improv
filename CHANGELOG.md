@@ -264,6 +264,12 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Item names with a comma or a space can be named** in the CLI's `--at`
   (`--at 'Customer=Smith, J'`) and in an `improv stream` line (`Price 15
   Region=North America`). Both were refused.
+- **`improv-tui https://...` scrolls.** The grid always showed the first
+  rows and columns, so past the first screen the cursor, and every edit, was
+  on a cell that was not on screen. The grid now follows the cursor, and the
+  status box names the cell and its value. An edit also stays on the cell it
+  was started on: when another program added or removed an item meanwhile,
+  Enter wrote it to a neighbouring cell.
 - **A broken formula no longer locks a model in the TUI, and an import may
   not break one.** An import can give a measure another type or other
   categories, and a formula that reads it may then not build; `improv-tui`

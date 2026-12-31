@@ -18,13 +18,14 @@ use improv_client::wire::{
 };
 use improv_core_model::{Locale, Model};
 use ratatui::backend::Backend;
-use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph, Row, Table};
 use ratatui::{Frame, Terminal};
 
 use crate::edit::LineEdit;
+use crate::ui;
 
 /// What a sent request was for.
 enum Pending {
@@ -46,9 +47,12 @@ pub struct Served<S: ModelService> {
     cache: Cache,
     sheet: Option<Sheet>,
     cursor: (usize, usize),
+    /// The first row and column on screen: the last drawing's.
+    scroll: (usize, usize),
     pending: BTreeMap<u64, Pending>,
     pub status: String,
-    edit: Option<LineEdit>,
+    /// The cell being edited, a measure's coordinate, and its new text.
+    edit: Option<(u32, At, LineEdit)>,
     /// Asking for the token (it is typed here, shown as `*`).
     token: Option<LineEdit>,
     locale: Locale,
@@ -72,6 +76,7 @@ impl<S: ModelService> Served<S> {
             cache: Cache::default(),
             sheet: None,
             cursor: (0, 0),
+            scroll: (0, 0),
             pending: BTreeMap::new(),
             status: String::new(),
             edit: None,
@@ -150,8 +155,10 @@ impl<S: ModelService> Served<S> {
         }
     }
 
-    /// A new structure: stay on the measure when it is still there.
+    /// A new structure: stay on the measure, and on the cell, when they are
+    /// still there.
     fn adopt(&mut self, s: Structure) {
+        let was_on = self.at_cursor();
         self.model = s.to_model();
         let keep = self.sheet.take();
         self.structure = s;
@@ -170,6 +177,16 @@ impl<S: ModelService> Served<S> {
         });
         if self.status.is_empty() {
             self.status = "ready".into();
+        }
+        // An item gone above the cursor moves the rows, not what is selected.
+        let (rows, cols) = self.axes();
+        if let Some(at) = was_on {
+            let find = |axis: &[At]| {
+                axis.iter()
+                    .position(|t| t.iter().all(|item| at.contains(item)))
+            };
+            self.cursor.0 = find(&rows).unwrap_or(self.cursor.0);
+            self.cursor.1 = find(&cols).unwrap_or(self.cursor.1);
         }
         self.clamp();
     }
@@ -249,12 +266,12 @@ impl<S: ModelService> Served<S> {
             }
             return;
         }
-        if let Some(e) = &mut self.edit {
+        if let Some((_, _, e)) = &mut self.edit {
             match k.code {
                 KeyCode::Enter => {
-                    let text = std::mem::take(&mut e.text);
-                    self.edit = None;
-                    self.commit(&text);
+                    if let Some((m, at, e)) = self.edit.take() {
+                        self.commit(m, at, &e.text);
+                    }
                 }
                 KeyCode::Esc => self.edit = None,
                 code => drop(e.key(code)),
@@ -332,17 +349,21 @@ impl<S: ModelService> Served<S> {
             return;
         }
         let Some(at) = self.at_cursor() else { return };
-        self.edit = Some(match (typed, self.cache.get(m.id, &at)) {
+        let line = match (typed, self.cache.get(m.id, &at)) {
             (true, _) => seed.into(),
             (false, Cell::Value(v)) => LineEdit::replacing(v.typed()),
             (false, _) => LineEdit::default(),
-        });
+        };
+        self.edit = Some((m.id, at, line));
     }
 
-    /// Send the edit; the cell shows it at once, and the server's answer
-    /// (with what it recalculated) follows on the change stream.
-    fn commit(&mut self, text: &str) {
-        let (Some(m), Some(at)) = (self.measure().cloned(), self.at_cursor()) else {
+    /// Send the edit of measure `m`'s cell `at`, which is where it began: the
+    /// rows may have changed under the cursor since. The cell shows it at
+    /// once, and the server's answer (with what it recalculated) follows on
+    /// the change stream.
+    fn commit(&mut self, m: u32, at: At, text: &str) {
+        let Some(m) = self.structure.measure(m).cloned() else {
+            self.status = "not saved: another program deleted the measure".into();
             return;
         };
         let text = text.trim();
@@ -371,7 +392,7 @@ impl<S: ModelService> Served<S> {
     }
 
     /// The status box's lines, then the grid.
-    pub fn render(&self, f: &mut Frame) {
+    pub fn render(&mut self, f: &mut Frame) {
         let mut lines = vec![];
         let live = if self.svc.live() {
             "live"
@@ -389,7 +410,11 @@ impl<S: ModelService> Served<S> {
                     true => "",
                     false => ", read only",
                 };
-                lines.push(Line::from(format!("{} [{kind}{ro}]   {live}", m.name)));
+                lines.push(Line::from(format!(
+                    "{} [{kind}{ro}]   {live}   {}",
+                    m.name,
+                    self.cell_line(m)
+                )));
                 if let Some(fx) = &m.formula {
                     lines.push(Line::from(format!("{} = {fx}", m.name)));
                 }
@@ -401,7 +426,7 @@ impl<S: ModelService> Served<S> {
                 "token> {}",
                 "*".repeat(t.text.chars().count())
             )));
-        } else if let Some(e) = &self.edit {
+        } else if let Some((_, _, e)) = &self.edit {
             lines.push(Line::from(format!("edit> {}", e.text)));
         }
         if !self.status.is_empty() {
@@ -439,47 +464,75 @@ impl<S: ModelService> Served<S> {
             Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
             chunks[0],
         );
-        f.render_widget(self.table(), chunks[1]);
+        let table = self.table(chunks[1]);
+        f.render_widget(table, chunks[1]);
     }
 
-    fn table(&self) -> Table<'_> {
+    /// The names of the items of a row's or a column's tuple.
+    fn label(&self, tuple: &[(u32, u32)]) -> String {
+        let name = |(c, i): &(u32, u32)| {
+            (self.structure.category(*c))
+                .and_then(|k| k.items.iter().find(|x| x.id == *i))
+                .map_or("", |x| x.name.as_str())
+        };
+        tuple.iter().map(name).collect::<Vec<_>>().join(" ")
+    }
+
+    /// A cell of `m` as the grid shows it.
+    fn text(&self, m: &improv_client::wire::MeasureOut, at: &At) -> String {
+        match self.cache.get(m.id, at) {
+            Cell::Value(v) => v.shown(m.format.as_ref(), &self.locale),
+            Cell::Blank => String::new(),
+            Cell::NotLoaded => "\u{2026}".into(),
+        }
+    }
+
+    /// `cell [2025, WidgetA] = 10`: the cell under the cursor, by name.
+    fn cell_line(&self, m: &improv_client::wire::MeasureOut) -> String {
+        let (rows, cols) = self.axes();
+        let label = |axis: &[At], i: usize| axis.get(i).map_or(String::new(), |t| self.label(t));
+        format!(
+            "cell [{}, {}] = {}",
+            label(&rows, self.cursor.0),
+            label(&cols, self.cursor.1),
+            self.at_cursor()
+                .map_or(String::new(), |at| self.text(m, &at)),
+        )
+    }
+
+    /// The rows and columns that fit `area`, scrolled as little as keeps the
+    /// cursor's among them.
+    fn table(&mut self, area: Rect) -> Table<'static> {
+        const LABEL_W: u16 = 16;
+        const COL_W: u16 = 12;
         let block = Block::default().borders(Borders::ALL).title(" Improv ");
+        let (rows, cols) = self.axes();
+        // Inside the border, less the header row and the row labels.
+        let height = usize::from(area.height.saturating_sub(3)).max(1);
+        let width = area.width.saturating_sub(2 + LABEL_W);
+        let widths = vec![COL_W; cols.len()];
+        let top = ui::scroll(self.scroll.0, self.cursor.0, height);
+        let (left, shown) = ui::scroll_columns(self.scroll.1, self.cursor.1, &widths, width);
+        self.scroll = (top, left);
+
         let (Some(sh), Some(m)) = (&self.sheet, self.measure()) else {
             return Table::new(Vec::<Row>::new(), [Constraint::Min(1)]).block(block);
         };
         let st = &self.structure;
-        let name = |c: u32, i: u32| {
-            st.category(c)
-                .and_then(|k| k.items.iter().find(|x| x.id == i))
-                .map_or_else(String::new, |x| x.name.clone())
-        };
-        let label = |t: &[(u32, u32)]| {
-            t.iter()
-                .map(|(c, i)| name(*c, *i))
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let (rows, cols) = self.axes();
-        let corner = sh
-            .rows()
-            .first()
+        let corner = (sh.rows().first())
             .and_then(|c| st.category(*c))
             .map_or_else(String::new, |k| k.name.clone());
-        let mut head = vec![corner];
-        head.extend(cols.iter().map(|c| label(c)));
+        let bold = Style::default().add_modifier(Modifier::BOLD);
         let sel = Style::default()
             .bg(Color::Blue)
             .fg(Color::White)
             .add_modifier(Modifier::BOLD | Modifier::REVERSED);
-        let body = rows.iter().enumerate().map(|(ri, r)| {
-            let mut cells = vec![ratatui::widgets::Cell::from(label(r))
-                .style(Style::default().add_modifier(Modifier::BOLD))];
-            for (ci, c) in cols.iter().enumerate() {
-                let text = match self.cache.get(m.id, &sh.at(st, r, c)) {
-                    Cell::Value(v) => v.shown(m.format.as_ref(), &self.locale),
-                    Cell::Blank => String::new(),
-                    Cell::NotLoaded => "…".into(),
-                };
+        let mut head = vec![corner];
+        head.extend(cols[left..left + shown].iter().map(|c| self.label(c)));
+        let body = (top..rows.len().min(top + height)).map(|ri| {
+            let mut cells = vec![ratatui::widgets::Cell::from(self.label(&rows[ri])).style(bold)];
+            for (ci, col) in cols.iter().enumerate().skip(left).take(shown) {
+                let text = self.text(m, &sh.at(st, &rows[ri], col));
                 let cell = ratatui::widgets::Cell::from(text);
                 cells.push(match (ri, ci) == self.cursor {
                     true => cell.style(sel),
@@ -488,13 +541,14 @@ impl<S: ModelService> Served<S> {
             }
             Row::new(cells)
         });
-        let widths: Vec<Constraint> = std::iter::once(Constraint::Length(16))
-            .chain(cols.iter().map(|_| Constraint::Length(12)))
-            .collect();
-        Table::new(body, widths)
-            .header(Row::new(head).style(Style::default().add_modifier(Modifier::BOLD)))
-            .block(block)
-            .column_spacing(1)
+        let widths = std::iter::once(LABEL_W).chain(widths.into_iter().take(shown));
+        Table::new(
+            body.collect::<Vec<_>>(),
+            widths.map(Constraint::Length).collect::<Vec<_>>(),
+        )
+        .header(Row::new(head).style(bold))
+        .block(block)
+        .column_spacing(ui::SPACING)
     }
 }
 
@@ -806,6 +860,111 @@ mod tests {
         assert!(screen.contains("reloaded"), "{screen}");
         let _ = run_keys(&mut app, vec![key(KeyCode::Esc), key(KeyCode::Char('q'))]);
         assert!(app.quit);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// City (60 items) x Month (12), no policies: V = city number at month 0.
+    fn wide() -> Model {
+        let mut m = Model::new();
+        let (city, month) = (CategoryId(1), CategoryId(2));
+        m.add_category(city, "City");
+        m.add_category(month, "Month");
+        (0..60).for_each(|i| m.add_item(ItemId(100 + i), city, format!("city{i:03}")));
+        (0..12).for_each(|i| m.add_item(ItemId(200 + i), month, format!("month{i:02}")));
+        m.add_measure(Measure {
+            id: MeasureId(1),
+            name: Name("V".into()),
+            value_type: ValueType::Number,
+            categories: vec![city, month],
+            kind: MeasureKind::Input,
+            description: None,
+            format: None,
+        });
+        for i in 0..60 {
+            m.set_input(MeasureId(1), cell(i, 0), Value::Number(f64::from(i)));
+        }
+        m
+    }
+
+    /// The cell of city `i` and month `j` in [`wide`].
+    fn cell(i: u32, j: u32) -> Coordinate {
+        Coordinate::from_pairs([
+            (CategoryId(1), ItemId(100 + i)),
+            (CategoryId(2), ItemId(200 + j)),
+        ])
+    }
+
+    fn open_wide(tag: &str) -> (App, std::path::PathBuf) {
+        let path =
+            std::env::temp_dir().join(format!("improv-tui-served-{tag}-{}.db", std::process::id()));
+        let p = path.to_str().unwrap();
+        let mut s = improv_store::Store::open(p).unwrap();
+        s.save_model(&wide()).unwrap();
+        drop(s);
+        let a = improv_service::authority::Authority::open(p).unwrap();
+        let svc = improv_service::local::Local::new(a, improv_policy::Principal::user("me"));
+        let mut app = Served::new(svc, "https://improv.test".into(), Some(String::new()));
+        app.locale = Locale::en();
+        let _ = run_keys(&mut app, vec![]);
+        (app, path)
+    }
+
+    fn stored(path: &std::path::Path) -> Model {
+        let mut s = improv_store::Store::open(path.to_str().unwrap()).unwrap();
+        s.load_model().unwrap()
+    }
+
+    /// The grid scrolls with the cursor, down and right, and the status box
+    /// names the cell: what is edited is on screen.
+    #[test]
+    fn the_grid_follows_the_cursor() {
+        let (mut app, path) = open_wide("scroll");
+        let screen = run_keys(&mut app, vec![key(KeyCode::Down); 40]).join("\n");
+        assert!(
+            screen.contains("city040 "),
+            "the row is on screen: {screen}"
+        );
+        assert!(!screen.contains("city000 "), "the first is not: {screen}");
+        assert!(screen.contains("cell [city040, month00] = 40"), "{screen}");
+        let screen = run_keys(&mut app, vec![key(KeyCode::Right); 11]).join("\n");
+        assert!(screen.contains("month11 "), "{screen}");
+        assert!(!screen.contains("month00 "), "{screen}");
+        let mut ev = chars("5");
+        ev.push(key(KeyCode::Enter));
+        let _ = run_keys(&mut app, ev);
+        let m = stored(&path);
+        assert_eq!(
+            m.input(MeasureId(1), &cell(40, 11)),
+            Some(&Value::Number(5.0))
+        );
+        let screen = run_keys(&mut app, vec![key(KeyCode::Up); 40]).join("\n");
+        assert!(screen.contains("city000 "), "and back up: {screen}");
+        std::fs::remove_file(path).ok();
+    }
+
+    /// An edit belongs to the cell it was started on, also when another
+    /// program changes the rows under it; the cursor stays on that cell.
+    #[test]
+    fn an_edit_stays_on_its_cell_when_the_rows_change() {
+        let (mut app, path) = open_wide("moved");
+        let _ = run_keys(&mut app, vec![key(KeyCode::Down), key(KeyCode::Down)]);
+        let _ = run_keys(&mut app, chars("77"));
+        let mut s = improv_store::Store::open(path.to_str().unwrap()).unwrap();
+        let mut m = s.load_model().unwrap();
+        m.items.remove(&ItemId(100));
+        let city = m.categories.get_mut(&CategoryId(1)).unwrap();
+        city.items.retain(|i| i.0 != 100);
+        m.inputs.remove(&(MeasureId(1), cell(0, 0)));
+        s.save_model(&m).unwrap();
+        drop(s);
+        let _ = run_keys(&mut app, vec![]);
+        let _ = run_keys(&mut app, vec![key(KeyCode::Enter)]);
+        let m = stored(&path);
+        let at = |i| m.input(MeasureId(1), &cell(i, 0)).cloned();
+        assert_eq!(at(2), Some(Value::Number(77.0)), "city002, where it began");
+        assert_eq!(at(3), Some(Value::Number(3.0)));
+        let screen = run_keys(&mut app, vec![]).join("\n");
+        assert!(screen.contains("cell [city002, month00] = 77"), "{screen}");
         std::fs::remove_file(path).ok();
     }
 }

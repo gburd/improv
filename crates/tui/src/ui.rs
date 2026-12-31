@@ -341,7 +341,7 @@ fn signature_line(e: &LineEdit) -> Option<Line<'static>> {
 /// Row-label column width, data column width, and inter-column spacing.
 const LABEL_W: u16 = 14;
 const COL_W: u16 = 12;
-const SPACING: u16 = 1;
+pub const SPACING: u16 = 1;
 /// The widest a data column grows to fit its values (H1-3).
 const MAX_COL_W: u16 = 20;
 
@@ -380,9 +380,19 @@ fn fit_number(s: &str, w: usize) -> String {
     "#".repeat(w)
 }
 
+/// The first visible column, and how many fit in `room`, after scrolling
+/// minimally from `prev` so that column `cursor` of `widths` is among them.
+pub fn scroll_columns(prev: usize, cursor: usize, widths: &[u16], room: u16) -> (usize, usize) {
+    let mut first = prev.min(cursor).min(widths.len());
+    while first < cursor && cursor >= first + fitting(&widths[first..], room) {
+        first += 1;
+    }
+    (first, fitting(&widths[first..], room))
+}
+
 /// First visible index after scrolling minimally from `prev` so `cursor`
 /// lies in a window of `vis` entries.
-fn scroll(prev: usize, cursor: usize, vis: usize) -> usize {
+pub fn scroll(prev: usize, cursor: usize, vis: usize) -> usize {
     if cursor < prev {
         cursor
     } else if cursor >= prev + vis {
@@ -493,11 +503,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         .collect();
     // Scroll the columns minimally so the cursor's is in the window.
     let prev = app.grid_geom.as_ref().map_or((0, 0), |g| (g.row0, g.col0));
-    let mut col0 = prev.1.min(app.cursor_col).min(widths.len());
-    while col0 < app.cursor_col && app.cursor_col >= col0 + fitting(&widths[col0..], room) {
-        col0 += 1;
-    }
-    let shown = fitting(&widths[col0..], room);
+    let (col0, shown) = scroll_columns(prev.1, app.cursor_col, &widths, room);
     let geom = GridGeom {
         x0: area.x + 1 + LABEL_W + SPACING,
         y0: area.y + 2,
