@@ -2242,6 +2242,31 @@ fn a_formula_cannot_read_a_hidden_measure() {
     a.serve(&root(), "r", define("All = Salary")).unwrap();
 }
 
+/// The formulas that read a redefined one take its new categories, a hidden
+/// one too. One that would break refuses the change, and is named only to
+/// those who may see it.
+#[test]
+fn readers_of_a_redefined_formula_take_its_new_shape() {
+    let mut a = cedar_over(&layoff_model(), &hidden_from_ann(103));
+    let shape = |a: &Authority, m: u32| a.model().measures[&MeasureId(m)].categories.clone();
+    assert_eq!(shape(&a, 103).len(), 2);
+    a.serve(&ann(), "s", define("Revenue = SUM(Quantity OVER Time)"))
+        .unwrap();
+    // LayoffPlan reads Revenue, and Shown reads LayoffPlan.
+    for m in [102, 103, 104] {
+        assert_eq!(shape(&a, m), [CategoryId(2)], "{m}");
+    }
+    for (who, session, named) in [(root(), "r", true), (ann(), "s", false)] {
+        let r = a
+            .serve(&who, session, define("Revenue = Quantity > 60"))
+            .unwrap_err();
+        assert_eq!(r.status, 400);
+        let names_it = r.body.error.contains("LayoffPlan");
+        assert_eq!(names_it, named, "{}", r.body.error);
+    }
+    assert_eq!(shape(&a, 102), [CategoryId(2)]);
+}
+
 /// No refusal names a hidden measure: not a hint for a typo, not the
 /// readers that keep a measure from being deleted, not a cycle.
 #[test]

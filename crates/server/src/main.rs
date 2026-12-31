@@ -298,29 +298,6 @@ impl AuditLog {
     }
 }
 
-/// The model as the audit log names it: the path, or the URL without a
-/// password (`user:pw@` or a `password=` parameter).
-fn model_label(db: &str) -> String {
-    let Some((scheme, rest)) = db.split_once("://") else {
-        return db.to_string();
-    };
-    let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let authority = match authority.rsplit_once('@') {
-        Some((user, host)) => format!("{}@{host}", user.split(':').next().unwrap_or("")),
-        None => authority.to_string(),
-    };
-    let query: Vec<&str> = query
-        .split('&')
-        .filter(|p| !p.is_empty() && !p.starts_with("password="))
-        .collect();
-    let query = match query.is_empty() {
-        true => String::new(),
-        false => format!("?{}", query.join("&")),
-    };
-    format!("{scheme}://{authority}{path}{query}")
-}
-
 /// Read a number from the environment, or `default` when unset.
 fn env_num<T: std::str::FromStr>(
     get: &impl Fn(&str) -> Option<String>,
@@ -458,7 +435,7 @@ impl AppState {
         let policy =
             improv_service::cedar::CedarPolicy::new(&db_path, improv_policy::Channel::Server);
         AppState {
-            model_label: model_label(&db_path),
+            model_label: improv_store::model_label(&db_path),
             policy,
             older: std::sync::Mutex::new(Older {
                 kept: Kept::new(&db_path),
@@ -3469,26 +3446,6 @@ pub(crate) mod tests {
             .err()
             .unwrap();
         assert!(e.contains("cannot open"), "{e}");
-    }
-
-    #[test]
-    fn model_label_hides_passwords() {
-        for (db, want) in [
-            ("model.db", "model.db"),
-            ("postgres://u:pw@h/d?model=m", "postgres://u@h/d?model=m"),
-            (
-                "postgres://u@h/d?password=pw&model=m",
-                "postgres://u@h/d?model=m",
-            ),
-            ("postgresql://h/d?password=pw", "postgresql://h/d"),
-            ("postgres://u:p@w@h", "postgres://u@h"),
-            (
-                "duckdb:/srv/m.duckdb?model=m",
-                "duckdb:/srv/m.duckdb?model=m",
-            ),
-        ] {
-            assert_eq!(model_label(db), want, "{db}");
-        }
     }
 
     // Every route's scope, through both the /v1 path and the alias.

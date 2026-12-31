@@ -315,7 +315,10 @@ impl Authority {
         self.snapshot = Snapshot::default();
         match build_engine(&self.model) {
             Ok((engine, snap)) => (self.engine, self.snapshot) = (engine, snap),
-            Err(e) => eprintln!("{}: the formulas do not build: {e}", self.target),
+            Err(e) => eprintln!(
+                "{}: the formulas do not build: {e}",
+                improv_store::model_label(&self.target)
+            ),
         }
         Ok(())
     }
@@ -1331,14 +1334,9 @@ impl Authority {
                 return Err(Refusal::bad(e));
             }
             let x = c.measures.get_mut(&mid).expect("visible");
-            x.kind = MeasureKind::Derived(formula.clone());
-            let name = x.name.0.clone();
-            let (value_type, cats) =
-                improv_engine::compiler::derived_shape(&c, mid, &name, &formula)
-                    .map_err(|e| build_error(&g, text, e.to_string()))?;
-            let x = c.measures.get_mut(&mid).expect("visible");
-            x.value_type = value_type;
-            x.categories = cats;
+            x.kind = MeasureKind::Derived(formula);
+            // Its new type and categories, and those of what reads it.
+            improv_engine::compiler::reshape(&mut c, mid).map_err(|e| build_error(&g, text, e))?;
             check_builds(&c).map_err(|e| build_error(&g, text, e))?;
             said.push("formula changed".into());
         }
@@ -1612,30 +1610,10 @@ fn check_builds(m: &Model) -> Result<(), String> {
 /// A live engine over `m`'s enabled derived measures (a formula the
 /// desktop GUI disabled computes nothing), or none when there are none.
 fn build_engine(m: &Model) -> Result<(Option<Engine>, Snapshot), String> {
-    const DISABLED: &str = "[improv:formula-disabled]";
-    let disabled = |x: &Measure| {
-        x.is_derived()
-            && x.description
-                .as_deref()
-                .is_some_and(|d| d == DISABLED || d.starts_with(&format!("{DISABLED} ")))
-    };
-    let owned;
-    let m = if m.measures.values().any(disabled) {
-        let mut c = m.clone();
-        for x in c.measures.values_mut() {
-            if disabled(x) {
-                x.kind = MeasureKind::Input;
-            }
-        }
-        owned = c;
-        &owned
-    } else {
-        m
-    };
     let derived: Vec<MeasureId> = m
         .measures
         .values()
-        .filter(|x| x.is_derived())
+        .filter(|x| x.is_derived() && !x.formula_disabled())
         .map(|x| x.id)
         .collect();
     if derived.is_empty() {

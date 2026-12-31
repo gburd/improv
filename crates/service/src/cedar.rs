@@ -122,7 +122,10 @@ impl Policy for CedarPolicy {
         let (version, policies) = match self.current() {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("policies of {}: {e}; every request is refused", self.target);
+                eprintln!(
+                    "policies of {}: {e}; every request is refused",
+                    improv_store::model_label(&self.target)
+                );
                 return Arc::new(Closed);
             }
         };
