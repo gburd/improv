@@ -224,6 +224,20 @@ the query. The handle remembers that closure, and its next save retracts
 only the closure's missing cells, so a partial model saves safely: cells of
 measures it never loaded stay as they are. A full load lifts the limit again.
 
+## Numbers that are not finite
+
+No store keeps a `NaN` or an infinity. Every save goes through
+`improv_store::Store`, which refuses one in a cell or a scenario it would
+write, naming it, and writes nothing. Until 0.15.1 one could be stored as
+null (JSON has no other way to write it), after which the model did not
+load. What such a model holds is read as follows:
+
+- a scenario override: left out;
+- a cell (null in `improv.cell`, `nan` or `inf` in a DuckDB file, or `NaN` or
+  `Infinity` in a bound float column of a Postgres table): the error value
+  `#NUM!`, so that formulas over it show the error too. Saves of other cells
+  leave it alone; give it a number or clear it to be rid of it.
+
 ## Importing rows
 
 The CSV and SQL imports (`import-csv`, `import-sql`, the CSV forms of the GUI,

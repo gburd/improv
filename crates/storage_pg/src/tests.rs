@@ -260,6 +260,54 @@ fn doubles_round_trip_exactly() {
         .unwrap();
 }
 
+/// A NaN or an infinity in a bound column, and an unbound cell that an
+/// earlier release saved as null, load as #NUM!. Other edits save around
+/// them, and each can be given a number.
+#[test]
+fn a_number_that_is_not_finite_loads_as_an_error_cell() {
+    let Some(url) = live("notfinite") else { return };
+    let table = format!("notfinite_{}", std::process::id());
+    let mut s = bound_model(&url, &table);
+    let mut m = s.load_model().unwrap();
+    m.add_measure(measure(103, "Loose", &[P], MeasureKind::Input));
+    let loose = (MeasureId(103), Coordinate::from_pairs([(P, ItemId(20))]));
+    m.inputs.insert(loose.clone(), Value::Number(1.0));
+    s.save_model(&m).unwrap();
+    client()
+        .batch_execute(&format!(
+            "UPDATE {table} SET price = 'NaN' WHERE quarter = 'Q1' AND product = 'Widget'; \
+             UPDATE {table} SET price = '-Infinity' WHERE quarter = 'Q2'; \
+             UPDATE improv.cell SET value = 'null' WHERE model_id = {}",
+            s.model_id
+        ))
+        .unwrap();
+    let mut m = s.load_model().unwrap();
+    let odd = [
+        loose,
+        (PRICE, at(&m, "Q1", "Widget")),
+        (PRICE, at(&m, "Q2", "Widget")),
+    ];
+    for k in &odd {
+        assert_eq!(
+            m.inputs[k],
+            Value::Error(ValueError::new(ValueErrorKind::Num)),
+            "{k:?}"
+        );
+    }
+    // A save of another cell leaves them alone, whole or incremental.
+    m.set_input(PRICE, at(&m, "Q1", "Gadget"), Value::Number(21.0));
+    s.save_model(&m).unwrap();
+    assert_eq!(s.load_model().unwrap(), m);
+    for k in &odd {
+        m.inputs.insert(k.clone(), Value::Number(5.0));
+        s.save_cells(&m, std::slice::from_ref(k)).unwrap();
+    }
+    assert_eq!(s.load_model().unwrap(), m);
+    client()
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .unwrap();
+}
+
 /// H1-22: a measure's number format round-trips in `improv.measure.format`
 /// (NULL for General) through save_model and save_changes. A value this
 /// release cannot read loads as General. A catalog without the column (an

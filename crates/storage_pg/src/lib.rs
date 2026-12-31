@@ -30,7 +30,7 @@
 use improv_core_model::{
     parse_stored_definition, parse_stored_expr, CategoryId, Coordinate, Definition, ExternalCall,
     ExternalFn, Formula, ItemId, Measure, MeasureId, MeasureKind, Model, Name, Scenario,
-    ScenarioId, SqlSource, Value, ValueType,
+    ScenarioId, SqlSource, Value, ValueError, ValueErrorKind, ValueType,
 };
 use postgres::{Client, GenericClient, IsolationLevel};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -307,6 +307,14 @@ fn json_to_value(vt: ValueType, j: &serde_json::Value) -> Result<Value> {
     use serde_json::Value as J;
     Ok(match (vt, j) {
         (ValueType::Number, J::Number(n)) => Value::Number(n.as_f64().unwrap_or(f64::NAN)),
+        // A NaN or an infinity, which JSON has no number for: a float
+        // column's is its name, and a cell saved before 0.15.1 is null. One
+        // such cell is an error to see and fix, not a model that won't open.
+        (ValueType::Number, j)
+            if j.is_null() || matches!(j.as_str(), Some("NaN" | "Infinity" | "-Infinity")) =>
+        {
+            Value::Error(ValueError::new(ValueErrorKind::Num))
+        }
         (ValueType::Enum, J::Number(n)) if n.as_u64().is_some_and(|n| n <= u32::MAX as u64) => {
             Value::Enum(n.as_u64().unwrap_or_default() as u32)
         }
@@ -874,8 +882,12 @@ fn write_bound(
         n.insert(b.value_col.clone(), json(*new)?);
         let mut x = serde_json::Map::from_iter([("n".to_string(), n.into())]);
         if base.is_some() {
-            let o = serde_json::Map::from_iter([(b.value_col.clone(), json(*old)?)]);
+            // Loaded as an error: a NaN or an infinity, whichever it is.
+            let odd = matches!(old, Some(Value::Error(_)));
+            let old = if odd { None } else { *old };
+            let o = serde_json::Map::from_iter([(b.value_col.clone(), json(old)?)]);
             x.insert("o".into(), o.into());
+            x.insert("odd".into(), odd.into());
         }
         xs.push(serde_json::Value::Object(x));
         labels.push(names.join(", "));
@@ -895,7 +907,11 @@ fn write_bound(
     );
     let guard = match base {
         Some(_) => {
-            format!("t.{v} IS NOT DISTINCT FROM (jsonb_populate_record(NULL::{t}, e.x->'o')).{v}")
+            format!(
+                "CASE WHEN (e.x->>'odd')::bool \
+                 THEN t.{v}::text IN ('NaN', 'Infinity', '-Infinity') ELSE t.{v} \
+                 IS NOT DISTINCT FROM (jsonb_populate_record(NULL::{t}, e.x->'o')).{v} END"
+            )
         }
         None => format!("t.{v} IS DISTINCT FROM n.{v}"),
     };

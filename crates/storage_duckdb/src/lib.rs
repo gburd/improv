@@ -37,7 +37,8 @@
 use duckdb::{params, types::Value as DValue, Connection, OptionalExt};
 use improv_core_model::{
     CategoryId, Coordinate, ExternalCall, ExternalFn, Formula, ItemId, Measure, MeasureId,
-    MeasureKind, Model, Name, Scenario, ScenarioId, SqlSource, Value, ValueType,
+    MeasureKind, Model, Name, Scenario, ScenarioId, SqlSource, Value, ValueError, ValueErrorKind,
+    ValueType,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -372,6 +373,8 @@ fn typed(v: &Value) -> Result<Typed> {
         Value::Boolean(b) => (None, Some(*b), None),
         Value::Text(s) => (None, None, Some(s.clone())),
         Value::DateTime(d) => (None, None, Some(d.to_rfc3339())),
+        // As `untyped` read it: a full save writes the cell back.
+        Value::Error(e) if e.kind == ValueErrorKind::Num => (Some(f64::NAN), None, None),
         Value::Error(e) => {
             return Err(StoreError::Integrity(format!(
                 "an error value cannot be stored as an input ({e:?})"
@@ -385,6 +388,11 @@ fn typed(v: &Value) -> Result<Typed> {
 fn untyped(vt: ValueType, (n, b, t): Typed) -> Result<Value> {
     Ok(match (n, b, t) {
         (Some(n), None, None) if vt == ValueType::Enum => Value::Enum(n as u32),
+        // 0.15.0 kept a NaN or an infinity. As an error the cell shows, and
+        // equals itself, so a save does not take it for changed each time.
+        (Some(n), None, None) if !n.is_finite() => {
+            Value::Error(ValueError::new(ValueErrorKind::Num))
+        }
         (Some(n), None, None) => Value::Number(n),
         (None, Some(b), None) => Value::Boolean(b),
         (None, None, Some(t)) if vt == ValueType::DateTime => {

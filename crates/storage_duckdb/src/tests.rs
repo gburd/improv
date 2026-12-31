@@ -366,6 +366,33 @@ fn incremental_saves_write_only_what_they_name() {
     assert_eq!(DuckModelStore::open(&t).unwrap().load_model().unwrap(), m4);
 }
 
+/// A NaN or an infinity that 0.15.0 stored loads as #NUM!, is kept by a full
+/// save, and can be given a number.
+#[test]
+fn a_number_that_is_not_finite_loads_as_an_error_cell() {
+    let d = dir("notfinite");
+    let t = target(&d, "plan");
+    let mut s = DuckModelStore::open(&t).unwrap();
+    let mut m = sample();
+    s.save_model(&m).unwrap();
+    let key = (MeasureId(100), at(10, 20));
+    assert!(m.inputs.contains_key(&key));
+    for odd in ["nan", "-inf"] {
+        let sql = "UPDATE improv.cell SET value_number = ?::DOUBLE \
+                   WHERE measure_id = 100 AND coord = ?";
+        let coord = serde_json::to_string(&key.1.dims).unwrap();
+        assert_eq!(s.conn.execute(sql, params![odd, coord]).unwrap(), 1);
+        m = s.load_model().unwrap();
+        let error = Value::Error(ValueError::new(ValueErrorKind::Num));
+        assert_eq!(m.inputs[&key], error, "{odd}");
+        s.save_model(&m).unwrap();
+        assert_eq!(s.load_model().unwrap(), m);
+    }
+    m.inputs.insert(key.clone(), Value::Number(5.0));
+    s.save_cells(&m, &[key]).unwrap();
+    assert_eq!(s.load_model().unwrap(), m);
+}
+
 #[test]
 fn partial_loads_save_only_their_closure() {
     let d = dir("partial");

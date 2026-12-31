@@ -9,7 +9,7 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, allow(unused_features))]
 
-use improv_core_model::{Coordinate, MeasureId, Model};
+use improv_core_model::{Coordinate, MeasureId, Model, Value};
 use improv_storage_mentat::ModelStore;
 pub use improv_storage_mentat::StoredPolicies;
 /// The most cells [`Store::save_changes`] writes from the named cells alone:
@@ -35,6 +35,9 @@ pub enum StoreError {
     /// `duckdb` feature, or a file that is not a model.
     #[error("{0}")]
     Unsupported(String),
+    /// The model holds a number no store can keep: a NaN or an infinity.
+    #[error("{0}")]
+    NotFinite(String),
     /// Another writer committed since this handle loaded (any backend).
     #[error("conflict: {0}")]
     Conflict(String),
@@ -116,6 +119,49 @@ pub fn model_label(target: &str) -> String {
     format!("{scheme}://{}", shown.map(|(_, c)| c).collect::<String>())
 }
 
+/// Refuse a NaN or an infinity in what a save is about to write: `cells`
+/// (`None`: every cell) and, with `structure`, the scenarios. JSON has
+/// neither, so one was stored as null and the model could not be opened
+/// again. The message names the cell, so it can be found and changed.
+fn check_finite(
+    model: &Model,
+    cells: Option<&[(MeasureId, Coordinate)]>,
+    structure: bool,
+) -> Result<()> {
+    type Cell = (MeasureId, Coordinate);
+    let bad = |v: &Value| matches!(v, Value::Number(n) if !n.is_finite());
+    let refuse = |(m, at): &Cell, v: &Value, whose: String| {
+        let at: Vec<String> = (at.dims.iter())
+            .map(|(c, i)| {
+                let c = model.categories.get(c).map_or("?", |c| &c.name.0);
+                let i = model.items.get(i).map_or("?", |i| &i.name.0);
+                format!("{c}={i}")
+            })
+            .collect();
+        let measure = model.measures.get(m).map_or("?", |m| &m.name.0);
+        let Value::Number(n) = v else { return Ok(()) };
+        Err(StoreError::NotFinite(format!(
+            "{measure}[{}]{whose} is {n}, which cannot be saved: give it a number or clear it",
+            at.join(", ")
+        )))
+    };
+    let cell = match cells {
+        Some(keys) => (keys.iter())
+            .filter_map(|k| model.inputs.get_key_value(k))
+            .find(|(_, v)| bad(v)),
+        None => model.inputs.iter().find(|(_, v)| bad(v)),
+    };
+    if let Some((k, v)) = cell {
+        return refuse(k, v, String::new());
+    }
+    for s in model.scenarios.values().filter(|_| structure) {
+        if let Some((k, v)) = s.overrides.iter().find(|(_, v)| bad(v)) {
+            return refuse(k, v, format!(" in scenario {}", s.name.0));
+        }
+    }
+    Ok(())
+}
+
 macro_rules! delegate {
     ($self:ident, $s:ident => $e:expr) => {
         match $self {
@@ -188,7 +234,11 @@ impl Store {
         delegate!(self, s => s.load_partial(measure_ids))
     }
 
+    /// Persist the whole model. Like the other saves, refused with
+    /// [`StoreError::NotFinite`] when a cell or a scenario it would write
+    /// holds a NaN or an infinity.
     pub fn save_model(&mut self, model: &Model) -> Result<()> {
+        check_finite(model, None, true)?;
         delegate!(self, s => s.save_model(model))
     }
 
@@ -200,6 +250,7 @@ impl Store {
     /// [`Store::save_model`]. The same conflict check as `save_model`: a
     /// concurrent writer is refused with [`StoreError::Conflict`].
     pub fn save_cells(&mut self, model: &Model, cells: &[(MeasureId, Coordinate)]) -> Result<()> {
+        check_finite(model, Some(cells), false)?;
         delegate!(self, s => s.save_cells(model, cells))
     }
 
@@ -215,6 +266,7 @@ impl Store {
         if self.loaded_tx().is_none() {
             return self.save_model(model);
         }
+        check_finite(model, Some(&changes.cells), changes.structure)?;
         delegate!(self, s => s.save_changes(model, &changes.cells, changes.structure))
     }
 
@@ -787,6 +839,67 @@ mod tests {
         let e = Store::open_existing(&other).err().unwrap().to_string();
         assert!(e.ends_with("notes.txt' is not an Improv model"), "{e}");
         assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every store refuses a NaN or an infinity, in a cell or a scenario,
+    /// saying where it is, and keeps what it had.
+    #[test]
+    fn a_number_that_is_not_finite_is_refused_by_name() {
+        use improv_core_model::{Scenario, ScenarioId};
+        let dir = std::env::temp_dir().join(format!("improv_finite_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut targets = vec![dir.join("m.db").display().to_string()];
+        if cfg!(feature = "duckdb") {
+            targets.push(format!("duckdb:{}?model=m", dir.join("m.duckdb").display()));
+        }
+        targets.extend(pg_url().map(|u| format!("{u}?model=finite_{}", std::process::id())));
+        let key = (
+            MeasureId(100),
+            Coordinate::from_pairs([(CategoryId(1), ItemId(10))]),
+        );
+        for t in &targets {
+            let mut s = Store::open(t).unwrap();
+            s.save_model(&model()).unwrap();
+            for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut bad = model();
+                bad.inputs.insert(key.clone(), Value::Number(n));
+                let cell = std::slice::from_ref(&key);
+                let changes = ChangeSet::cell(key.0, key.1.clone());
+                for r in [
+                    s.save_model(&bad),
+                    s.save_cells(&bad, cell),
+                    s.save_changes(&bad, &changes),
+                ] {
+                    let e = r.unwrap_err();
+                    assert!(matches!(e, StoreError::NotFinite(_)), "{t}: {e}");
+                    let want = format!("Price[Time=Q1] is {n}, which cannot be saved");
+                    assert!(e.to_string().starts_with(&want), "{e}");
+                }
+                let mut bad = model();
+                bad.add_scenario(Scenario {
+                    id: ScenarioId(1),
+                    name: Name("High".into()),
+                    overrides: [(key.clone(), Value::Number(n))].into(),
+                });
+                let e = s.save_changes(&bad, &ChangeSet::between(&model(), &bad));
+                let e = e.unwrap_err().to_string();
+                assert!(e.contains("Price[Time=Q1] in scenario High is"), "{e}");
+                assert_eq!(Store::open(t).unwrap().load_model().unwrap(), model());
+
+                // 0.15.0 had no check and stored null: such a model opens,
+                // without the override, and saves.
+                let unchecked =
+                    |s: &mut Store| -> Result<()> { delegate!(s, x => x.save_model(&bad)) };
+                unchecked(&mut s).unwrap();
+                let mut healed = Store::open(t).unwrap();
+                let m = healed.load_model().unwrap();
+                assert!(m.scenarios[&ScenarioId(1)].overrides.is_empty(), "{t}");
+                assert_eq!(m.inputs, model().inputs);
+                healed.save_model(&model()).unwrap();
+                s.load_model().unwrap();
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

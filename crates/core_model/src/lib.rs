@@ -791,9 +791,26 @@ mod inputs_as_seq {
         v.serialize(s)
     }
 
+    /// A number that is null is left out: JSON has no NaN or infinity, so
+    /// that is how releases before 0.15.1 wrote one, and refusing it would
+    /// refuse the whole model.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Map, D::Error> {
-        let v: Vec<((MeasureId, Coordinate), Value)> = Vec::deserialize(d)?;
-        Ok(v.into_iter().collect())
+        #[derive(Deserialize)]
+        #[serde(untagged, expecting = "not a cell value")]
+        enum Stored {
+            Value(Value),
+            NotFinite {
+                #[serde(rename = "Number")]
+                _null: (),
+            },
+        }
+        let v: Vec<((MeasureId, Coordinate), Stored)> = Vec::deserialize(d)?;
+        Ok(v.into_iter()
+            .filter_map(|(k, v)| match v {
+                Stored::Value(v) => Some((k, v)),
+                Stored::NotFinite { .. } => None,
+            })
+            .collect())
     }
 }
 
@@ -1544,6 +1561,46 @@ mod tests {
         let back: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back, m);
         assert_eq!(back.views[&ViewId(3)].matrices().len(), 2);
+    }
+
+    /// An override that was NaN is null in the JSON. It is left out, and the
+    /// others are kept, of every type; anything else that is not a value is
+    /// still an error.
+    #[test]
+    fn an_override_stored_as_null_is_left_out() {
+        let at = |i| {
+            let at = Coordinate::from_pairs([(CategoryId(1), ItemId(i))]);
+            (MeasureId(100), at)
+        };
+        let when = chrono::DateTime::from_timestamp(1_000_000_000, 0).unwrap();
+        let mut s = Scenario {
+            id: ScenarioId(1),
+            name: Name("s".into()),
+            overrides: [
+                Value::Number(0.1 + 0.2),
+                Value::Number(3.0),
+                Value::Boolean(true),
+                Value::Text("null".into()),
+                Value::DateTime(when),
+                Value::Enum(2),
+                ValueError::new(ValueErrorKind::Na).into(),
+            ]
+            .into_iter()
+            .zip(1..)
+            .map(|(v, i)| (at(i), v))
+            .collect(),
+        };
+        let want = s.clone();
+        s.overrides.insert(at(50), Value::Number(f64::NAN));
+        s.overrides.insert(at(51), Value::Number(f64::INFINITY));
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#"{"Number":null}"#), "{json}");
+        assert_eq!(serde_json::from_str::<Scenario>(&json).unwrap(), want);
+        for bad in [r#"{"Number":"x"}"#, r#"{"Text":null}"#, "null"] {
+            let json = json.replace(r#"{"Number":null}"#, bad);
+            let e = serde_json::from_str::<Scenario>(&json).unwrap_err();
+            assert!(e.to_string().starts_with("not a cell value"), "{e}");
+        }
     }
 
     #[test]

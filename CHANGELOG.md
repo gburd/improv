@@ -119,6 +119,14 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **A model name in a URL is percent-decoded.** `?model=My%20Plan` made a
   model with that literal name in Postgres and DuckDB; it now names
   `My Plan`. A model already made under the literal name still opens by it.
+- **A `nan` or an infinity can no longer make a model impossible to open.**
+  In a scenario (`improv scenario m.db high 100 nan --at …`) or in a cell of
+  a Postgres model it was stored as null, and every later command failed.
+  A save now refuses it and names the cell or the scenario. A model that
+  already holds one opens again: a scenario drops that override, and a cell
+  shows `#NUM!` until it is given a number or cleared. A `NaN` in a float
+  column bound to a measure shows as `#NUM!` too, where it used to stop the
+  whole model from loading.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,
