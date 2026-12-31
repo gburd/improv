@@ -361,20 +361,22 @@ fn fitting(widths: &[u16], room: u16) -> usize {
 
 /// A number's text `s` in `w` columns (H1-3): as it is if it fits, else
 /// with fewer decimals, else `#` across the cell. Never fewer digits
-/// before the point, so a cut-off number never reads as a smaller one.
-fn fit_number(s: &str, w: usize) -> String {
+/// before the `decimal` separator, so a cut-off number never reads as a
+/// smaller one.
+fn fit_number(s: &str, w: usize, decimal: char) -> String {
     if s.len() <= w {
         return s.into();
     }
     let (head, exp) = s.split_at(s.find('E').unwrap_or(s.len()));
-    if let (Some(dot), Ok(m)) = (head.find('.'), head.parse::<f64>()) {
+    let canonical = head.replace(decimal, ".");
+    if let (Some(dot), Ok(m)) = (head.find(decimal), canonical.parse::<f64>()) {
         let most = w.saturating_sub(dot + 1 + exp.len());
         if let Some(r) = (0..=most)
             .rev()
             .map(|d| format!("{m:.d$}{exp}"))
             .find(|r| r.len() <= w)
         {
-            return r;
+            return r.replace('.', &decimal.to_string());
         }
     }
     "#".repeat(w)
@@ -442,7 +444,9 @@ fn grid_table<'a>(app: &'a App, g: &'a Grid, geom: &GridGeom) -> Table<'a> {
         for c in cols_r.clone() {
             let mut text = g.display_at(r, c);
             if let Some(CellValue::Num(_)) = g.cell_at(r, c) {
-                text = fit_number(&text, col_w[c - geom.col0] as usize);
+                // A number without a format has a point in every locale.
+                let decimal = g.format.map_or('.', |_| g.locale.decimal);
+                text = fit_number(&text, col_w[c - geom.col0] as usize, decimal);
             }
             let cell = Cell::from(text);
             let cell = if r == app.cursor_row && c == app.cursor_col {
@@ -693,13 +697,17 @@ mod tests {
 
     #[test]
     fn numbers_too_wide_round_or_show_hashes() {
-        assert_eq!(fit_number("300", 12), "300");
-        assert_eq!(fit_number("12345678901234", 12), "############");
-        assert_eq!(fit_number("-1234567590.125", 12), "-1234567590");
-        assert_eq!(fit_number("3.14159", 4), "3.14");
-        assert_eq!(fit_number("99.96", 4), "100", "a carry drops a decimal");
-        assert_eq!(fit_number("1.25E+20", 6), "1E+20");
-        assert_eq!(fit_number("1.5E-07", 4), "####");
+        assert_eq!(fit_number("300", 12, '.'), "300");
+        assert_eq!(fit_number("12345678901234", 12, '.'), "############");
+        assert_eq!(fit_number("-1234567590.125", 12, '.'), "-1234567590");
+        assert_eq!(fit_number("3.14159", 4, '.'), "3.14");
+        assert_eq!(
+            fit_number("99.96", 4, '.'),
+            "100",
+            "a carry drops a decimal"
+        );
+        assert_eq!(fit_number("1.25E+20", 6, '.'), "1E+20");
+        assert_eq!(fit_number("1.5E-07", 4, '.'), "####");
         assert_eq!(fitting(&[12, 12], 26), 2);
         assert_eq!(fitting(&[12, 12], 25), 1);
         assert_eq!(fitting(&[40], 5), 1, "one always shows");
@@ -1164,5 +1172,31 @@ mod tests {
         row_of(&text(&draw(&mut app, 60, 30)), "formula> Price * Quantity");
         assert!(prompt < row_of(&lines, "filters: Time: 1 shown"));
         assert!(row_of(&lines, "?: all keys") > prompt);
+    }
+
+    /// In a locale with a decimal comma, `123.456` is a grouped whole
+    /// number: in a narrow column it is `#####`, never `123.5`. A number
+    /// with no format is written with a point in every locale.
+    #[test]
+    fn a_german_number_is_not_cut_at_its_thousands() {
+        use improv_core_model::{Locale, MeasureId, NumberFormat};
+        let mut app = App::new(revenue_model());
+        crate::app::tests::view(&mut app, MeasureId(101));
+        // The first cell in a column of five characters.
+        let mut shown = |v: f64, format: Option<&str>| {
+            app.apply_edit(0, 0, v).unwrap();
+            app.grid.format = format.map(|f| NumberFormat::parse(f).unwrap().unwrap());
+            app.grid.locale = Locale::de();
+            let lines = text(&draw(&mut app, 22, 14));
+            let row = lines.iter().find(|l| l.contains("2025")).unwrap();
+            row.split_whitespace()
+                .last()
+                .unwrap()
+                .trim_matches('│')
+                .to_string()
+        };
+        assert_eq!(shown(123456.0, Some("0 grouped")), "#####");
+        assert_eq!(shown(12.3456, Some("4")), "12,35");
+        assert_eq!(shown(12.3456, None), "12.35");
     }
 }

@@ -264,6 +264,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Item names with a comma or a space can be named** in the CLI's `--at`
   (`--at 'Customer=Smith, J'`) and in an `improv stream` line (`Price 15
   Region=North America`). Both were refused.
+- **The TUI no longer shows a German number 1,000 times too small.** In a
+  locale with a decimal comma, a grouped number too wide for its column was
+  cut at its thousands separator: `123.456` showed as `123.5`. It now shows
+  `#####`, as in English.
 - **`improv-tui https://...` scrolls.** The grid always showed the first
   rows and columns, so past the first screen the cursor, and every edit, was
   on a cell that was not on screen. The grid now follows the cursor, and the
