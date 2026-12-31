@@ -598,6 +598,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   object the id after the highest in use, which could be the id of one just
   deleted. A user allowed to read the deleted measure could then read the new
   one. The server now skips every id a policy names.
+- **One request can no longer stop improv-server on a model with many
+  categories.** The limit on a window's size multiplied item counts without
+  checking for overflow. A measure over 16 categories of 16 items has 2^64
+  cells, which came out as 0 and passed; the request then ran without end
+  while every GUI request waited. A read token was enough to send it. Such a
+  window is now refused (400).
 
 ## [0.15.0] - 2026-11-23
 

@@ -550,7 +550,9 @@ impl Authority {
                     .collect::<Vec<_>>(),
             );
         }
-        let n: usize = lists.iter().map(Vec::len).product();
+        let n = lists
+            .iter()
+            .fold(1, |n: usize, l| n.saturating_mul(l.len()));
         if n > MAX_WINDOW {
             return Err(Refusal::bad(format!(
                 "a window of {n} cells; ask for at most {MAX_WINDOW}"

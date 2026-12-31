@@ -2664,3 +2664,17 @@ fn capabilities_ask_per_class_not_per_cell() {
     let none = "permit (principal, action in Improv::Action::\"Read\", resource);";
     assert_eq!(cells(none), "none");
 }
+
+/// A window of 2^64 cells (0, when the count wraps) is refused like any
+/// other too large.
+#[test]
+fn a_window_whose_size_overflows_is_refused() {
+    let a = Authority::open(&stored(&grid(16, 16))).unwrap();
+    let r = a.window(&ann(), 1, &WindowReq::default()).unwrap_err();
+    assert_eq!(r.status, 400);
+    assert!(
+        r.body.error.ends_with("ask for at most 200000"),
+        "{}",
+        r.body.error
+    );
+}

@@ -244,7 +244,8 @@ An undo is such a write too.
 | --- | --- | --- |
 | Request body | 1 MiB (413 above) | `IMPROV_MAX_BODY_BYTES` |
 | Requests a minute, per caller | 600 (429 above, with `Retry-After`) | `IMPROV_RATE_LIMIT` (0 turns it off) |
-| Edits per `/eval` | 10,000 (400 above) | |
+| Edits per `/eval` or `/cells` | 10,000 (400 above) | |
+| Cells per `/window` | 200,000 (400 above) | |
 | Request time | 30 s (408), including time queued for a slot | |
 | Requests in flight | 64; the rest queue | |
 | Header read | 10 s | `IMPROV_HEADER_TIMEOUT_MS` |
