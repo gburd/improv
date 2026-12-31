@@ -352,10 +352,29 @@ jobs:
           ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           ci/release-attest.sh "v$ver" dist
 
+  # Nothing is published until ci.yml has passed on the tagged commit: it
+  # runs what this workflow does not (pg_improv's upgrade, logical and
+  # policy tests, the coverage gate). Every job that publishes needs
+  # `release`, and `release` needs this.
+  ci-passed:
+    name: CI passed on this commit
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/wait-for-ci.sh "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [qualify, extension, build-duckdb-ext, packages, msi-test]
+    needs: [ci-passed, qualify, extension, build-duckdb-ext, packages, msi-test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

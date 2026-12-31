@@ -194,7 +194,10 @@ branch (it needs a `PAGES_PUSH_TOKEN` secret).
 3. Push to `main`, wait for CI, then push a signed annotated tag `vX.Y.Z`.
    Before tagging, dry-run the release on the GitHub mirror:
    `gh workflow run release.yml -R gburd/improv --ref main` builds and
-   install-tests everything a tag would and publishes nothing.
+   install-tests everything a tag would and publishes nothing.  A tag
+   publishes nothing either until `ci.yml` has passed on its commit
+   (`ci/wait-for-ci.sh`, which waits up to 3 hours).  Do not push to `main`
+   meanwhile: that cancels the CI run the release waits for.
 4. On the GitHub mirror, `release.yml` builds and qualifies the binaries
    and pg_improv packages, builds the Windows installers and install-tests
    them (below), makes the GitHub Release, publishes to
