@@ -212,6 +212,44 @@ pub fn split_model_url(url: &str) -> Result<(String, String)> {
     Ok((conn, model))
 }
 
+/// A model name as a URL spells it (`My%20Plan`), decoded; as it is when
+/// that is not UTF-8.
+fn decoded(name: &str) -> String {
+    let bytes = percent_encoding::percent_decode_str(name);
+    bytes.decode_utf8().map_or(name.into(), Into::into)
+}
+
+/// The model a URL's `name` means, if there is one: the one of that very
+/// name, as releases before 0.15.1 made them, else the decoded name's.
+fn find_model(client: &mut Client, name: &str) -> Result<Option<i64>> {
+    let catalog = "SELECT to_regclass('improv.model') IS NOT NULL";
+    if !client.query_one(catalog, &[])?.get::<_, bool>(0) {
+        return Ok(None);
+    }
+    let row = client.query_opt(
+        "SELECT id FROM improv.model WHERE name IN ($1, $2) ORDER BY name <> $1 LIMIT 1",
+        &[&name, &decoded(name)],
+    )?;
+    Ok(row.map(|r| r.get(0)))
+}
+
+/// Connect to a model URL's database. Returns the model's name with it.
+fn dial(url: &str) -> Result<(Client, String)> {
+    let (conn, name) = split_model_url(url)?;
+    // A non-database connect error may echo the DSN; keep only its kind.
+    let client = tls::connect(&conn).map_err(|e| {
+        StoreError::Pg(match e {
+            tls::ConnectError::Refused(m) => m,
+            tls::ConnectError::Tls(m) => format!("postgres connect failed: {m}"),
+            tls::ConnectError::Driver(e) => match e.as_db_error() {
+                Some(db) => format!("postgres connect failed: {}", db.message()),
+                None => "postgres connect failed (connection error)".into(),
+            },
+        })
+    })?;
+    Ok((client, name))
+}
+
 /// Quote an identifier the way `quote_ident` does (always quoted).
 fn ident(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
@@ -1008,18 +1046,21 @@ impl PgModelStore {
     /// Connect to `postgres://…?model=<name>` and open (or create) that model.
     /// Creates the `improv.*` catalog ([`CATALOG_SQL`]) if it is missing.
     pub fn open(url: &str) -> Result<Self> {
-        let (conn, name) = split_model_url(url)?;
-        // A non-database connect error may echo the DSN; keep only its kind.
-        let mut client = tls::connect(&conn).map_err(|e| {
-            StoreError::Pg(match e {
-                tls::ConnectError::Refused(m) => m,
-                tls::ConnectError::Tls(m) => format!("postgres connect failed: {m}"),
-                tls::ConnectError::Driver(e) => match e.as_db_error() {
-                    Some(db) => format!("postgres connect failed: {}", db.message()),
-                    None => "postgres connect failed (connection error)".into(),
-                },
-            })
-        })?;
+        let (client, name) = dial(url)?;
+        Self::open_on(client, &name)
+    }
+
+    /// [`Self::open`], or `None`, writing nothing, when the database has no
+    /// model of that name.
+    pub fn open_existing(url: &str) -> Result<Option<Self>> {
+        let (mut client, name) = dial(url)?;
+        match find_model(&mut client, &name)? {
+            Some(_) => Self::open_on(client, &name).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn open_on(mut client: Client, name: &str) -> Result<Self> {
         // As pg_improv's worker reads them: a date is midnight UTC, and a
         // date dimension names its items one way, whatever the role's or
         // the server's own settings.
@@ -1045,14 +1086,17 @@ impl PgModelStore {
             }
             client.execute("SELECT pg_advisory_unlock(hashtext('improv.catalog'))", &[])?;
         }
-        let model_id: i64 = client
-            .query_one(
-                "WITH ins AS (INSERT INTO improv.model(name) VALUES ($1) \
-                 ON CONFLICT (name) DO NOTHING RETURNING id) \
-                 SELECT id FROM ins UNION ALL SELECT id FROM improv.model WHERE name = $1",
-                &[&name],
-            )?
-            .get(0);
+        let model_id: i64 = match find_model(&mut client, name)? {
+            Some(id) => id,
+            None => client
+                .query_one(
+                    "WITH ins AS (INSERT INTO improv.model(name) VALUES ($1) \
+                     ON CONFLICT (name) DO NOTHING RETURNING id) \
+                     SELECT id FROM ins UNION ALL SELECT id FROM improv.model WHERE name = $1",
+                    &[&decoded(name)],
+                )?
+                .get(0),
+        };
         // Under pg_improv's row security a role that may not act as the
         // model's owner sees none of its items or cells: refuse to open it
         // rather than load an empty model (whose save would fail anyway).

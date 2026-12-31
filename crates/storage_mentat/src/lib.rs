@@ -172,6 +172,27 @@ fn value_attr(vt: ValueType) -> &'static str {
     }
 }
 
+/// Whether the existing file at `path` is a model store. Changes nothing in
+/// it, where [`ModelStore::open`] makes a store of any SQLite file.
+pub fn is_model(path: &str) -> Result<bool> {
+    // Attached to an in-memory store: Mentat writes to any file it opens.
+    let memory = Store::open("")?;
+    let sqlite = memory.sqlite_ref();
+    let found = sqlite
+        .execute("ATTACH DATABASE ? AS file", [path])
+        .and_then(|_| {
+            sqlite.query_row(
+                "SELECT EXISTS (SELECT 1 FROM file.idents WHERE v = ':category/id')",
+                [],
+                |r| r.get(0),
+            )
+        });
+    found.or_else(|e| match e.to_string() {
+        e if e.contains("no such table") || e.contains("not a database") => Ok(false),
+        e => Err(StoreError::Mentat(e)),
+    })
+}
+
 /// A model store backed by embedded Mentat (a single SQLite file, or `""` for
 /// in-memory).
 pub struct ModelStore {
@@ -2197,6 +2218,32 @@ mod tests {
         assert!(schema_installed(&Store::open(&path).unwrap()));
         assert!(!schema_installed(&Store::open("").unwrap()));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Looking whether a file is a model leaves someone else's database as it
+    /// was, in either journal mode, with no log left beside it.
+    #[test]
+    fn is_model_tells_a_store_from_another_file() {
+        let model = temp_store_path("is-model");
+        drop(ModelStore::open(&model).expect("create"));
+        assert!(is_model(&model).unwrap());
+        for mode in ["delete", "wal"] {
+            let other = temp_store_path(&format!("is-model-{mode}"));
+            let memory = Store::open("").unwrap();
+            let sql = format!(
+                "ATTACH '{other}' AS f; PRAGMA f.journal_mode = {mode}; CREATE TABLE f.mine (x)"
+            );
+            memory.sqlite_ref().execute_batch(&sql).unwrap();
+            drop(memory);
+            let before = std::fs::read(&other).unwrap();
+            assert!(!is_model(&other).unwrap());
+            assert!(std::fs::read(&other).unwrap() == before, "{mode}: changed");
+            assert!(!std::path::Path::new(&format!("{other}-wal")).exists());
+            let _ = std::fs::remove_file(&other);
+        }
+        std::fs::write(&model, "not a database, but long enough to be read as one").unwrap();
+        assert!(!is_model(&model).unwrap());
+        let _ = std::fs::remove_file(&model);
     }
 
     #[test]

@@ -280,8 +280,15 @@ one handle to the next without copying the Postgres snapshot.
 
 A Postgres target names one model: `postgres://me@db/sales?model=plan`.
 `split_model_url` removes the `model` parameter and passes the rest to the
-driver. `?model=` is required; without it `open` fails. Opening a model name
-that does not exist yet creates it.
+driver. `?model=` is required; without it `open` fails. The name is
+percent-decoded (`?model=My%20Plan` is the model `My Plan`), but a model that
+already has the name exactly as the URL spells it comes first: until 0.15.1
+names were not decoded.
+
+`Store::open` creates a model that does not exist yet. `Store::open_existing`
+does not: it returns `None` for a missing file or an unknown `?model=` name,
+and an error for a file that is not a model, and writes nothing in any of
+these cases.
 
 ### The catalog
 
@@ -406,9 +413,9 @@ For the extension itself (binding tables, result tables, sync modes) see
 an `improv` schema shaped like the Postgres catalog. One file holds any
 number of models: `duckdb:/srv/plans.duckdb?model=plan` names the model
 `plan` in that file. `?model=` is required, and no other parameter is
-accepted. Opening a missing file creates it and its catalog; opening a
-model name the file lacks creates the model. The CLI's commands other
-than `init` and the imports still refuse a file that does not exist.
+accepted. `open` creates a missing file, its catalog and a model the file
+lacks; `open_existing` creates none of them. The name is percent-decoded as
+in a Postgres URL.
 
 The catalog is `CATALOG_SQL` in `crates/storage_duckdb/src/lib.rs`:
 

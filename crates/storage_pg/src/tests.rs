@@ -840,6 +840,46 @@ fn url_needs_a_model_and_keeps_other_params() {
     }
 }
 
+/// A URL's name is percent-decoded. A model an earlier release made under
+/// the name as it was typed still opens, and a name nothing has is not a
+/// model until `open` makes it.
+#[test]
+fn names_are_decoded_and_open_existing_makes_nothing() {
+    let Some(url) = live("names") else { return };
+    let url = url.replace("t_names", "t_my%20plan");
+    let models = || -> Vec<String> {
+        client()
+            .query(
+                "SELECT name FROM improv.model WHERE name LIKE 't_my%plan_' || $1 ORDER BY name",
+                &[&std::process::id().to_string()],
+            )
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    };
+    assert!(PgModelStore::open_existing(&url).unwrap().is_none());
+    assert!(models().is_empty(), "nothing was made");
+    let new = PgModelStore::open(&url).unwrap().model_id;
+    let name = format!("t_my plan_{}", std::process::id());
+    assert_eq!(models(), std::slice::from_ref(&name));
+    let again = PgModelStore::open_existing(&url).unwrap().unwrap();
+    assert_eq!(again.model_id, new);
+
+    let typed = name.replace(' ', "%20");
+    client()
+        .execute("INSERT INTO improv.model(name) VALUES ($1)", &[&typed])
+        .unwrap();
+    let old = PgModelStore::open(&url).unwrap().model_id;
+    assert_ne!(old, new, "the name as typed comes first");
+    client()
+        .execute(
+            "DELETE FROM improv.model WHERE name IN ($1, $2)",
+            &[&name, &typed],
+        )
+        .unwrap();
+}
+
 #[test]
 fn open_reports_transport_errors_without_secrets() {
     for (bad, want) in [

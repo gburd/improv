@@ -110,6 +110,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   reload, which would have thrown the work away.
 - **A CSV export that fails leaves the old file alone.** The file was emptied
   before the formula was evaluated.
+- **A model name in a URL is percent-decoded.** `?model=My%20Plan` made a
+  model with that literal name in Postgres and DuckDB; it now names
+  `My Plan`. A model already made under the literal name still opens by it.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,

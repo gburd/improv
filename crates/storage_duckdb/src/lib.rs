@@ -261,20 +261,30 @@ fn open_error(path: &str, e: duckdb::Error) -> StoreError {
     ))
 }
 
-/// Open the instance of `path` (or share the open one) and its catalog.
+/// Open the instance of `path` (or share the open one) and its catalog,
+/// making both when `create`; otherwise `None` for a file without a catalog.
 /// Runs under the registry lock.
-fn connect(open: &mut Registry, path: &str) -> Result<(Connection, PathBuf)> {
+fn connect(open: &mut Registry, path: &str, create: bool) -> Result<Option<(Connection, PathBuf)>> {
     let key = canonical(Path::new(path))?;
     if let Some(e) = open.iter_mut().find(|(p, _, _)| *p == key) {
         let conn = e.1.try_clone()?;
         e.2 += 1;
-        return Ok((conn, key));
+        return Ok(Some((conn, key)));
     }
     // A model store runs no SQL from the model: nothing outside the file.
     let config = duckdb::Config::default()
         .enable_external_access(false)
         .and_then(|c| c.enable_autoload_extension(false))?;
     let root = Connection::open_with_flags(path, config).map_err(|e| open_error(path, e))?;
+    let has_catalog: bool = root.query_row(
+        "SELECT count(*) > 0 FROM duckdb_tables() \
+         WHERE schema_name = 'improv' AND table_name = 'model'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_catalog && !create {
+        return Ok(None);
+    }
     root.execute_batch(&format!("BEGIN; {CATALOG_SQL} COMMIT;"))?;
     let version: Option<i32> =
         root.query_row("SELECT max(version) FROM improv.catalog", [], |r| r.get(0))?;
@@ -292,30 +302,35 @@ fn connect(open: &mut Registry, path: &str) -> Result<(Connection, PathBuf)> {
     }
     let conn = root.try_clone()?;
     open.push((key.clone(), root, 1));
-    Ok((conn, key))
+    Ok(Some((conn, key)))
 }
 
-/// The id of model `name`, made (with its version row) when it is new.
-fn model_id(conn: &Connection, name: &str) -> Result<i64> {
-    let find = || {
-        conn.query_row("SELECT id FROM improv.model WHERE name = ?", [name], |r| {
-            r.get(0)
-        })
-        .optional()
-    };
-    if let Some(id) = find()? {
-        return Ok(id);
+/// The id of the model a target's `name` means: the one of that very name,
+/// as 0.15.0 made them, else the percent-decoded name's (`My%20Plan`). A new
+/// one is made (with its version row) if `create`, else `None`.
+fn model_id(conn: &Connection, name: &str, create: bool) -> Result<Option<i64>> {
+    let bytes = percent_encoding::percent_decode_str(name);
+    let decoded: String = bytes.decode_utf8().map_or(name.into(), Into::into);
+    let found = conn
+        .query_row(
+            "SELECT id FROM improv.model WHERE name IN (?1, ?2) ORDER BY name <> ?1 LIMIT 1",
+            [name, &decoded],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if found.is_some() || !create {
+        return Ok(found);
     }
     let tx = conn.unchecked_transaction()?;
     let id: i64 = tx.query_row(
         "INSERT INTO improv.model SELECT coalesce(max(id), 0) + 1, ? FROM improv.model \
          RETURNING id",
-        [name],
+        [decoded],
         |r| r.get(0),
     )?;
     tx.execute("INSERT INTO improv.model_version VALUES (?, 0)", [id])?;
     tx.commit()?;
-    Ok(id)
+    Ok(Some(id))
 }
 
 fn id32(v: i64) -> Result<u32> {
@@ -567,20 +582,35 @@ impl DuckModelStore {
     /// the file and its catalog ([`CATALOG_SQL`]) when they are missing.
     /// Fails, naming the holder, when another program has the file open.
     pub fn open(target: &str) -> Result<Self> {
+        Ok(Self::handle(target, true)?.expect("made when missing"))
+    }
+
+    /// [`Self::open`], or `None`, writing nothing, when there is no such file
+    /// or it has no model of that name.
+    pub fn open_existing(target: &str) -> Result<Option<Self>> {
+        if !Path::new(split_target(target)?.0).exists() {
+            return Ok(None);
+        }
+        Self::handle(target, false)
+    }
+
+    fn handle(target: &str, create: bool) -> Result<Option<Self>> {
         let (path, name) = split_target(target)?;
         let mut open = registry();
-        let (conn, key) = connect(&mut open, path)?;
+        let Some((conn, key)) = connect(&mut open, path, create)? else {
+            return Ok(None);
+        };
         let lease = Lease(key);
         // The model row is made under the lock too: no other handle races it.
-        let made = model_id(&conn, name);
+        let found = model_id(&conn, name, create);
         drop(open);
-        Ok(DuckModelStore {
-            model_id: made?,
+        Ok(found?.map(|model_id| DuckModelStore {
+            model_id,
             conn,
             loaded_tx: None,
             loaded_scope: None,
             _lease: lease,
-        })
+        }))
     }
 
     /// The model's current `improv.model_version.tx`, read live.

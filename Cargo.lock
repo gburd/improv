@@ -3418,6 +3418,7 @@ dependencies = [
  "chrono",
  "duckdb",
  "improv_core_model",
+ "percent-encoding",
  "proptest",
  "serde",
  "serde_json",

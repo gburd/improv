@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 improv_core_model = { path = "../core_model" }
 chrono.workspace = true
+percent-encoding = "2"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -31,8 +31,8 @@ pub enum StoreError {
     #[cfg(feature = "duckdb")]
     #[error(transparent)]
     Duck(improv_storage_duckdb::StoreError),
-    /// A target this build cannot open (a `duckdb:` one without the
-    /// `duckdb` feature).
+    /// A target this build cannot open: a `duckdb:` one without the
+    /// `duckdb` feature, or a file that is not a model.
     #[error("{0}")]
     Unsupported(String),
     /// Another writer committed since this handle loaded (any backend).
@@ -150,6 +150,34 @@ impl Store {
         } else {
             Store::Mentat(ModelStore::open(target)?)
         })
+    }
+
+    /// [`Store::open`] for a model that should be there: `None` when it is
+    /// not, where `open` makes a file, or a model in the database, of a
+    /// mistyped name. A file that is not a model is an error. Neither is
+    /// changed.
+    pub fn open_existing(target: &str) -> Result<Option<Self>> {
+        if duckdb_file(target).is_some() {
+            #[cfg(feature = "duckdb")]
+            {
+                let found = improv_storage_duckdb::DuckModelStore::open_existing(target)?;
+                return Ok(found.map(Store::Duck));
+            }
+            #[cfg(not(feature = "duckdb"))]
+            return Store::open(target).map(Some);
+        }
+        if is_postgres(target) {
+            return Ok(PgModelStore::open_existing(target)?.map(Store::Pg));
+        }
+        if !std::path::Path::new(target).exists() {
+            return Ok(None);
+        }
+        if !improv_storage_mentat::is_model(target)? {
+            return Err(StoreError::Unsupported(format!(
+                "'{target}' is not an Improv model"
+            )));
+        }
+        Store::open(target).map(Some)
     }
 
     pub fn load_model(&mut self) -> Result<Model> {
@@ -726,6 +754,39 @@ mod tests {
         let e = Store::open("duckdb:/a.duckdb").err().unwrap();
         assert!(matches!(e, StoreError::Duck(_)), "{e}");
         assert!(e.to_string().contains("?model="), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A model that is not there is not made, and a file that is not a model
+    /// is refused, unchanged.
+    #[test]
+    fn opening_an_existing_model_makes_nothing() {
+        let dir = std::env::temp_dir().join(format!("improv_existing_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let mut missing = vec![String::new(), path("typo.db")];
+        if cfg!(feature = "duckdb") {
+            missing.push(format!("duckdb:{}?model=m", path("typo.duckdb")));
+        }
+        if let Some(url) = pg_url() {
+            missing.push(format!("{url}?model=typo_{}", std::process::id()));
+        }
+        for t in &missing {
+            assert!(Store::open_existing(t).unwrap().is_none(), "{t}");
+            assert!(Store::open_existing(t).unwrap().is_none(), "{t}: made");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        for t in &missing[1..] {
+            Store::open(t).unwrap().save_model(&model()).unwrap();
+            let mut there = Store::open_existing(t).unwrap().expect(t);
+            assert_eq!(there.load_model().unwrap(), model());
+        }
+
+        let other = path("notes.txt");
+        std::fs::write(&other, "mine").unwrap();
+        let e = Store::open_existing(&other).err().unwrap().to_string();
+        assert!(e.ends_with("notes.txt' is not an Improv model"), "{e}");
+        assert_eq!(std::fs::read(&other).unwrap(), b"mine");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

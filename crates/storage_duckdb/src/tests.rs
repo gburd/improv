@@ -177,6 +177,40 @@ fn targets_need_a_file_and_a_model() {
     }
 }
 
+/// A target's name is percent-decoded, one 0.15.0 made as it was typed still
+/// opens, and `open_existing` makes no file, catalog or model.
+#[test]
+fn names_are_decoded_and_open_existing_makes_nothing() {
+    let d = dir("names");
+    let t = target(&d, "My%20Plan");
+    assert!(DuckModelStore::open_existing(&t).unwrap().is_none());
+    assert!(!d.join("m.duckdb").exists(), "no file was made");
+    let other = Connection::open(d.join("m.duckdb")).unwrap();
+    other.execute_batch("CREATE TABLE mine (x INT)").unwrap();
+    drop(other);
+    assert!(DuckModelStore::open_existing(&t).unwrap().is_none());
+    let other = Connection::open(d.join("m.duckdb")).unwrap();
+    let tables: i64 = other
+        .query_row("SELECT count(*) FROM duckdb_tables()", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tables, 1, "no catalog was made");
+    drop(other);
+
+    let new = DuckModelStore::open(&t).unwrap();
+    let typo = target(&d, "My%20Plna");
+    assert!(DuckModelStore::open_existing(&typo).unwrap().is_none());
+    let names = rows(&new.conn, "SELECT name FROM improv.model", &[], |r| {
+        Ok(r.get::<_, String>(0)?)
+    });
+    assert_eq!(names.unwrap(), ["My Plan"]);
+    let again = DuckModelStore::open_existing(&t).unwrap().unwrap();
+    assert_eq!(again.model_id, new.model_id);
+    let insert = "INSERT INTO improv.model VALUES (9, 'My%20Plan'); \
+                  INSERT INTO improv.model_version VALUES (9, 0)";
+    new.conn.execute_batch(insert).unwrap();
+    assert_eq!(DuckModelStore::open(&t).unwrap().model_id, 9);
+}
+
 #[test]
 fn save_load_round_trips_everything() {
     let d = dir("round");
