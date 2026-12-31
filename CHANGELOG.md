@@ -204,6 +204,11 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Opening a second model in an `improv-cosmic` window works.** The window
   went on listening to the first model's thread, so the second one stayed at
   "Loading…".
+- **`improv-cosmic` no longer loses the last change when it closes.** The
+  window closed while the last edit was still being computed and saved, and
+  never asked about a model that was in memory only or a change that could
+  not be saved. Dropping a file on the window, or Open…, discarded them the
+  same way. It now waits for the save, and asks before anything is lost.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

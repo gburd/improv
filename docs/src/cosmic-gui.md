@@ -91,6 +91,9 @@ with no GPU backend. Without an argument the model is in memory only.
   dialog (the XDG portals); on Windows, the native file dialogs, and Print
   opens the PDF in the default viewer. A model file dropped on the window
   opens. Every change is saved as it is made, as in the other front ends.
+  Closing the window, or opening another model in it, waits for the last
+  change to be saved, and asks first when something would be lost: a model
+  that is in memory only, or a change that could not be saved.
 - **Undo.** Ctrl+Z undoes a cell edit, a paste, a formula or a saved view;
   Ctrl+Shift+Z or Ctrl+Y redoes.
 

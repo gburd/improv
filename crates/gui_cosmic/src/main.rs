@@ -23,7 +23,10 @@ use clap::Parser;
 
 fn main() -> cosmic::iced::Result {
     let cli = args::Cli::parse();
-    let settings = cosmic::app::Settings::default().size(cosmic::iced::Size::new(1200.0, 800.0));
+    let settings = cosmic::app::Settings::default()
+        .size(cosmic::iced::Size::new(1200.0, 800.0))
+        // The window asks before it drops unsaved changes (`App::leave`).
+        .exit_on_close(false);
     cosmic::app::run::<app::App>(
         settings,
         app::Flags {

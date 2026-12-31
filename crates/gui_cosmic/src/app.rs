@@ -119,6 +119,11 @@ pub enum Message {
     Chosen(bool, Option<String>),
     /// A file was dropped on the window: open it.
     Dropped(std::path::PathBuf),
+    /// The window's close button, or the window manager's.
+    Close,
+    /// The answer to the question [`App::leave`] asks: go, or stay here.
+    LeaveAnyway,
+    Stay,
     /// Cells were dropped from another application at this point of the
     /// window (system pixels): paste them at the cell there.
     #[cfg(windows)]
@@ -149,6 +154,15 @@ pub enum Message {
 /// with no screenshot portal.
 pub const SHOT_ENV: &str = "IMPROV_COSMIC_SHOT";
 
+/// What ends this window's work on its model.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Leave {
+    /// The window closes.
+    Close,
+    /// Another store opens in it.
+    Open(String),
+}
+
 /// The window state.
 pub struct App {
     core: Core,
@@ -175,6 +189,11 @@ pub struct App {
     /// Edits sent to the service and not yet answered (the status line says
     /// so; the grid shows a cell's new value when the service has it).
     pending: usize,
+    /// Why the last change is not in the store, if it is not.
+    unsaved: Option<String>,
+    /// Where the window goes once its changes are saved (`None`) or the user
+    /// agrees to lose them (what would be lost). See [`App::leave`].
+    leaving: Option<(Leave, Option<String>)>,
     /// The service's update stream, until the subscription takes it.
     updates: UpdateRx,
     model: Arc<Model>,
@@ -210,6 +229,8 @@ impl App {
             held: None,
             formula: None,
             pending: 0,
+            unsaved: None,
+            leaving: None,
             updates: UpdateRx(Arc::new(std::sync::Mutex::new(Some(rx)))),
             model: Arc::new(Model::new()),
             snapshot: Snapshot::default(),
@@ -273,8 +294,10 @@ impl App {
 
     /// What a key does in the grid, if anything.
     fn key(&mut self, key: &Key, mods: Modifiers, text: Option<&str>) -> Task<Message> {
-        if self.editing.is_some() || self.formula.is_some() {
-            // An editor has the keyboard (Escape: [`Self::on_escape`]).
+        let asking = matches!(self.leaving, Some((_, Some(_))));
+        if self.editing.is_some() || self.formula.is_some() || asking {
+            // An editor or a question has the keyboard (Escape:
+            // [`Self::on_escape`]).
             return Task::none();
         }
         if mods.control() {
@@ -385,10 +408,8 @@ impl App {
                     }
                 }
                 service::apply_changes(&mut self.snapshot, &changes);
-                self.status = match unsaved {
-                    None => "saved".into(),
-                    Some(e) => e,
-                };
+                self.status = unsaved.clone().unwrap_or_else(|| "saved".into());
+                self.unsaved = unsaved;
             }
             Update::Restructured(structure, snapshot, unsaved) => {
                 self.pending = self.pending.saturating_sub(1);
@@ -413,12 +434,14 @@ impl App {
                     }
                 }
                 self.formula = None;
-                self.status = unsaved.unwrap_or_else(|| "recalculated".into());
+                self.status = unsaved.clone().unwrap_or_else(|| "recalculated".into());
+                self.unsaved = unsaved;
             }
             Update::SavedAs(target) => {
                 self.pending = self.pending.saturating_sub(1);
                 self.status = format!("saved as {target}");
                 self.target = target;
+                self.unsaved = None;
             }
             Update::Failed(e) => {
                 self.pending = self.pending.saturating_sub(1);
@@ -513,9 +536,49 @@ impl App {
         }
     }
 
+    /// Leave this model, to close the window or open another store in it. The
+    /// changes on their way are saved first; asked again meanwhile, or when
+    /// something would be lost, it asks the user ([`Message::LeaveAnyway`],
+    /// [`Message::Stay`]).
+    fn leave(&mut self, to: Leave) -> Task<Message> {
+        if self.editing.is_some() {
+            self.commit_edit();
+        }
+        let waited = self.leaving.take().is_some();
+        let lost = if self.pending > 0 {
+            if !waited {
+                self.status = "waiting for the last change to be saved…".into();
+                self.leaving = Some((to, None));
+                return Task::none();
+            }
+            Some("The last change is still being saved.".into())
+        } else if self.editing.is_some() {
+            Some(format!("What you typed is not stored: {}", self.status))
+        } else if let Some(why) = &self.unsaved {
+            // `why` starts with "not saved".
+            Some(format!("The last change is {why}"))
+        } else if self.target.is_empty() && !self.undo.is_empty() {
+            Some("This model is in memory only. Save As… keeps it.".into())
+        } else {
+            None
+        };
+        if lost.is_some() {
+            self.leaving = Some((to, lost));
+            return Task::none();
+        }
+        self.left(to)
+    }
+
+    /// Do what [`Self::leave`] was asked for.
+    fn left(&mut self, to: Leave) -> Task<Message> {
+        match to {
+            Leave::Close => cosmic::iced::exit(),
+            Leave::Open(target) => self.open_store(target),
+        }
+    }
+
     /// Open the store at `target` in this window: a new model service over
-    /// it, the old one ended (its saves are done: every edit saves as it
-    /// lands).
+    /// it, the old one ended (see [`Self::leave`] for its changes).
     pub fn open_store(&mut self, target: String) -> Task<Message> {
         let core = std::mem::take(&mut self.core);
         *self = App::with_service(core, target.clone(), Box::new(LocalService::new(target)));
@@ -951,7 +1014,6 @@ fn leaves_the_cell(m: &Message) -> bool {
         | Message::ToggleChart
         | Message::Open
         | Message::SaveAs
-        | Message::Dropped(_)
         | Message::Undo
         | Message::Redo
         | Message::Print => true,
@@ -1037,6 +1099,11 @@ impl cosmic::Application for App {
                 cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonReleased(
                     cosmic::iced::mouse::Button::Left,
                 )) => Some(Message::Release),
+                // The window manager's close (the header bar's button:
+                // [`cosmic::Application::on_app_exit`]).
+                cosmic::iced::Event::Window(cosmic::iced::window::Event::CloseRequested) => {
+                    Some(Message::Close)
+                }
                 // A model file dropped on the window opens in it.
                 cosmic::iced::Event::Window(cosmic::iced::window::Event::FileDropped(paths)) => {
                     paths.into_iter().next().map(Message::Dropped)
@@ -1056,10 +1123,33 @@ impl cosmic::Application for App {
         ])
     }
 
-    /// Escape (libcosmic routes it here, focused editor or not): close the
-    /// cell editor unsaved, else drop the range.
+    /// The header bar's close button.
+    fn on_app_exit(&mut self) -> Option<Message> {
+        Some(Message::Close)
+    }
+
+    /// The question [`App::leave`] asks.
+    fn dialog(&self) -> Option<Element<'_, Message>> {
+        let (to, lost) = self.leaving.as_ref()?;
+        let (title, go) = match to {
+            Leave::Close => ("Close and lose changes?", "Close"),
+            Leave::Open(_) => ("Open another model and lose changes?", "Open"),
+        };
+        let d = widget::dialog()
+            .title(title)
+            .body(lost.as_deref()?)
+            .primary_action(widget::button::destructive(go).on_press(Message::LeaveAnyway))
+            .secondary_action(widget::button::standard("Cancel").on_press(Message::Stay));
+        Some(d.into())
+    }
+
+    /// Escape (libcosmic routes it here, focused editor or not): stay in this
+    /// model, else close the cell editor unsaved, else drop the range.
     fn on_escape(&mut self) -> Task<Message> {
-        if self.editing.take().is_some() || self.formula.take().is_some() {
+        if self.leaving.take().is_some()
+            || self.editing.take().is_some()
+            || self.formula.take().is_some()
+        {
             self.status.clear();
         } else {
             self.anchor = None;
@@ -1078,8 +1168,24 @@ impl cosmic::Application for App {
         match message {
             Message::Service(u) => {
                 let opened = matches!(u, Update::Opened(..));
+                if matches!(u, Update::Failed(_)) {
+                    // The change was refused: stay, to show why.
+                    self.leaving = None;
+                }
                 self.apply(u);
+                if self.pending == 0 && matches!(self.leaving, Some((_, None))) {
+                    if let Some((to, _)) = self.leaving.take() {
+                        return self.leave(to);
+                    }
+                }
                 return self.after(opened);
+            }
+            Message::Close => return self.leave(Leave::Close),
+            Message::Stay => self.leaving = None,
+            Message::LeaveAnyway => {
+                if let Some((to, _)) = self.leaving.take() {
+                    return self.left(to);
+                }
             }
             Message::Shoot => {
                 if let Some(id) = self.core.main_window_id() {
@@ -1148,7 +1254,7 @@ impl cosmic::Application for App {
             Message::Open => return choose(false),
             Message::SaveAs => return choose(true),
             Message::Chosen(_, None) => {}
-            Message::Chosen(false, Some(path)) => return self.open_store(path),
+            Message::Chosen(false, Some(path)) => return self.leave(Leave::Open(path)),
             Message::Chosen(true, Some(path)) => {
                 self.pending += 1;
                 self.status = "saving…".into();
@@ -1157,7 +1263,9 @@ impl cosmic::Application for App {
                     self.status = "the model thread stopped: not saved".into();
                 }
             }
-            Message::Dropped(p) => return self.open_store(p.to_string_lossy().into_owned()),
+            Message::Dropped(p) => {
+                return self.leave(Leave::Open(p.to_string_lossy().into_owned()))
+            }
             #[cfg(windows)]
             Message::DroppedCells(at, cells) => {
                 // The drop target speaks system pixels; the grid, the app's.
@@ -2307,6 +2415,107 @@ mod tests {
         app.apply(u.unwrap());
         assert_eq!(app.measures.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether `task` ends the program.
+    fn exits(task: Task<Message>) -> bool {
+        use cosmic::iced::runtime::{task::into_stream, Action};
+        let Some(s) = into_stream(task) else {
+            return false;
+        };
+        futures::executor::block_on_stream(s).any(|a| matches!(a, Action::Exit))
+    }
+
+    /// Closing waits for the change on its way, then closes; the store has it.
+    #[test]
+    fn closing_waits_for_the_last_change() {
+        let path = std::env::temp_dir().join(format!("improv-cosmic-q{}.db", std::process::id()));
+        let db = path.to_string_lossy().into_owned();
+        let mut store = improv_store::Store::open(&db).unwrap();
+        store.save_model(&revenue_model()).unwrap();
+        drop(store);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let mut app = App::with_service(Core::default(), db.clone(), Box::new(Idle));
+        app.service = service::spawn(Box::new(LocalService::new(db.clone())), tx);
+        app.apply(next(&mut rx));
+        // Typed, and closed without Enter.
+        typed(&mut app, "7");
+        let update = cosmic::Application::update;
+        assert!(!exits(update(&mut app, Message::Close)), "not saved yet");
+        assert_eq!(app.pending, 1);
+        assert!(exits(update(&mut app, Message::Service(next(&mut rx)))));
+        let back = improv_store::Store::open(&db)
+            .unwrap()
+            .load_model()
+            .unwrap();
+        let at = improv_engine::decode_coord(&[(1, 10), (2, 20)].into_iter().collect());
+        let seven = improv_core_model::Value::Number(7.0);
+        assert_eq!(back.input(MeasureId(100), &at), Some(&seven));
+        for f in ["db", "db-wal", "db-shm"] {
+            let _ = std::fs::remove_file(path.with_extension(f));
+        }
+    }
+
+    /// Closing asks when something would be lost: a model in memory, a change
+    /// the store refused, a text the cell refuses, a save that hangs.
+    #[test]
+    fn closing_asks_before_it_loses_changes() {
+        let update = cosmic::Application::update;
+        let asks = |app: &App| match &app.leaving {
+            Some((_, Some(why))) => why.clone(),
+            other => panic!("{other:?}"),
+        };
+        let (mut app, mut rx) = live(revenue_model());
+        assert!(exits(update(&mut app, Message::Close)), "nothing to lose");
+        typed(&mut app, "7");
+        round(&mut app, &mut rx, Message::EditCommit);
+        assert!(!exits(update(&mut app, Message::Close)));
+        assert!(asks(&app).contains("in memory"));
+        assert!(cosmic::Application::dialog(&app).is_some());
+        send(&mut app, Message::Stay);
+        assert!(cosmic::Application::dialog(&app).is_none());
+        // In a store, but the last change is not.
+        app.target = "/x.db".into();
+        app.apply(Update::Edited(
+            Arc::new(vec![]),
+            Arc::default(),
+            Some("not saved: the disk is full".into()),
+        ));
+        assert!(!exits(update(&mut app, Message::Close)));
+        assert!(asks(&app).contains("disk is full"));
+        app.apply(Update::Edited(Arc::new(vec![]), Arc::default(), None));
+        app.leaving = None;
+        typed(&mut app, "x");
+        assert!(!exits(update(&mut app, Message::Close)));
+        assert!(asks(&app).contains("not a number"));
+        let _ = cosmic::Application::on_escape(&mut app);
+        let _ = cosmic::Application::on_escape(&mut app);
+        assert!(app.leaving.is_none() && app.editing.is_none());
+        app.pending = 1;
+        send(&mut app, Message::Close);
+        assert_eq!(app.leaving, Some((Leave::Close, None)), "it waits");
+        assert!(!exits(update(&mut app, Message::Close)));
+        assert!(asks(&app).contains("still being saved"));
+        assert!(exits(update(&mut app, Message::LeaveAnyway)));
+        // The change it waits for is refused: it stays, and says why.
+        app.leaving = Some((Leave::Close, None));
+        app.pending = 1;
+        let refused = Message::Service(Update::Failed("no".into()));
+        assert!(!exits(update(&mut app, refused)));
+        assert_eq!((app.leaving.is_none(), app.status.as_str()), (true, "no"));
+    }
+
+    /// A file dropped on an unsaved model asks first, then opens.
+    #[test]
+    fn a_dropped_file_asks_before_it_replaces_an_unsaved_model() {
+        let (mut app, mut rx) = live(revenue_model());
+        typed(&mut app, "7");
+        round(&mut app, &mut rx, Message::EditCommit);
+        let other = "/nonexistent-dir-improv/other.db";
+        send(&mut app, Message::Dropped(other.into()));
+        assert_eq!((app.target.as_str(), app.undo.len()), ("", 1), "kept");
+        send(&mut app, Message::LeaveAnyway);
+        assert_eq!((app.target.as_str(), app.undo.len()), (other, 0));
     }
 
     /// Send `m`, then apply what the service answers.

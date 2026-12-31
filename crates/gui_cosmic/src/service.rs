@@ -153,7 +153,7 @@ impl LocalService {
         if self.target.is_empty() {
             return Ok(());
         }
-        let mut store = Store::open(&self.target).map_err(|e| e.to_string())?;
+        let mut store = Store::open(&self.target).map_err(|e| format!("not saved: {e}"))?;
         store.adopt_save_token(std::mem::take(&mut self.token));
         let r = store.save_changes(&self.model, changes);
         self.token = store.take_save_token();
