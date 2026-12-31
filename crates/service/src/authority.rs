@@ -1018,8 +1018,11 @@ impl Authority {
                 if m.view_by_name(&name).is_some_and(|x| x.id != vid) {
                     return Err(Refusal::bad(format!("a view is already named {name:?}")));
                 }
-                let matrices = v.matrices.unwrap_or_else(|| old.matrices());
-                let view = self.view_of(&g, vid, name.clone(), matrices)?;
+                let mut view = match v.matrices {
+                    Some(ms) => keep_hidden(&g, old, self.view_of(&g, vid, name.clone(), ms)?),
+                    None => old.clone(),
+                };
+                view.name = Name(name.clone());
                 c.add_view(view);
                 (c, format!("saved view {name}"), None)
             }
@@ -1620,6 +1623,43 @@ fn visible_view(g: &Gate, v: &View) -> Option<View> {
         primary,
         left.collect(),
     ))
+}
+
+/// `new`, made from what [`visible_view`] shows of `old`, with the parts of
+/// `old` it does not show: hidden matrices stay in their places, and a
+/// matrix keeps its hidden page item, unless `new` picks another, and the
+/// hidden items of each filter `new` still has.
+fn keep_hidden(g: &Gate, old: &View, new: View) -> View {
+    let mut was = old.matrices();
+    was.retain(|o| g.sees_measure(o.measure));
+    let mut shown = new.matrices().into_iter().map(|mut p| {
+        // The matrices of one measure pair up in order.
+        let Some(i) = was.iter().position(|o| o.measure == p.measure) else {
+            return p;
+        };
+        let o = was.remove(i);
+        for (c, i) in o.page_items {
+            if !g.sees_item(i) && p.page_items.iter().all(|(k, _)| *k != c) {
+                p.page_items.push((c, i));
+            }
+        }
+        for f in &mut p.filters {
+            let old = o.filters.iter().filter(|x| x.category == f.category);
+            let items = old.flat_map(|x| x.items.iter().copied());
+            f.items.extend(items.filter(|i| !g.sees_item(*i)));
+        }
+        p
+    });
+    let mut out = Vec::new();
+    for o in old.matrices() {
+        match g.sees_measure(o.measure) {
+            true => out.extend(shown.next()),
+            false => out.push(o),
+        }
+    }
+    out.extend(shown);
+    let primary = out.remove(0);
+    View::from_matrices(new.id, new.name, primary, out)
 }
 
 fn scrub_item(filters: &mut [Filter], pages: &mut Vec<(CategoryId, ItemId)>, i: ItemId) {

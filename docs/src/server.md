@@ -145,6 +145,9 @@ allow.
   Salary. No refusal or hint names a hidden measure: one that breaks
   something hidden (a cycle through it, a delete it stands in the way of)
   says only that.
+- **A shared view keeps its hidden parts.** A view is shown without the
+  matrices, page items and filter items the caller may not see. Renaming
+  it, or saving the matrices shown, leaves those as they were.
 - **Totals are the model's.** Derived values are computed over all the
   data, hidden cells included, and then filtered. See
   [Totals and what they reveal](./policies.md#totals-and-what-they-reveal).

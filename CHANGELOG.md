@@ -533,6 +533,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   `POST /v1/cells` named the same cell more than once, its undo left the
   batch's second to last value there. It now restores what the cell held
   before the batch.
+- **Changing a shared view no longer drops the parts you cannot see.** Under
+  access policies, a user of improv-server who saved a view someone else had
+  made removed the matrices, page items and filter items hidden from them, for
+  everyone, and could not rename such a view at all (404). Those parts now
+  stay.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

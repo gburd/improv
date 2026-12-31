@@ -2424,3 +2424,57 @@ fn a_cell_named_twice_is_undone_to_what_it_was() {
     done(&mut a, Request::Redo);
     assert_eq!(cell(&a, 101, &A25), Some(WireValue::Number(2.0)));
 }
+
+/// Someone who changes a shared view keeps the parts of it they cannot
+/// see: a rename touches no matrix, and saving what they see keeps the
+/// hidden matrices, filter items and page items.
+#[test]
+fn changing_a_view_keeps_its_hidden_parts() {
+    let path = stored(&revenue_model());
+    let hide = Deny(vec![
+        ("ann".into(), Action::ReadItem, Resource::Item(ItemId(21))),
+        (
+            "ann".into(),
+            Action::ReadMeasure,
+            Resource::Measure(MeasureId(100)),
+        ),
+    ]);
+    let mut a = Authority::with_policy(&path, Box::new(hide)).unwrap();
+    let price = placed(100, (2, 21), &[21]);
+    let quantity = placed(101, (2, 21), &[20, 21]);
+    let view = |name: Option<&str>, ms: Option<Vec<MatrixPlacement>>| ViewReq {
+        name: name.map(Into::into),
+        matrices: ms,
+    };
+    let bob = Principal::user("bob");
+    let both = vec![price.clone(), quantity.clone()];
+    a.serve(
+        &bob,
+        "b",
+        Request::SaveView(view(Some("Both"), Some(both.clone()))),
+    )
+    .unwrap();
+    let stored = |a: &Authority| a.model().views[&improv_core_model::ViewId(1)].matrices();
+    done(&mut a, Request::UpdateView(1, view(Some("Mine"), None)));
+    assert_eq!(stored(&a), both, "renamed");
+    // She saves what she is shown, with Quantity's rows and columns swapped.
+    let mut hers = a.structure(&ann()).views[0].matrices();
+    assert_eq!(hers.len(), 1);
+    hers[0].axis_order = vec![CategoryId(2), CategoryId(1)];
+    done(
+        &mut a,
+        Request::UpdateView(1, view(None, Some(hers.clone()))),
+    );
+    let mut want = quantity.clone();
+    want.axis_order = hers[0].axis_order.clone();
+    assert_eq!(stored(&a), vec![price.clone(), want.clone()]);
+    // A page item she picks replaces the one she could not see; a filter
+    // she takes off is off.
+    hers[0].page_items = vec![(CategoryId(2), ItemId(20))];
+    hers[0].filters.clear();
+    done(
+        &mut a,
+        Request::UpdateView(1, view(None, Some(hers.clone()))),
+    );
+    assert_eq!(stored(&a), vec![price, hers[0].clone()]);
+}

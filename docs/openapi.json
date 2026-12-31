@@ -589,7 +589,7 @@
       "put": {
         "summary": "Change a view",
         "x-improv-scope": "write",
-        "description": "Its name, its matrices, or both.",
+        "description": "Its name, its matrices, or both. What the view has that the caller may not see (matrices, page items, filter items) stays in it.",
         "parameters": [{ "$ref": "#/components/parameters/Id" }, { "$ref": "#/components/parameters/Session" }],
         "requestBody": {
           "required": true,

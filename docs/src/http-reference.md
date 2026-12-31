@@ -588,7 +588,7 @@ Request body: [ViewBody](#viewbody).
 
 **Change a view** Scope: `write`.
 
-Its name, its matrices, or both.
+Its name, its matrices, or both. What the view has that the caller may not see (matrices, page items, filter items) stays in it.
 
 - Path parameter `id`: `{"minimum":0,"type":"integer"}`.
 
