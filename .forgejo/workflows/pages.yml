@@ -27,11 +27,19 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends ca-certificates curl git unzip nodejs >/dev/null
+          cd /tmp
+          curl -sSfL -o mdbook.tgz https://github.com/rust-lang/mdBook/releases/download/v0.4.52/mdbook-v0.4.52-x86_64-unknown-linux-gnu.tar.gz
+          curl -sSfL -o mermaid.tgz https://github.com/badboy/mdbook-mermaid/releases/download/v0.16.2/mdbook-mermaid-v0.16.2-x86_64-unknown-linux-gnu.tar.gz
+          curl -sSfL -o linkcheck.zip https://github.com/Michael-F-Bryan/mdbook-linkcheck/releases/download/v0.7.7/mdbook-linkcheck.x86_64-unknown-linux-gnu.zip
+          sha256sum -c <<'SUMS'
+          c0b903f01dd8f4edc644372ad2b80b1fdddd12552d37b6a098657cbd8eddd768  mdbook.tgz
+          53212493f30f15248236b26964355fd84bd5ac66359242e42f5aa2fa8d2e4997  mermaid.tgz
+          18cebca9493804b307b39a44af2664cdfa881e84b8d92a94205d6c51572318ef  linkcheck.zip
+          SUMS
           cd /usr/local/bin
-          curl -sSfL https://github.com/rust-lang/mdBook/releases/download/v0.4.52/mdbook-v0.4.52-x86_64-unknown-linux-gnu.tar.gz | tar xz
-          curl -sSfL https://github.com/badboy/mdbook-mermaid/releases/download/v0.16.2/mdbook-mermaid-v0.16.2-x86_64-unknown-linux-gnu.tar.gz | tar xz
-          curl -sSfL -o /tmp/lc.zip https://github.com/Michael-F-Bryan/mdbook-linkcheck/releases/download/v0.7.7/mdbook-linkcheck.x86_64-unknown-linux-gnu.zip
-          unzip -qo /tmp/lc.zip mdbook-linkcheck && chmod +x mdbook-linkcheck
+          tar xzf /tmp/mdbook.tgz
+          tar xzf /tmp/mermaid.tgz
+          unzip -qo /tmp/linkcheck.zip mdbook-linkcheck && chmod +x mdbook-linkcheck
           mdbook --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the guide

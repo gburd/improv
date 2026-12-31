@@ -196,4 +196,5 @@ is rustc **1.97** (`rust-version` in the workspace; CI has a 1.97 job).
   `docker` label (Codeberg's hosted runners stop jobs after 2–10 minutes).
 - Clippy in CI lints only Improv crates (`-p improv_*`); the Mentat
   dependency emits its own upstream warnings that must not fail our gate.
-- Action versions are pinned by commit SHA; keep them current but pinned.
+- Actions are pinned by commit SHA, the PGXN container by digest, and
+  downloaded tools by SHA-256; keep them current but pinned.

@@ -93,6 +93,7 @@ jobs:
       image: rust:1.97-bookworm
     env:
       VERUS_RELEASE: 0.2026.11.02.8bf68ee
+      VERUS_SHA256: f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,6 +104,7 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal
           zip="verus-${VERUS_RELEASE}-x86-linux.zip"
           curl -fsSL -o "$zip" "https://github.com/verus-lang/verus/releases/download/release/${VERUS_RELEASE}/${zip}"
+          echo "$VERUS_SHA256  $zip" | sha256sum -c
           unzip -q "$zip"
       - name: Verify
         working-directory: improv

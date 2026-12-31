@@ -22,6 +22,12 @@ on:
         description: The release tag to publish (vX.Y.Z)
         required: true
         type: string
+    # Not `required`: the first step says what to do when they are missing.
+    secrets:
+      PGXN_USERNAME:
+        required: false
+      PGXN_PASSWORD:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -38,7 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     container:
-      image: pgxn/pgxn-tools
+      # v1.7.1, by digest: the PGXN password enters this container.
+      image: pgxn/pgxn-tools@sha256:53e79ef1c8b9a0ee88b51e89b36fd30c46c9f2326aec0cde1d7f66e47ad719ff
     steps:
       - name: Require the PGXN secrets
         env:
