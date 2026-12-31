@@ -41,6 +41,7 @@ cannot be read, the library says why and leaves its file as it is.
 - **On Phone (Portrait)**:
   - Tap **Pivot** in the top bar (or **Pivot Categories** at the bottom) to open the pivot sheet and rearrange axes.
 - **Page Slicing**:
+  - A grid of more than 100 rows or 50 columns shows one part at a time: the strip above it says which, and its buttons go to the rest.
   - Whenever a category (like `Region`) sits on the **Page** axis, use the **Page Filter Strip** above the grid (`Americas`, `EMEA`, `APAC`) to slice the 2D table by region.
 
 ### 4. Experiment with Formulas & What-If Shocks

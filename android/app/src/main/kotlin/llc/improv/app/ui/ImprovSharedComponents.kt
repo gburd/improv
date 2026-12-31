@@ -776,6 +776,53 @@ fun WhatIfStrip(
 }
 
 /**
+ * Says which part of a grid larger than one page is shown, and turns the page.
+ */
+@Composable
+fun GridPageStrip(
+    uiState: ImprovUiState,
+    onTurnPage: (Int, Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val vp = uiState.viewport
+    val rows = pageLabel("Rows", uiState.firstRow, vp.rowHeaders.size, vp.totalRows)
+    val cols = pageLabel("Columns", uiState.firstCol, vp.colHeaders.size, vp.totalCols)
+    if (rows == null && cols == null) return
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xFFE2E8F0))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (rows != null) {
+            PageButton("Previous rows", uiState.firstRow > 0) { onTurnPage(-1, 0) }
+            Text(rows, fontSize = 11.sp, color = Color(0xFF1E293B))
+            PageButton("Next rows", uiState.firstRow + vp.rowHeaders.size < vp.totalRows.toInt()) { onTurnPage(1, 0) }
+        }
+        if (cols != null) {
+            PageButton("Previous columns", uiState.firstCol > 0) { onTurnPage(0, -1) }
+            Text(cols, fontSize = 11.sp, color = Color(0xFF1E293B))
+            PageButton("Next columns", uiState.firstCol + vp.colHeaders.size < vp.totalCols.toInt()) { onTurnPage(0, 1) }
+        }
+    }
+}
+
+@Composable
+private fun PageButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+    ) {
+        Text(label, fontSize = 11.sp)
+    }
+}
+
+/**
  * Full Analytical Studio panel providing:
  * 1. Real-time Statistical Slice Summary (Sum, Mean, Median, Min, Max, StdDev) + visual bar distribution
  * 2. One-tap What-If Scenario & Sensitivity Shocks, never saved ([WhatIfStrip] resets them)

@@ -61,6 +61,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Android: a typed value is entered when you go on to something else.**
   Tapping another cell, or anything else but Set or the keyboard's Done key,
   dropped it. Text that is not a number is refused with a message.
+- **Android: rows past the 100th and columns past the 50th can be reached.**
+  They were left out without a word; the example's six measures reach that
+  at 17 items on the rows. A strip above a larger grid now says which part
+  it shows, such as "Rows 1 to 100 of 4,000", and has buttons for the rest.
 - **Android: `NaN` and `Infinity` are refused as cell values**, typed or
   imported. No store can hold them, so one stopped later saves.
 

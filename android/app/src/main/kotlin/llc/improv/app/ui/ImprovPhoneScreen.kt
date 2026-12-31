@@ -193,6 +193,7 @@ fun ImprovPhoneScreen(
                 onSelectPageItem = viewModel::selectPageItem,
             )
             WhatIfStrip(measures = uiState.measures, onReset = viewModel::resetWhatIf)
+            GridPageStrip(uiState = uiState, onTurnPage = viewModel::turnPage)
 
             // Semantic Coordinate & Cell Value Bar
             SemanticCoordinateBar(

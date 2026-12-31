@@ -368,6 +368,36 @@ class ImprovViewModelTest {
     }
 
     @Test
+    fun everyRowOfALargeGridCanBeShownAndEdited() {
+        val vm = largeGrid()
+        val state = { vm.uiState.value }
+        val shown = { state().run { pageLabel("Rows", firstRow, viewport.rowHeaders.size, viewport.totalRows) } }
+        assertEquals("Rows 1 to 100 of 120", shown())
+        assertNull(state().run { pageLabel("Columns", firstCol, viewport.colHeaders.size, viewport.totalCols) })
+
+        vm.turnPage(1, 0)
+        assertEquals("Rows 101 to 120 of 120", shown())
+        vm.selectCell(19, 49)
+        val header = state().viewport.rowHeaders[19]
+        assertTrue(header, header.endsWith("Amount"))
+        vm.onSelectedCellEditBufferChanged("31415")
+        // There is no third page, and turning to it changes nothing.
+        vm.turnPage(1, 0)
+        assertEquals("31415", state().selectedCellEditBuffer)
+        vm.turnPage(-1, 0)
+        assertEquals("Rows 1 to 100 of 120", shown())
+        assertFalse(state().viewport.cells.any { it.formatted == "31415" })
+        vm.turnPage(1, 0)
+        assertEquals("31415", state().viewport.cellAt(19, 49)!!.formatted)
+
+        // A pivot that leaves fewer rows than this page starts at shows the first page.
+        val month = state().columnCategories.first { it.name == "Month" }
+        vm.applyPivotLayout(month.id, "")
+        assertEquals(0, state().firstRow)
+        assertTrue(state().viewport.cells.isNotEmpty())
+    }
+
+    @Test
     fun everyFetchedCellOfALargeGridCanBeSelected() {
         val vm = largeGrid()
         vm.selectCell(99, 49)

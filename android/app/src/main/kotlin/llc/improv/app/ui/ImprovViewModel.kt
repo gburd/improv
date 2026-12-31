@@ -16,6 +16,10 @@ import uniffi.improv_android_ffi.SliceAnalyticsSummary
 import uniffi.improv_android_ffi.ViewportCell
 import uniffi.improv_android_ffi.ViewportSnapshot
 
+/** The most rows and columns the grid shows at once; the rest are on further pages. */
+const val PAGE_ROWS = 100
+const val PAGE_COLS = 50
+
 /**
  * The spreadsheet UI state for the currently open workbook.  Every field
  * defaults to a neutral empty value; real content is seeded from the opened
@@ -39,6 +43,10 @@ data class ImprovUiState(
         activeMeasureName = "",
         cells = emptyList(),
     ),
+    /** Where in the whole grid [viewport] starts. */
+    val firstRow: Int = 0,
+    val firstCol: Int = 0,
+    /** The selected cell, counted from the start of [viewport]. */
     val selectedRow: Int = 0,
     val selectedCol: Int = 0,
     val selectedCellCoordinate: String = "",
@@ -288,7 +296,9 @@ class ImprovViewModel(
                 "Derived cells are computed by formulas; edit the formula instead."
             number == null -> "'$typed' is not a number; the cell is unchanged"
             else -> try {
-                engine.setCellValue(state.selectedRow.toUInt(), state.selectedCol.toUInt(), number)
+                val row = state.firstRow + state.selectedRow
+                val col = state.firstCol + state.selectedCol
+                engine.setCellValue(row.toUInt(), col.toUInt(), number)
                 null
             } catch (e: Exception) {
                 "Edit error: ${e.message}"
@@ -320,6 +330,8 @@ class ImprovViewModel(
         selectedRow: Int = _uiState.value.selectedRow,
         selectedCol: Int = _uiState.value.selectedCol,
         status: String? = null,
+        firstRow: Int = _uiState.value.firstRow,
+        firstCol: Int = _uiState.value.firstCol,
     ) {
         val engine = engine ?: return
         val allCategories = engine.getCategories()
@@ -335,12 +347,16 @@ class ImprovViewModel(
 
         val measures = engine.getMeasures()
         val formulas = engine.getFormulas()
-        val vp = engine.getViewport(0u, 100u, 0u, 50u)
+        val vp = engine.getViewport(firstRow.toUInt(), PAGE_ROWS.toUInt(), firstCol.toUInt(), PAGE_COLS.toUInt())
+        if (vp.cells.isEmpty() && (firstRow > 0 || firstCol > 0)) {
+            // The grid shrank, as by a pivot, and no longer reaches this page.
+            return refreshFromEngine(0, 0, status, firstRow = 0, firstCol = 0)
+        }
 
-        val totalRows = vp.rowHeaders.size
-        val totalCols = vp.colHeaders.size
-        val clampedRow = if (totalRows > 0) selectedRow.coerceIn(0, totalRows - 1) else 0
-        val clampedCol = if (totalCols > 0) selectedCol.coerceIn(0, totalCols - 1) else 0
+        val rows = vp.rowHeaders.size
+        val cols = vp.colHeaders.size
+        val clampedRow = if (rows > 0) selectedRow.coerceIn(0, rows - 1) else 0
+        val clampedCol = if (cols > 0) selectedCol.coerceIn(0, cols - 1) else 0
 
         val selectedCell = vp.cellAt(clampedRow, clampedCol)
         val semanticCoord = buildSemanticCoordinate(
@@ -378,6 +394,8 @@ class ImprovViewModel(
                 measures = measures,
                 formulas = formulas,
                 viewport = vp,
+                firstRow = firstRow,
+                firstCol = firstCol,
                 selectedRow = clampedRow,
                 selectedCol = clampedCol,
                 selectedCellCoordinate = semanticCoord,
@@ -460,6 +478,18 @@ class ImprovViewModel(
     fun selectCell(row: Int, col: Int) {
         if (!enterTypedValue()) return
         refreshFromEngine(selectedRow = row, selectedCol = col)
+    }
+
+    /** Shows the page of the grid [rowPages] down and [colPages] to the right, if there is one. */
+    fun turnPage(rowPages: Int, colPages: Int) {
+        val state = _uiState.value
+        val firstRow = state.firstRow + rowPages * PAGE_ROWS
+        val firstCol = state.firstCol + colPages * PAGE_COLS
+        if (firstRow !in 0 until state.viewport.totalRows.toInt()) return
+        if (firstCol !in 0 until state.viewport.totalCols.toInt()) return
+        if (!enterTypedValue()) return
+        refreshFromEngine(selectedRow = 0, selectedCol = 0, firstRow = firstRow, firstCol = firstCol)
+        updateScrollIndices(0, 0)
     }
 
     fun moveCellFocus(deltaRow: Int, deltaCol: Int) {
@@ -735,6 +765,11 @@ class ImprovViewModel(
         closeEngine()
     }
 }
+
+/** Which of [total] rows or columns ([what]) the grid shows, or null when it shows them all. */
+fun pageLabel(what: String, first: Int, shown: Int, total: UInt): String? =
+    if (shown.toUInt() == total) null
+    else String.format(java.util.Locale.US, "%s %,d to %,d of %,d", what, first + 1, first + shown, total.toInt())
 
 fun ViewportSnapshot.cellAt(row: Int, col: Int): ViewportCell? {
     val cols = colHeaders.size
