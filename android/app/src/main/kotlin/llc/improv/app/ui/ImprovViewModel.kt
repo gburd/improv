@@ -88,10 +88,6 @@ class ImprovViewModel(
     private val engineFactory: (String) -> ImprovMobileEngine = { ImprovMobileEngine.openOrCreate(it) },
 ) : ViewModel() {
 
-    companion object {
-        const val KEY_ACTIVE_MODEL_ID = "active_model_id"
-    }
-
     // Null until the user opens or creates a workbook.  Every engine-touching
     // method guards on this so a no-model library state cannot call the FFI.
     private var engine: ImprovMobileEngine? = null
