@@ -6,6 +6,9 @@ and improv(...) (the connection pool) at once.
 Every thread checks its own results, so a cross-thread mix-up in the cache or
 a pooled connection shows up as a wrong value, not just a crash.
 
+Then what else needs more than one connection or one database: see each
+test's own comment.
+
 Usage: python3 test/concurrency.py build/release/improv.duckdb_extension
 (needs the duckdb Python package: 1.5.6, or a 2.0 dev build)."""
 import os
@@ -18,9 +21,14 @@ import duckdb
 EXT = sys.argv[1]
 THREADS, ROUNDS = 16, 25
 
-db = os.path.join(tempfile.mkdtemp(), "conc.duckdb")
-con = duckdb.connect(db, config={"allow_unsigned_extensions": "true"})
-con.load_extension(EXT)
+
+def connect(name):
+    c = duckdb.connect(os.path.join(tempfile.mkdtemp(), name), config={"allow_unsigned_extensions": "true"})
+    c.load_extension(EXT)
+    return c
+
+
+con = connect("conc.duckdb")
 con.execute("CREATE TABLE f AS SELECT i % 7 AS k, i AS v FROM range(700) t(i)")
 MODEL = "category K = k\ninput V = v sum\nW = V * {m}\n"
 # sum(v) for k: v = 7j + k, j = 0..99
@@ -58,5 +66,20 @@ for t in ts:
     t.start()
 for t in ts:
     t.join()
+
+
+def check(name, got, want):
+    if got != want:
+        errors.append(f"{name}: got {got}, want {want}")
+
+
+# improv() reads the database it is called in, not the first one that loaded
+# the extension.
+other = connect("other.duckdb")
+other.execute("CREATE TABLE f AS SELECT 0 AS k, 222 AS v")
+one = MODEL.format(m=1)
+check("second database", other.execute("SELECT value FROM improv('f', ?)", [one]).fetchall(), [(222.0,)])
+check("first database", len(con.execute("SELECT value FROM improv('f', ?)", [one]).fetchall()), 7)
+
 print("\n".join(errors) or f"concurrency OK: {THREADS} threads x {ROUNDS} rounds (duckdb {duckdb.__version__})")
 sys.exit(1 if errors else 0)

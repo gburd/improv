@@ -45,9 +45,9 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
   by formula text and the inputs' names and types.
 - **source** is a table or view name, or a query (`SELECT`, `WITH`, `FROM`,
   `VALUES`, or parenthesized). It is read at bind time through one of the
-  extension's own connections (a pool cloned from the loading connection
-  in the entrypoint, `IMPROV_DUCKDB_POOL`, default one per core up to 8, as
-  in mentat's DuckDB extension). It therefore sees committed data, not the
+  extension's own connections (a pool per database, cloned from the loading
+  connection in the entrypoint, `IMPROV_DUCKDB_POOL`, default one per core
+  up to 8). It therefore sees committed data, not the
   calling transaction's uncommitted writes, and not the caller's `TEMP`
   tables (they belong to one connection): materialize into a regular table
   first.

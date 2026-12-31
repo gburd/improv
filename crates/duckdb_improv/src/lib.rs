@@ -9,8 +9,8 @@
 //! The logic lives in `improv_duckdb_model`; this crate moves values across
 //! the C API. `improv(...)` reads its source with SQL at bind time, on a pool
 //! of connections cloned from the one DuckDB hands the entrypoint
-//! (`IMPROV_DUCKDB_POOL`, default one per core up to 8), the way mentat's
-//! DuckDB extension does.
+//! (`IMPROV_DUCKDB_POOL`, default one per core up to 8). Each database that
+//! loads the extension has its own pool.
 //!
 //! EXTENSION-ONLY: the `loadable-extension` feature replaces the DuckDB C API
 //! with the function pointers DuckDB passes in; a normal client
@@ -18,7 +18,8 @@
 
 use std::error::Error;
 use std::fmt::Write as _;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::ops::Deref;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use duckdb::core::{DataChunkHandle, Inserter, LogicalTypeHandle, LogicalTypeId};
 use duckdb::ffi::duckdb_string_t;
@@ -32,27 +33,17 @@ use improv_duckdb_model::{self as dm, CellValue, ValueType};
 type BoxErr = Box<dyn Error>;
 
 // ---------------------------------------------------------------------------
-// Connections (mentat's Pool / Lease).
+// Connections.
 // ---------------------------------------------------------------------------
 
-/// One of the extension's connections to the host database.
-#[derive(Clone, Copy)]
-struct Conn(&'static Connection);
-
-// SAFETY: a `duckdb::Connection` is `Send` but not `Sync` (its statement
-// cache is a RefCell). A `Conn` is in the pool or leased to exactly one call
-// (`conn()`), so no two threads use one connection at once.
-unsafe impl Send for Conn {}
-
-/// The extension's connections, made in the entrypoint: the database handle
-/// DuckDB passes it is only valid during that call. An `improv(...)` bind
-/// leases one for as long as it reads its source.
+/// The extension's connections to one database, all made in the entrypoint:
+/// the database handle DuckDB passes it is only valid during that call, and
+/// the C API has no way to connect later. An `improv(...)` leases one for as
+/// long as it reads its source.
 struct Pool {
-    free: Mutex<Vec<Conn>>,
+    free: Mutex<Vec<Connection>>,
     returned: Condvar,
 }
-
-static POOL: OnceLock<Pool> = OnceLock::new();
 
 /// Connections to open: `IMPROV_DUCKDB_POOL`, else one per core up to 8.
 fn pool_size() -> usize {
@@ -63,30 +54,60 @@ fn pool_size() -> usize {
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)))
 }
 
-/// A leased connection; dropping it returns the connection to the pool.
-struct Lease(Conn);
+/// A leased connection; dropping it returns the connection to its pool.
+struct Lease<'a> {
+    pool: &'a Pool,
+    /// `None` only while dropping.
+    conn: Option<Connection>,
+}
 
-impl Drop for Lease {
-    fn drop(&mut self) {
-        if let Some(pool) = POOL.get() {
-            pool.free
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(self.0);
-            pool.returned.notify_one();
-        }
+impl Deref for Lease<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("leased until dropped")
     }
 }
 
-/// A free connection, waiting for one if all are leased.
-fn conn() -> Result<Lease, BoxErr> {
-    let pool = POOL.get().ok_or("improv: extension not initialized")?;
-    let mut free = pool.free.lock().unwrap_or_else(|e| e.into_inner());
-    loop {
-        if let Some(c) = free.pop() {
-            return Ok(Lease(c));
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let mut free = self
+            .pool
+            .free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        free.extend(self.conn.take());
+        self.pool.returned.notify_one();
+    }
+}
+
+impl Pool {
+    /// A pool of [`pool_size`] connections to `con`'s database.
+    fn open(con: &Connection) -> Result<Pool> {
+        let free = (0..pool_size())
+            .map(|_| con.try_clone())
+            .collect::<Result<_>>()?;
+        Ok(Pool {
+            free: Mutex::new(free),
+            returned: Condvar::new(),
+        })
+    }
+
+    /// A free connection, waiting for one if all are leased.
+    fn lease(&self) -> Lease<'_> {
+        let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(c) = free.pop() {
+                return Lease {
+                    pool: self,
+                    conn: Some(c),
+                };
+            }
+            free = self
+                .returned
+                .wait(free)
+                .unwrap_or_else(PoisonError::into_inner);
         }
-        free = pool.returned.wait(free).unwrap_or_else(|e| e.into_inner());
     }
 }
 
@@ -358,11 +379,10 @@ struct ModelBind {
 /// Read the source and evaluate the model at bind time (the columns depend
 /// on the spec). The cells stay in the engine's form; `func` writes each
 /// chunk's rows from them, so no row is materialized beyond its chunk.
-fn evaluate(source: &str, model: &str) -> Result<(dm::Spec, dm::Cells), BoxErr> {
+fn evaluate(pool: &Pool, source: &str, model: &str) -> Result<(dm::Spec, dm::Cells), BoxErr> {
     let spec = dm::parse_spec(model)?;
-    let lease = conn()?;
-    let c = lease.0 .0;
-    let columns = query(c, &dm::describe_sql(source), |r| {
+    let c = pool.lease();
+    let columns = query(&c, &dm::describe_sql(source), |r| {
         Ok(dm::Column {
             name: r.get(0)?,
             ty: r.get(1)?,
@@ -374,7 +394,7 @@ fn evaluate(source: &str, model: &str) -> Result<(dm::Spec, dm::Cells), BoxErr> 
         .dims
         .iter()
         .map(|d| {
-            query(c, &dm::items_sql(source, d), |r| {
+            query(&c, &dm::items_sql(source, d), |r| {
                 Ok(text_at(r, 0)?.unwrap_or_default())
             })
         })
@@ -383,14 +403,14 @@ fn evaluate(source: &str, model: &str) -> Result<(dm::Spec, dm::Cells), BoxErr> 
     let mut facts = Vec::with_capacity(bound.inputs.len());
     for (i, (_, vt)) in bound.inputs.iter().enumerate() {
         let sql = dm::input_sql(source, &spec, &bound, i)?;
-        facts.push(query(c, &sql, |r| {
+        facts.push(query(&c, &sql, |r| {
             let dims = (0..ndims)
                 .map(|d| text_at(r, d))
                 .collect::<Result<_, _>>()?;
             Ok((dims, value_at(r, ndims, *vt)?))
         })?);
     }
-    drop(lease);
+    drop(c);
     let cells = dm::cells(&spec, &bound, &items, facts)?;
     Ok((spec, cells))
 }
@@ -404,7 +424,9 @@ impl VTab for ImprovModel {
     fn bind(bind: &BindInfo) -> Result<ModelBind, BoxErr> {
         let source = param(bind, 0).ok_or("improv: source must not be NULL")?;
         let model = param(bind, 1).ok_or("improv: model must not be NULL")?;
-        let (spec, cells) = evaluate(&source, &model)?;
+        // SAFETY: the entrypoint registers `improv` with an `Arc<Pool>`.
+        let pool = unsafe { &*bind.get_extra_info::<Arc<Pool>>() };
+        let (spec, cells) = evaluate(pool, &source, &model)?;
         bind.add_result_column("measure", varchar());
         for c in &spec.categories {
             bind.add_result_column(&c.name, varchar());
@@ -451,19 +473,10 @@ impl VTab for ImprovModel {
 
 #[duckdb_entrypoint_c_api]
 pub unsafe fn extension_entrypoint(con: Connection) -> Result<(), Box<dyn Error>> {
-    if POOL.get().is_none() {
-        let mut free = Vec::new();
-        for _ in 0..pool_size() {
-            free.push(Conn(Box::leak(Box::new(con.try_clone()?))));
-        }
-        let _ = POOL.set(Pool {
-            free: Mutex::new(free),
-            returned: Condvar::new(),
-        });
-    }
     con.register_scalar_function::<ImprovCalc>("improv_calc")?;
     con.register_scalar_function::<ImprovCalcText>("improv_calc_text")?;
     con.register_table_function::<ImprovFunctions>("improv_functions")?;
-    con.register_table_function::<ImprovModel>("improv")?;
+    let pool = Arc::new(Pool::open(&con)?);
+    con.register_table_function_with_extra_info::<ImprovModel, _>("improv", &pool)?;
     Ok(())
 }

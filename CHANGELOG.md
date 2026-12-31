@@ -416,6 +416,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   (`#NUM!`), as `eval` does.
 - **Passwords stay out of messages.** `improv init` and the TUI's "cannot
   open model" printed the whole database URL, password included.
+- **DuckDB: `improv()` reads the database it is called in.** With two
+  databases open in one process (two files in a notebook, `.open` in the
+  DuckDB CLI, two `:memory:` databases), `improv()` in the second one read
+  the first one's tables: another table's numbers, or "table does not
+  exist".  Each database now has its own connections.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
