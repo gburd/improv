@@ -48,6 +48,8 @@ const UNDO_CELLS: usize = 500_000;
 /// they hold; past either a client reloads.
 const LOG_DEPTH: usize = 1024;
 const LOG_CELLS: usize = 200_000;
+/// Most kinds of cell looked at for one measure's capabilities.
+const MAX_CLASSES: usize = 10_000;
 /// Most edits in one batch.
 pub const MAX_EDITS: usize = 10_000;
 /// Most cells one window returns.
@@ -110,30 +112,41 @@ impl From<StoreError> for Refusal {
 type Answer<T> = Result<T, Refusal>;
 
 /// Whether the caller may edit all, some or none of input measure `id`'s
-/// cells. Checks every cell of its grid: a session answers each from its
-/// class cache, so this is a few lookups a cell.
-// shortcut: walks the measure's whole grid; per class (the policy-named
-// items) would be enough, if a huge grid makes capabilities slow.
+/// visible cells. Two items of a category that no policy names decide a
+/// cell alike ([`Access::names`]), so one of them stands for the rest: the
+/// grid itself can be far too large to walk. Past [`MAX_CLASSES`]
+/// combinations the answer is "some", which promises nothing.
 fn edit_cells(g: &Gate, m: &Model, id: MeasureId) -> &'static str {
     let cats = &m.measures[&id].categories;
-    let mut coords = vec![Coordinate::new()];
+    let mut lists: Vec<Vec<ItemId>> = Vec::with_capacity(cats.len());
     for c in cats {
-        let items = m
-            .categories
-            .get(c)
-            .map(|x| x.items.clone())
-            .unwrap_or_default();
-        coords = coords
-            .into_iter()
-            .flat_map(|co| items.iter().map(move |i| co.clone().with(*c, *i)))
-            .collect();
+        let items = m.categories.get(c).map_or(&[][..], |x| &x.items);
+        let named = |i: &&ItemId| g.access.names(&Resource::Item(**i));
+        let mut some: Vec<ItemId> = items.iter().filter(named).copied().collect();
+        some.extend(items.iter().find(|i| !named(i)));
+        some.retain(|i| g.sees_item(*i));
+        lists.push(some);
     }
-    let visible: Vec<&Coordinate> = coords.iter().filter(|c| g.sees_cell(id, c)).collect();
-    let editable = visible.iter().filter(|c| g.edits_cell(id, c)).count();
-    match editable {
-        0 => "none",
-        n if n == visible.len() => "all",
-        _ => "some",
+    let classes = lists
+        .iter()
+        .try_fold(1, |n: usize, l| n.checked_mul(l.len()));
+    if classes.is_none_or(|n| n > MAX_CLASSES) {
+        return "some";
+    }
+    let (mut yes, mut no) = (false, false);
+    cartesian(cats, &lists, &mut Vec::new(), &mut |at| {
+        let at = Coordinate::from_pairs(at.iter().copied());
+        if !(yes && no) && g.sees_cell(id, &at) {
+            match g.edits_cell(id, &at) {
+                true => yes = true,
+                false => no = true,
+            }
+        }
+    });
+    match (yes, no) {
+        (false, _) => "none",
+        (true, false) => "all",
+        (true, true) => "some",
     }
 }
 

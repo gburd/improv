@@ -44,10 +44,9 @@ pub trait Access: Send + Sync {
     fn allowed(&self, action: Action, what: &Resource) -> bool;
     /// Whether anything is restricted; when false every check is skipped.
     fn restricted(&self) -> bool;
-    /// Whether a policy names `what` by its id, in the model or not.
-    fn names(&self, _what: &Resource) -> bool {
-        false
-    }
+    /// Whether a policy names `what` by its id, in the model or not. Items
+    /// of one category that none names must decide every cell alike.
+    fn names(&self, what: &Resource) -> bool;
 }
 
 /// No policy: everyone may do everything (Improv 0.12's behavior, and a
@@ -66,6 +65,9 @@ impl Access for Open {
         true
     }
     fn restricted(&self) -> bool {
+        false
+    }
+    fn names(&self, _: &Resource) -> bool {
         false
     }
 }
@@ -239,6 +241,12 @@ impl Access for DenyAccess {
     }
     fn restricted(&self) -> bool {
         !self.denied.is_empty()
+    }
+    fn names(&self, what: &Resource) -> bool {
+        self.denied.iter().any(|(_, r)| match (r, what) {
+            (Resource::Cell(_, at), Resource::Item(i)) => at.dims.values().any(|x| x == i),
+            _ => r == what,
+        })
     }
 }
 

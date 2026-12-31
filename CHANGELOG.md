@@ -550,6 +550,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   cells took about 6 MB apiece, up to 1,024 of them. It now keeps at most
   200,000 changed cells; a client that is further behind, or a single larger
   change, gets a reload.
+- **Opening a large model with access policies no longer exhausts
+  improv-server's memory.** `GET /v1/capabilities`, which the GUIs ask for on
+  every connect, listed every cell of each input measure's grid, filled or
+  not: 600 MB for a grid of 4 million cells, while every other request waited.
+  It now looks at one cell of each kind the policies can tell apart.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

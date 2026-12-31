@@ -50,6 +50,9 @@ impl Access for Closed {
     fn restricted(&self) -> bool {
         true
     }
+    fn names(&self, _: &Resource) -> bool {
+        false
+    }
 }
 
 /// What the stored policies were at their version.

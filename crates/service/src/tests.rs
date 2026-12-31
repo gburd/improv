@@ -738,6 +738,9 @@ fn a_request_asks_the_policy_for_one_session_not_one_per_cell() {
         fn restricted(&self) -> bool {
             true
         }
+        fn names(&self, _: &Resource) -> bool {
+            false
+        }
     }
     let path = temp_path("m.db");
     improv_store::Store::open(&path)
@@ -2629,4 +2632,27 @@ fn the_change_log_is_bounded_by_its_cells() {
     assert_eq!(since(&at[2]).cells.len(), 90_001);
     assert_eq!(since(&at[1]).cells.len(), 90_001);
     assert!(since(&at[0]).reload, "270,003 cells back");
+}
+
+/// What may be edited is asked per decision class, not per cell of the
+/// grid: the items policies name, and one more of each category.
+#[test]
+fn capabilities_ask_per_class_not_per_cell() {
+    let name = |action: &str, item: u32| {
+        format!(
+            "permit (principal, action, resource);\nforbid (principal, action == \
+             Improv::Action::\"{action}\", resource in Improv::Item::\"{item}\");"
+        )
+    };
+    // 2^64 cells: walking them would never end.
+    let cells = |policies: &str| {
+        let mut a = cedar_over(&grid(16, 16), policies);
+        a.capabilities(&ann()).unwrap().measures[0].cells.clone()
+    };
+    assert_eq!(cells("permit (principal, action, resource);"), "all");
+    assert_eq!(cells(&name("EditCell", 30_003)), "some");
+    // Hidden rows do not count against the rest.
+    assert_eq!(cells(&name("ReadItem", 30_003)), "all");
+    let none = "permit (principal, action in Improv::Action::\"Read\", resource);";
+    assert_eq!(cells(none), "none");
 }
