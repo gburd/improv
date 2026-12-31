@@ -190,6 +190,34 @@ pub(crate) fn conceal<R>(failed: &str, f: impl FnOnce() -> Res<R>) -> Res<R> {
     unreachable!("an ERROR does not return")
 }
 
+/// Run `f`, which reads model `name`'s tables as `owner`, for the current
+/// role.  One that may act as `owner` gets any error as it is; another one
+/// (a writer of a bound table, a role access policies restrict) learns only
+/// that it failed ([`conceal`]): the error can name an item, or quote a
+/// value, of a table that role may not read.
+pub(crate) fn hide_errors<R>(
+    name: &str,
+    owner: Option<pg_sys::Oid>,
+    f: impl FnOnce() -> Res<R>,
+) -> Res<R> {
+    // SAFETY: a plain read of the backend's current user.
+    if super::policy::may_act_as(unsafe { pg_sys::GetUserId() }, owner)? {
+        return f();
+    }
+    let failed = format!("improv model {name:?} could not be computed from its tables");
+    conceal(&failed, || {
+        f().map_err(|e| {
+            ErrorReport::new(
+                PgSqlErrorCode::ERRCODE_DATA_EXCEPTION,
+                e.to_string(),
+                "improv",
+            )
+            .report(PgLogLevel::ERROR);
+            unreachable!("an ERROR does not return")
+        })
+    })
+}
+
 extension_sql!(
     r#"
 -- Who may act as a role: a superuser, or a member of it with the right to
@@ -226,8 +254,8 @@ CREATE TRIGGER check_owner BEFORE INSERT OR UPDATE OF owner ON improv.model
 -- may use schema improv (names and formulas: status reads them), and
 -- changed only by those who may act as its owner. Its items (improv.item:
 -- the bound tables' keys), input cells (improv.cell) and other state
--- (improv.meta: scenario overrides, SQL sources) are data, read only by
--- them too. A superuser, the sync worker and a writer's trigger or commit
+-- (improv.meta: scenario overrides, SQL sources; improv.sync_state: a
+-- last_error quotes them) are data, read only by them too. A superuser, the sync worker and a writer's trigger or commit
 -- (which reads the catalog as the bootstrap superuser) bypass it.
 ALTER TABLE improv.model ENABLE ROW LEVEL SECURITY;
 CREATE POLICY read ON improv.model FOR SELECT USING (true);
@@ -273,7 +301,7 @@ CREATE POLICY read ON improv.lambda FOR SELECT USING (true);
 CREATE POLICY write ON improv.lambda USING (improv.may_act_as((SELECT m.owner FROM improv.model m
   WHERE m.id OPERATOR(pg_catalog.=) model_id)));
 ALTER TABLE improv.sync_state ENABLE ROW LEVEL SECURITY;
-CREATE POLICY read ON improv.sync_state FOR SELECT USING (true);
+CREATE POLICY read ON improv.sync_state FOR SELECT USING (improv.may_act_as((SELECT m.owner FROM improv.model m WHERE m.id OPERATOR(pg_catalog.=) model_id)));
 CREATE POLICY write ON improv.sync_state USING (improv.may_act_as((SELECT m.owner FROM improv.model m
   WHERE m.id OPERATOR(pg_catalog.=) model_id)));
 "#,

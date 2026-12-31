@@ -820,11 +820,18 @@ on every `improv.*` table enforces it, through the API functions (all
 
 | | anyone with USAGE on `improv` | who may act as the owner |
 |---|---|---|
-| read a model's names, bindings, formulas, `status` | yes | yes |
+| read a model's names, bindings, formulas, `status` | yes, but `last_error` says only that the last apply failed: its text can quote the bound tables | yes |
 | read its items (`improv.item`: the bound tables' keys), input cells (`improv.cell`) and state (`improv.meta`) | no (0 rows) | yes |
 | `bind_*`, `define`, `drop_*`, `set_sync_mode`, `recalc`, `drop_model` | no ("permission denied for improv model") | yes |
 | `INSERT`, `UPDATE`, `DELETE` its catalog rows | no (refused, or 0 rows) | yes |
 | `what_if` | no ("permission denied … what_if needs to act as its owner"); a wrapper the owner grants (below) | yes, computing as the owner |
+
+**Errors.** A failing compute can name an item or quote a value of a bound
+table. A role that may act as the owner reads the whole error, in
+`improv.status`, from `recalc`, and when its own write fails in `trigger` or
+`commit` mode. Any other writer gets `improv model "plan" could not be
+computed from its tables` with the kind of error and its SQLSTATE, and the
+server log has the rest.
 
 A writer needs none of this: a writer's trigger and commit read the
 catalog as the bootstrap superuser, and the sync worker is one, so any

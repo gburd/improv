@@ -83,7 +83,7 @@ CREATE POLICY write ON improv.policy_audit USING (false);
 SELECT pg_catalog.pg_extension_config_dump('improv.policy', '');
 SELECT pg_catalog.pg_extension_config_dump('improv.policy_audit', '');
 -- With policies, the catalog rows that name a model's measures, bindings,
--- views, lambdas and sync state are its owner's: everyone else reads the
+-- views and lambdas are its owner's: everyone else reads the
 -- model through the filtered functions. Without, anyone may read them, as
 -- in 0.12.
 ALTER POLICY read ON improv.category USING (improv.unrestricted(model_id));
@@ -92,7 +92,6 @@ ALTER POLICY read ON improv.binding USING (improv.unrestricted(model_id));
 ALTER POLICY read ON improv.category_binding USING (improv.unrestricted(model_id));
 ALTER POLICY read ON improv.view USING (improv.unrestricted(model_id));
 ALTER POLICY read ON improv.lambda USING (improv.unrestricted(model_id));
-ALTER POLICY read ON improv.sync_state USING (improv.unrestricted(model_id));
 "#,
     name = "policy_catalog",
     requires = ["check_owner", unrestricted]
@@ -753,7 +752,7 @@ fn one<T: IntoDatum + FromDatum>(sql: &str, args: &[pgrx::datum::DatumWithOid]) 
 
 /// Whether `role` may act as `owner`: a superuser, or a member with SET
 /// (any member on PG 15), as `improv.may_act_as` decides for the caller.
-fn may_act_as(role: pg_sys::Oid, owner: Option<pg_sys::Oid>) -> Res<bool> {
+pub(crate) fn may_act_as(role: pg_sys::Oid, owner: Option<pg_sys::Oid>) -> Res<bool> {
     // SAFETY: a catalog lookup of an existing role.
     if unsafe { pg_sys::superuser_arg(role) } {
         return Ok(true);
@@ -769,7 +768,7 @@ fn may_act_as(role: pg_sys::Oid, owner: Option<pg_sys::Oid>) -> Res<bool> {
 
 /// Model `mid`'s owner, read as the extension; `None` for a model without
 /// one (before the 0.11.0 update) or one that does not exist.
-fn owner_of(mid: i64) -> Res<Option<pg_sys::Oid>> {
+pub(crate) fn owner_of(mid: i64) -> Res<Option<pg_sys::Oid>> {
     owner::as_catalog(|| {
         one::<pg_sys::Oid>(
             "SELECT (pg_catalog.to_jsonb(m) ->> 'owner')::pg_catalog.regrole::pg_catalog.oid \
@@ -777,6 +776,11 @@ fn owner_of(mid: i64) -> Res<Option<pg_sys::Oid>> {
             &[mid.into()],
         )
     })
+}
+
+/// The owner of the model named `name`; `None` when there is none.
+pub(crate) fn owner_named(name: &str) -> Res<Option<pg_sys::Oid>> {
+    Ok(model_row(name)?.and_then(|(_, _, owner)| owner))
 }
 
 /// A model's row as the catalog has it: id, name, owner.
@@ -1036,8 +1040,16 @@ fn reader(model: &str) -> Res<Reader> {
     })
 }
 
+/// For a role whose policies cannot be used: `why` can quote the policies
+/// or name a measure, so it goes to the server log.
 fn closed(model: &str, why: &str) -> Box<dyn std::error::Error> {
-    format!("improv model {model:?} refuses every request: {why}").into()
+    let msg = format!("improv model {model:?} refuses every request");
+    pgrx::ereport!(
+        PgLogLevel::LOG_SERVER_ONLY,
+        PgSqlErrorCode::ERRCODE_SUCCESSFUL_COMPLETION,
+        format!("pg_improv: {msg}: {why}")
+    );
+    format!("{msg}: its policies or its catalog cannot be used (the server log says why)").into()
 }
 
 /// The model's structure (no cells), read as the extension.
@@ -1329,7 +1341,7 @@ CREATE FUNCTION improv.row_visible(model bigint, measure bigint, VARIADIC dims "
 /// state). True when the model has no policies (0.12's rule) or the role
 /// may act as its owner.
 #[pg_extern(stable, security_invoker)]
-fn unrestricted(model: i64) -> Res<bool> {
+pub(crate) fn unrestricted(model: i64) -> Res<bool> {
     Ok(matches!(
         access(model, me())?,
         Access::Owner | Access::NotOwner
@@ -1901,7 +1913,8 @@ fn explain_rows(
                 asked,
             ))
         }
-        Access::Closed(why) => return Ok(one(false, vec![why], asked)),
+        Access::Closed(why) if admin => return Ok(one(false, vec![why], asked)),
+        Access::Closed(_) => return Ok(one(false, Vec::new(), asked)),
         Access::Policy(r) => r,
     };
     let full = || {
@@ -2126,7 +2139,9 @@ fn cell_rows(model: &str, measure: &str) -> Res<Vec<(JsonB, JsonB)>> {
         }
         return Ok(out);
     }
-    let loaded = owner::as_catalog(|| super::trigger::load(mid, name.clone(), false))?;
+    let loaded = owner::hide_errors(&name, owner, || {
+        owner::as_catalog(|| super::trigger::load(mid, name.clone(), false))
+    })?;
     let mut cells: Vec<_> = (loaded.model.inputs.iter())
         .filter(|((mm, at), _)| *mm == id && visible(at))
         .collect();
@@ -2371,16 +2386,23 @@ impl Gate {
     /// redefinition would break): then a message that names none.
     fn scrub(hidden: &[String], e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
         let msg = e.to_string();
-        let words: Vec<&str> = msg
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|w| !w.is_empty())
-            .collect();
-        let named = |h: &String| words.iter().any(|w| w.eq_ignore_ascii_case(h));
-        match hidden.iter().any(named) {
+        match hidden.iter().any(|h| names(&msg, h)) {
             true => "the change would break or reveal a part of the model you may not read".into(),
             false => e,
         }
     }
+}
+
+/// Whether `msg` has `name` (which may be several words) as whole words, in
+/// any letter case.
+fn names(msg: &str, name: &str) -> bool {
+    let (msg, name) = (msg.to_lowercase(), name.to_lowercase());
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    !name.is_empty()
+        && msg.match_indices(&name).any(|(i, _)| {
+            !(msg[..i].ends_with(word) && name.starts_with(word))
+                && !(msg[i + name.len()..].starts_with(word) && name.ends_with(word))
+        })
 }
 
 /// For `define` by a role that may not act as model `model`'s owner: when
@@ -2564,6 +2586,23 @@ mod tests {
         let n = Spi::get_one::<i64>(sql).unwrap();
         Spi::run("RESET ROLE").unwrap();
         n
+    }
+
+    /// [`super::names`] finds a name of several words, in any case, and not
+    /// one inside another word.
+    #[pg_test]
+    fn a_message_names_whole_words() {
+        for (msg, name, found) in [
+            ("item [\"Falcon 9\"] is gone", "falcon 9", true),
+            ("item Falcon 90 is gone", "Falcon 9", false),
+            ("Secret reads it", "Secret", true),
+            ("Secrets reads it", "Secret", false),
+            ("R&D (EU) is gone", "R&D (EU)", true),
+            ("Zürich", "ZÜRICH", true),
+            ("anything", "", false),
+        ] {
+            assert_eq!(super::names(msg, name), found, "{name:?} in {msg:?}");
+        }
     }
 
     /// A number of 16 or 17 digits keeps its last one through `set_cells`

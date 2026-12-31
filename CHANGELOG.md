@@ -675,6 +675,17 @@ this project follows [Semantic Versioning](https://semver.org/).
   `/dev` or `/`; only `/tmp` and `/dev/shm` can be written now, up to 64 MiB
   each. That size needs bubblewrap 0.7: an older one (RHEL 9 has 0.6.3) still
   runs functions, without it.
+- **pg_improv: an error no longer names other people's data.** A model that
+  could not be computed reported why with the item or value at fault, such as
+  `duplicate coordinate for measure V: ["Jane Doe"]`, to roles that may not
+  read the table: any `improv_user` through `improv.status`, a writer of
+  another table of the model in `trigger` and `commit` modes, and a role
+  access policies restrict through `improv.cells`. Only a superuser and
+  roles that may act as the model's owner read the whole error now; others
+  learn that it failed and the kind of error, and the server log has the
+  rest. **If you alert on `last_error` as another role,** it is still set
+  when a model fails, but grant that role membership in the owner to read
+  the text.
 - **pg_improv: a refused edit no longer shows a hidden row.** When a table's
   constraint or trigger refused an `improv.set_cells`, `improv.define` or
   `improv.drop_measure` by a role that access policies restrict, the role got

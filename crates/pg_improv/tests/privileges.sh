@@ -397,6 +397,50 @@ eq "$(U=bob q "$M")" "s:bob:manual:true:improv_s,x:alice:manual:false:improv_x" 
 U=nob q "SELECT count(*) FROM improv.models" >/dev/null 2>&1 && fail "a role with no grant reads improv.models"
 echo "ok: improv.models lists every model and whether the caller may change it"
 
+# ---- 6b. errors keep the owner's data to the owner's side ------------------------
+# alice's model over w1 (which wrt may write) and w2 (which only she reads):
+# two rows on one coordinate of w2 fail every compute, with an error that
+# names the coordinate. She and a superuser see it; bob, who may ask
+# improv.status about any model, and wrt, whose write fails, do not.
+q "CREATE ROLE wrt LOGIN"
+q "CREATE TABLE w1 (k text PRIMARY KEY, v float8); CREATE TABLE w2 (k text, u float8); INSERT INTO w1 VALUES ('a', 1); INSERT INTO w2 VALUES ('a', 1)"
+q "ALTER TABLE w2 REPLICA IDENTITY FULL" # it has no key, and alice may not alter it
+q "GRANT SELECT, TRIGGER ON w1, w2 TO alice; GRANT SELECT, INSERT, UPDATE ON w1 TO wrt"
+for s in "create_model('e')" "bind_category('e','K','w1','k')" "bind_measure('e','V','w1','v')" "bind_category('e','K','w2','k')" \
+	"bind_measure('e','U','w2','u')" "define('e','W = V + U')" "define('e','All = SUM(V OVER K) + SUM(U OVER K)')"; do
+	U=alice q "SELECT improv.$s" >/dev/null
+done
+wait_for "SELECT value FROM improv_e.w WHERE k = 'a'" 2 "e in sync"
+q "INSERT INTO w2 VALUES ('Jane Doe', 1), ('Jane Doe', 2)"
+wait_for "SELECT last_error IS NOT NULL FROM improv.status('e')" t "e fails"
+ERR="SELECT last_error FROM improv.status('e')"
+eq "$(U=alice q "$ERR")" 'duplicate coordinate for measure U: ["Jane Doe"]' "the owner's last_error"
+eq "$(q "$ERR")" 'duplicate coordinate for measure U: ["Jane Doe"]' "a superuser's"
+eq "$(U=bob q "$ERR")" "the last apply failed: improv.status tells the model's owner why" "bob's"
+eq "$(U=bob q "SELECT sync_mode || slot || (rebuilds >= 1) FROM improv.status('e')")" logicalimprov_dbtrue "the rest of the status is still bob's"
+eq "$(U=bob q "SELECT count(*) FROM improv.sync_state s JOIN improv.model m ON m.id = s.model_id WHERE m.name = 'e'")" 0 "bob reads no sync state of e"
+eq "$(U=alice q "SELECT count(*) FROM improv.sync_state s JOIN improv.model m ON m.id = s.model_id WHERE m.name = 'e'")" 1 "alice reads hers"
+q "DELETE FROM w2 WHERE k = 'Jane Doe'"
+wait_for "SELECT last_error IS NULL FROM improv.status('e')" t "e recovers"
+for m in trigger commit; do
+	U=alice q "SELECT improv.set_sync_mode('e','$m')"
+	# Behind the model's back: no trigger fires, and no commit-mode hook sees
+	# a write made while the model is in manual mode.
+	q "ALTER TABLE w2 DISABLE TRIGGER USER; UPDATE improv.model SET sync_mode = 'manual' WHERE name = 'e'"
+	q "INSERT INTO w2 VALUES ('Jane Doe', 1), ('Jane Doe', 2)"
+	q "ALTER TABLE w2 ENABLE TRIGGER USER; UPDATE improv.model SET sync_mode = '$m' WHERE name = 'e'"
+	W1="UPDATE w1 SET v = v + 1; UPDATE w1 SET k = 'b'"
+	err=$(U=wrt q "$W1" 2>&1) && fail "$m mode: the write succeeded"
+	case $err in *'improv model "e" could not be computed from its tables (data exception): the server log has the details'*) ;; *) fail "$m mode, the writer: $err" ;; esac
+	case $err in *Jane*) fail "$m mode: the writer reads a value of w2: $err" ;; esac
+	err=$(q "$W1" 2>&1) && fail "$m mode: a superuser's write succeeded"
+	case $err in *'duplicate coordinate for measure U: ["Jane Doe"]'*) ;; *) fail "$m mode, a superuser: $err" ;; esac
+	q "UPDATE improv.model SET sync_mode = 'manual' WHERE name = 'e'"
+	q "DELETE FROM w2 WHERE k = 'Jane Doe'"
+done
+U=alice q "SELECT improv.drop_model('e')"
+echo "ok: an error that quotes a bound table is shown to those who may act as the owner; a writer and another builder learn only that it failed"
+
 # ---- 7. the privilege matrix ---------------------------------------------------
 # Model x (section 6), alice's, now over xs, in manual mode. Each action runs as each role:
 #   postgres  a superuser

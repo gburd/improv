@@ -560,7 +560,13 @@ fn partition_triggers(mid: i64, name: &str) -> Res<()> {
 fn on_change<'a>(
     t: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, PgHeapTupleError> {
-    if let Err(e) = super::owner::as_catalog(|| sync(t)) {
+    let synced = (|| {
+        let args = t.extra_args()?;
+        let name = args.first().ok_or("the trigger has no model argument")?;
+        let owner = super::policy::owner_named(name)?;
+        super::owner::hide_errors(name, owner, || super::owner::as_catalog(|| sync(t)))
+    })();
+    if let Err(e) = synced {
         error!("improv.on_change: {e}");
     }
     Ok(None)

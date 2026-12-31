@@ -469,17 +469,38 @@ fn status_row(model: &str) -> Res<StatusRow> {
             Ok(t.first().get::<bool>(1)? == Some(true))
         })
     })?;
-    let row = Spi::connect(|c| -> Res<_> {
+    // As the caller, who needs SELECT on both tables to ask at all.
+    let mid = Spi::connect(|c| -> Res<Option<i64>> {
+        let t = c.select(
+            "SELECT m.id FROM improv.model m \
+             LEFT JOIN improv.sync_state s ON s.model_id = m.id WHERE m.name = $1",
+            None,
+            &[model.into()],
+        )?;
+        Ok(match t.into_iter().next() {
+            Some(r) => r.get::<i64>(1)?,
+            None => None,
+        })
+    })?
+    .ok_or_else(|| format!("no Improv model named {model:?}"))?;
+    // A last_error can quote the bound tables, so only a role that may act as
+    // the owner reads it; and with access policies only that role reads the
+    // sync state at all, as of the catalog's other rows.
+    // SAFETY: a plain read of the backend's current user.
+    let me = unsafe { pg_sys::GetUserId() };
+    let theirs = super::policy::may_act_as(me, super::policy::owner_of(mid)?)?;
+    let open = super::policy::unrestricted(mid)?;
+    let read = |c: &pgrx::spi::SpiClient<'_>| -> Res<_> {
         let t = c.select(
             "SELECT m.sync_mode, s.slot, \
                     (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() \
                           ELSE pg_current_wal_lsn() END - r.confirmed_flush_lsn)::int8, \
                     r.confirmed_flush_lsn::text, s.last_applied_at, s.rows_applied, \
-                    coalesce(CASE WHEN EXISTS (SELECT 1 FROM improv.binding b WHERE b.model_id = m.id \
+                    coalesce(CASE WHEN $4 AND EXISTS (SELECT 1 FROM improv.binding b WHERE b.model_id = m.id \
                           AND NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = b.rel)) THEN \
                       'a table bound to this model was dropped: drop its measure \
                        (improv.drop_measure) or the model (improv.drop_model)' END, \
-                    CASE WHEN m.sync_mode <> 'manual' AND EXISTS (SELECT 1 FROM improv.binding b \
+                    CASE WHEN $4 AND m.sync_mode <> 'manual' AND EXISTS (SELECT 1 FROM improv.binding b \
                           JOIN pg_class c ON c.oid = b.rel JOIN pg_inherits i ON i.inhparent = c.oid \
                           WHERE b.model_id = m.id AND c.relkind = 'r') THEN \
                       'a bound table has inheritance children, whose changes this mode misses: \
@@ -496,20 +517,25 @@ fn status_row(model: &str) -> Res<StatusRow> {
                       'the sync worker is not running: if the server log says \"too many \
                        background workers\", raise max_worker_processes (now ' \
                       || current_setting('max_worker_processes') || ') and restart' END, \
-                    s.last_error), \
+                    CASE WHEN $5 THEN s.last_error \
+                         WHEN s.last_error IS NOT NULL THEN 'the last apply failed: \
+                           improv.status tells the model''s owner why' END), \
                     s.incremental_applies, s.rebuilds, s.fold_bytes, s.engine_bytes \
              FROM improv.model m \
-             LEFT JOIN improv.sync_state s ON s.model_id = m.id \
+             LEFT JOIN improv.sync_state s ON s.model_id = m.id AND $4 \
              LEFT JOIN pg_replication_slots r ON r.slot_name = s.slot \
                AND r.database = current_database() \
-             WHERE m.name = $1",
+             WHERE m.id = $1",
             None,
-            &[model.into(), served_database().into(), running.into()],
+            &[
+                mid.into(),
+                served_database().into(),
+                running.into(),
+                open.into(),
+                theirs.into(),
+            ],
         )?;
         let r = t.first();
-        if r.is_empty() {
-            return Err(format!("no Improv model named {model:?}").into());
-        }
         Ok((
             r.get::<String>(1)?.unwrap_or_default(),
             r.get::<String>(2)?,
@@ -523,8 +549,8 @@ fn status_row(model: &str) -> Res<StatusRow> {
             r.get::<i64>(10)?,
             r.get::<i64>(11)?,
         ))
-    })?;
-    Ok(row)
+    };
+    super::owner::as_catalog(|| Spi::connect(read))
 }
 
 unsafe extern "C-unwind" {

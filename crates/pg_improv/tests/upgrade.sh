@@ -235,7 +235,7 @@ for from in "$@"; do
 	eq "$(q "SELECT count(*) FROM improv.policy")" 0 "no model has policies after the update"
 	eq "$(q "SELECT string_agg(c.relname, ',' ORDER BY c.relname) FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
 	         WHERE c.relnamespace = 'improv'::regnamespace AND p.polname = 'read' AND pg_get_expr(p.polqual, p.polrelid) LIKE '%unrestricted%'")" \
-		binding,category,category_binding,lambda,measure,sync_state,view "the catalog's policy-aware read policies after the update"
+		binding,category,category_binding,lambda,measure,view "the catalog's policy-aware read policies after the update"
 	eq "$(q "SELECT count(*) FROM pg_proc WHERE pronamespace = 'improv'::regnamespace AND proname IN
 	         ('set_policies','policies','explain_access','categories','items','measures','cells','set_cells','cell_visible','unrestricted',
 	          'cell_rule','row_visible','cell_name','item_changed','result_written')")" \
@@ -275,13 +275,13 @@ for from in "$@"; do
 	         AND (c.relname = 'model' OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'model_id'))
 	         AND NOT (c.relrowsecurity AND EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'write'))")" 0 \
 		"every catalog table has row-level security after the update"
-	# Items, input cells and state are data, and (0.13.0) the policies and
-	# their audit: readable only by those who may act as the owner. (The
+	# Items, input cells and state are data, (0.13.0) the policies and their
+	# audit, and (0.15.1) the sync state, whose errors quote data: readable only by those who may act as the owner. (The
 	# policy-aware read policies, improv.unrestricted, are checked above.)
 	eq "$(q "SELECT string_agg(c.relname, ',' ORDER BY c.relname) FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
 	         WHERE c.relnamespace = 'improv'::regnamespace AND p.polname = 'read' AND pg_get_expr(p.polqual, p.polrelid) <> 'true'
 	           AND pg_get_expr(p.polqual, p.polrelid) NOT LIKE '%unrestricted%'")" \
-		cell,item,meta,policy,policy_audit "the owner-only read policies after the update"
+		cell,item,meta,policy,policy_audit,sync_state "the owner-only read policies after the update"
 	eq "$(q "SELECT count(*) FROM pg_trigger WHERE tgname = 'check_owner' AND tgrelid = 'improv.model'::regclass")" 1 "the owner trigger after the update"
 	for m in $(modes "$fv"); do eq "$(rev "$m")" 1100 "the $m model's results after the update"; done
 	q "UPDATE sales2 SET qty = 250 WHERE quarter='Q1' AND product='Widget'"

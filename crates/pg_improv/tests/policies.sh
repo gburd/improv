@@ -276,6 +276,16 @@ eq "$(U=alice q "SELECT improv.set_policies('m', \$\$$POL\$\$)")" "$want" "the o
 has "$(U=fay e "SELECT improv.set_policies('m', NULL)")" "do not let you open it" "fay is no longer Admin"
 echo "ok: the owner is never locked out; an Admin may grant Admin"
 
+# ---- 6b. an error names nothing hidden -------------------------------------------
+# Two rows on a hidden coordinate: the load behind improv.cells fails, for ann
+# without a word of it. A hidden name of two words is found in a message too.
+q "ALTER TABLE sales DROP CONSTRAINT sales_pkey; ALTER TABLE sales DISABLE TRIGGER USER; INSERT INTO sales VALUES ('Q1','Falcon',1,1)"
+out=$(U=ann e "SELECT * FROM improv.cells('m','Quantity')")
+eq "$out" 'improv model "m" could not be computed from its tables (data exception): the server log has the details' "ann's cells of a broken model"
+has "$(U=alice e "SELECT * FROM improv.cells('m','Quantity')")" 'duplicate coordinate for measure Price: ["Q1", "Falcon"]' "the owner sees what is wrong"
+q "DELETE FROM sales WHERE price = 1; ALTER TABLE sales ENABLE TRIGGER USER; ALTER TABLE sales ADD PRIMARY KEY (quarter, product)"
+echo "ok: an error of a restricted read names nothing hidden"
+
 # ---- 7. changes apply from the next statement of another session ---------------
 # One psql session for ann, fed through a FIFO, against changes made in others.
 mkfifo "$D/in"

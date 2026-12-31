@@ -643,14 +643,20 @@ pub(crate) fn pre_commit() {
             Err(e) => error!("improv: commit-mode sync could not read its catalog: {e}"),
         };
         for (name, measures) in models {
-            let r = PgTryBuilder::new(|| {
-                // The catalog as the extension (the writer needs no
-                // privilege on `improv`), the model as its owner.
-                super::owner::as_catalog(|| {
-                    let captured = scoped_captures(&name, &written)?;
-                    recompute(&name, &measures, captured)
+            // The catalog as the extension (the writer needs no privilege on
+            // `improv`), the model as its owner; a writer who is not hears
+            // only that it failed.
+            let run = || {
+                let owner = super::policy::owner_named(&name)?;
+                super::owner::hide_errors(&name, owner, || {
+                    super::owner::as_catalog(|| {
+                        let captured = scoped_captures(&name, &written)?;
+                        recompute(&name, &measures, captured)
+                    })
                 })
-                .map_err(|e| (PgSqlErrorCode::ERRCODE_INTERNAL_ERROR, e.to_string()))
+            };
+            let r = PgTryBuilder::new(|| {
+                run().map_err(|e| (PgSqlErrorCode::ERRCODE_INTERNAL_ERROR, e.to_string()))
             })
             .catch_others(|e| {
                 Err(match e {
