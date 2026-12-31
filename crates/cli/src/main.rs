@@ -322,18 +322,16 @@ pub fn dim_spec(spec: &str) -> Result<(String, CategoryId, String), String> {
 
 // --- helpers ---
 
-/// Open an existing model. A local path (or `duckdb:` file) that does not
-/// exist is an error, not a new empty model: a mistyped name would
-/// otherwise create one and run the command against it. `init` and the
-/// imports [`create`] instead.
+/// Open an existing model. One that is not there (a file, or a `?model=`
+/// name) is an error, not a new empty model: a mistyped name would
+/// otherwise create one and run the command against it. So is a file that
+/// is not a model. `init` and the imports [`create`] instead.
 fn open(db: &str) -> Result<Store, String> {
-    let file = improv_store::duckdb_file(db).unwrap_or(db);
-    if !improv_store::is_postgres(db) && !std::path::Path::new(file).exists() {
-        return Err(format!(
-            "no model at '{db}' (create one with: improv init {db})"
-        ));
-    }
-    create(db)
+    let found = Store::open_existing(db).map_err(|e| e.to_string())?;
+    found.ok_or_else(|| {
+        let db = improv_store::model_label(db);
+        format!("no model at '{db}' (create one with: improv init {db})")
+    })
 }
 
 /// Open a model, creating a local file (and its schema) when it is missing.

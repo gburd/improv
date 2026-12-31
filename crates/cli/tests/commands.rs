@@ -1575,8 +1575,10 @@ fn a_duckdb_hosted_model() {
         "(version 1)",
     );
     stdout_has(&ok(&["policy", "show", d]), "// version 1");
-    // Another model in the same file is its own.
+    // Another model in the same file is its own, and only `init` makes it.
     let other = format!("duckdb:{}?model=other", file.display());
+    assert!(err(&["list", &other]).contains("no model at"));
+    ok(&["init", &other]);
     assert!(!ok(&["list", &other]).contains("Price"));
     assert!(err(&["list", &format!("duckdb:{}", file.display())]).contains("?model="));
 }

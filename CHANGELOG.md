@@ -110,6 +110,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   reload, which would have thrown the work away.
 - **A CSV export that fails leaves the old file alone.** The file was emptied
   before the formula was evaluated.
+- **A mistyped model name is an error, and writes nothing.** `improv list
+  'postgres://…?model=typo'` printed an empty listing and left a new, empty
+  model behind, and so did a `duckdb:` target. Pointed at some other
+  SQLite database, a command added Improv's tables to it. Now only
+  `improv init` and the imports create a model; every other command says
+  that there is none, or that the file is not an Improv model.
 - **A model name in a URL is percent-decoded.** `?model=My%20Plan` made a
   model with that literal name in Postgres and DuckDB; it now names
   `My Plan`. A model already made under the literal name still opens by it.
