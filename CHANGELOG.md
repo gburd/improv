@@ -591,6 +591,11 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **A change made while a client connects to `/v1/changes` is announced.** It
   could be missed until the next change.
 
+- **pg_improv: `TRUNCATE ... CASCADE` reaches a `commit`-mode model.** The
+  recompute at COMMIT was skipped after a `TRUNCATE` with `CASCADE`, whether
+  it named a bound table or reached one through a foreign key, so the
+  results kept every deleted row until the next write.
+
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
   function could go far past its 64 MiB by growing a table or declaring many

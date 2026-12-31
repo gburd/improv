@@ -693,6 +693,8 @@ fn push_snapshot() {
 /// Commit-mode models bound to any of `written` (or to a partition
 /// ancestor or descendant of one; [`ANY_REL`]: any relation), in id order
 /// (the lock order), each with its measures bound on those relations.
+/// ([`ANY_REL`] is its own parameter: an `InvalidOid` in an array reaches
+/// SQL as a NULL.)
 fn models_for(written: &[pg_sys::Oid]) -> Res<Vec<(String, Vec<i64>)>> {
     Spi::connect(|c| {
         c.select(
@@ -703,10 +705,10 @@ fn models_for(written: &[pg_sys::Oid]) -> Res<Vec<(String, Vec<i64>)>> {
              SELECT m.name, array_agg(b.measure_id ORDER BY b.measure_id) \
              FROM improv.model m JOIN improv.binding b ON b.model_id = m.id \
              WHERE m.sync_mode = 'commit' \
-               AND (b.rel::oid IN (SELECT r FROM hit) OR 0::oid = ANY($1)) \
+               AND (b.rel::oid IN (SELECT r FROM hit) OR $2) \
              GROUP BY m.id, m.name ORDER BY m.id",
             None,
-            &[written.to_vec().into()],
+            &[written.to_vec().into(), written.contains(&ANY_REL).into()],
         )?
         .map(|r| Ok((req(&r, 1)?, req(&r, 2)?)))
         .collect()

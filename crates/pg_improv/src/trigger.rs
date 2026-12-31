@@ -1325,6 +1325,18 @@ mod tests {
         assert_eq!(count("improv_plan.overhead"), 0);
         assert_eq!(count("improv_plan.margin"), 0);
         assert_eq!(count("improv_plan.revenue"), 8);
+        // CASCADE may reach any table: the bound one here, by a foreign key.
+        Spi::run(
+            "CREATE TABLE lines (product text PRIMARY KEY);
+             INSERT INTO lines VALUES ('Widget'), ('Gadget');
+             ALTER TABLE sales ADD FOREIGN KEY (product) REFERENCES lines",
+        )
+        .unwrap();
+        commit();
+        Spi::run("TRUNCATE lines CASCADE").unwrap();
+        assert_eq!(count("sales"), 0);
+        assert_eq!(commit(), 1, "TRUNCATE ... CASCADE");
+        assert_eq!(count("improv_plan.revenue"), 0);
     }
 
     /// B2: with `improv.commit_capture = 'rows'`, COMMIT recomputes only
