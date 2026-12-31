@@ -172,6 +172,11 @@ struct EngineState {
     /// It changes what is shown, computed, and exported, never `model`, so no
     /// save can store it.
     what_if: BTreeMap<MeasureId, f64>,
+    /// What the model has and the store lacks because a save failed. The next
+    /// save writes it too.
+    unsaved: ChangeSet,
+    /// Like `unsaved`, for a save of the whole model.
+    unsaved_model: bool,
 }
 
 impl EngineState {
@@ -298,18 +303,30 @@ impl EngineState {
 
     fn save_structure(&mut self) -> Result<(), ImprovFfiError> {
         self.update_default_view();
-        let changes = ChangeSet {
-            structure: true,
-            ..Default::default()
-        };
-        self.store
-            .save_changes(&self.model, &changes)
-            .map_err(message)
+        self.unsaved.structure = true;
+        self.save_unsaved()
     }
 
     fn save_full_model(&mut self) -> Result<(), ImprovFfiError> {
         self.update_default_view();
-        self.store.save_model(&self.model).map_err(message)
+        self.unsaved_model = true;
+        self.save_unsaved()
+    }
+
+    /// Saves everything `unsaved` and `unsaved_model` name. On failure they
+    /// keep it for the next save.
+    fn save_unsaved(&mut self) -> Result<(), ImprovFfiError> {
+        let saved = if self.unsaved_model {
+            self.store.save_model(&self.model)
+        } else if self.unsaved.is_empty() {
+            Ok(())
+        } else {
+            self.store.save_changes(&self.model, &self.unsaved)
+        };
+        saved.map_err(|e| message(format!("not saved: {e}")))?;
+        self.unsaved = ChangeSet::default();
+        self.unsaved_model = false;
+        Ok(())
     }
 
     fn update_default_view(&mut self) {
@@ -654,6 +671,8 @@ impl ImprovMobileEngine {
             page_items: BTreeMap::new(),
             active_measure: None,
             what_if: BTreeMap::new(),
+            unsaved: ChangeSet::default(),
+            unsaved_model: false,
         };
         state.sync_axes_with_model();
         let _ = state.rebuild_engine();
@@ -1592,6 +1611,7 @@ impl ImprovMobileEngine {
             .set_input(measure_id, coord.clone(), Value::Number(value));
 
         let key = encode_coord(&coord);
+        state.unsaved.add(ChangeSet::cell(measure_id, coord));
         if let Some(eng) = state.engine.as_mut() {
             state.snapshot = eng
                 .apply(vec![Edit {
@@ -1601,10 +1621,13 @@ impl ImprovMobileEngine {
                 }])
                 .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
         }
-        let EngineState { store, model, .. } = &mut *state;
-        store
-            .save_cells(model, &[(measure_id, coord)])
-            .map_err(message)
+        state.save_unsaved()
+    }
+
+    /// Saves what an earlier failed save left behind, if anything: call it
+    /// before closing the workbook.
+    pub fn save_unsaved(&self) -> Result<(), ImprovFfiError> {
+        self.state.lock().unwrap().save_unsaved()
     }
 
     /// Returns autocomplete suggestions from `improv_client::completion` and
@@ -2594,6 +2617,42 @@ mod tests {
     }
 
     #[test]
+    fn a_change_whose_save_failed_is_written_by_the_next_save() {
+        let db = TempDb::new("failed_save");
+        let eng = db.open();
+        eng.create_blank_model().unwrap();
+        let values = |eng: &ImprovMobileEngine| {
+            let cells = eng.get_viewport(0, 2, 0, 2).cells;
+            cells.iter().map(|c| c.numeric_value).collect::<Vec<_>>()
+        };
+        // The store refuses every new datom, as a full disk would.
+        let refuse = "CREATE TRIGGER full BEFORE INSERT ON datoms \
+             WHEN NEW.a <> (SELECT e FROM idents WHERE v = ':db/txInstant') \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+        db.sql(refuse);
+        let failed = eng.set_cell_value(0, 0, 111.0).unwrap_err();
+        assert!(failed.to_string().starts_with("not saved"), "{failed}");
+        eng.add_input_measure("Actuals".to_string(), 1.0)
+            .unwrap_err();
+        eng.save_unsaved().unwrap_err();
+        db.sql("DROP TRIGGER full;");
+
+        eng.set_cell_value(1, 1, 7.0).unwrap();
+        assert_eq!(values(&eng), [111.0, 0.0, 1.0, 7.0]);
+        drop(eng);
+        let eng = db.open();
+        assert_eq!(values(&eng), [111.0, 0.0, 1.0, 7.0]);
+
+        // With no further change, closing the workbook tries once more.
+        db.sql(refuse);
+        eng.set_cell_value(0, 1, 222.0).unwrap_err();
+        db.sql("DROP TRIGGER full;");
+        eng.save_unsaved().unwrap();
+        drop(eng);
+        assert_eq!(values(&db.open()), [111.0, 222.0, 1.0, 7.0]);
+    }
+
+    #[test]
     fn set_cell_value_paths() {
         let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         eng.create_blank_model().unwrap();
@@ -2919,6 +2978,8 @@ mod tests {
             page_items: BTreeMap::new(),
             active_measure: None,
             what_if: BTreeMap::new(),
+            unsaved: ChangeSet::default(),
+            unsaved_model: false,
         }
     }
 

@@ -764,6 +764,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -830,6 +832,8 @@ internal interface UniffiLib : Library {
     fun uniffi_improv_android_ffi_fn_method_improvmobileengine_populate_viewport_buffer(`ptr`: Pointer,`bufferPtr`: Long,`bufferCapacity`: Int,`startRow`: Int,`rowCount`: Int,`startCol`: Int,`colCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Int
     fun uniffi_improv_android_ffi_fn_method_improvmobileengine_reset_what_if(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_improv_android_ffi_fn_method_improvmobileengine_save_unsaved(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_improv_android_ffi_fn_method_improvmobileengine_select_page_item(`ptr`: Pointer,`categoryId`: RustBuffer.ByValue,`itemId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -991,6 +995,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_improv_android_ffi_checksum_method_improvmobileengine_reset_what_if(
     ): Short
+    fun uniffi_improv_android_ffi_checksum_method_improvmobileengine_save_unsaved(
+    ): Short
     fun uniffi_improv_android_ffi_checksum_method_improvmobileengine_select_page_item(
     ): Short
     fun uniffi_improv_android_ffi_checksum_method_improvmobileengine_set_cell_value(
@@ -1077,6 +1083,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_reset_what_if() != 6571.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_save_unsaved() != 42201.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_select_page_item() != 15282.toShort()) {
@@ -1595,6 +1604,12 @@ public interface ImprovMobileEngineInterface {
     fun `resetWhatIf`()
     
     /**
+     * Saves what an earlier failed save left behind, if anything: call it
+     * before closing the workbook.
+     */
+    fun `saveUnsaved`()
+    
+    /**
      * Selects the active page item for a `Page`-oriented category.
      */
     fun `selectPageItem`(`categoryId`: kotlin.String, `itemId`: kotlin.String)
@@ -2030,6 +2045,22 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
     callWithPointer {
     uniffiRustCallWithError(ImprovFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_improv_android_ffi_fn_method_improvmobileengine_reset_what_if(
+        it, _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Saves what an earlier failed save left behind, if anything: call it
+     * before closing the workbook.
+     */
+    @Throws(ImprovFfiException::class)override fun `saveUnsaved`()
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(ImprovFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_improv_android_ffi_fn_method_improvmobileengine_save_unsaved(
         it, _status)
 }
     }

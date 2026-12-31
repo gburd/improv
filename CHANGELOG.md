@@ -36,6 +36,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   now only changes what is shown, computed, and exported. A strip above the
   grid names the measures it covers and has a Reset button; those measures
   take no edits until then. Closing the workbook ends the what-if.
+- **Android: a change whose save failed is saved with the next one.** It
+  stayed on screen, but nothing wrote it later, so it was missing the next
+  time the workbook opened. Closing a workbook now also tries again, and
+  says so if the changes are lost.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

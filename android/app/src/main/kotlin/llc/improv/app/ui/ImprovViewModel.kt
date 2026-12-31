@@ -225,14 +225,29 @@ class ImprovViewModel(
 
     /** Closes the open workbook and returns to the library. */
     fun closeModel() {
-        closeEngine()
+        val unsaved = closeEngine()
         _uiState.value = ImprovUiState()
         refreshLibrary()
+        if (unsaved != null) {
+            _libraryState.update { it.copy(errorMessage = "The last changes are lost: $unsaved") }
+        }
     }
 
-    private fun closeEngine() {
-        engine?.close()
+    /**
+     * Closes the engine after one more try at what an earlier save could not
+     * store.  Returns why that failed, or null when everything is stored.
+     */
+    private fun closeEngine(): String? {
+        val closing = engine ?: return null
         engine = null
+        return closing.use {
+            try {
+                it.saveUnsaved()
+                null
+            } catch (e: Exception) {
+                e.message
+            }
+        }
     }
 
     /** Writes the opened model's category x measure shape back to the sidecar. */
@@ -255,6 +270,19 @@ class ImprovViewModel(
     }
 
     // ---- Model editing (guarded on an open engine) -------------------------
+
+    /**
+     * Runs [action] on the open engine.  When it fails, the grid is read again
+     * all the same: a change that could not be saved is still in the model.
+     */
+    private fun change(what: String, action: (ImprovMobileEngine) -> Unit) {
+        val engine = engine ?: return
+        try {
+            action(engine)
+        } catch (e: Exception) {
+            refreshFromEngine(status = "$what error: ${e.message}")
+        }
+    }
 
     fun refreshFromEngine(
         selectedRow: Int = _uiState.value.selectedRow,
@@ -474,6 +502,7 @@ class ImprovViewModel(
             refreshFromEngine(status = "Added category '${tile.name}' (${tile.items.size} items) on ${orientation.name}")
             syncOpenModelSummary()
         } catch (e: Exception) {
+            refreshFromEngine()
             _uiState.update { it.copy(formulaError = e.message ?: "Failed to add category") }
         }
     }
@@ -519,6 +548,7 @@ class ImprovViewModel(
             refreshFromEngine(status = "Evaluated formula: ${entry.expression} (${entry.naturalLanguage})")
             syncOpenModelSummary()
         } catch (e: Exception) {
+            refreshFromEngine()
             _uiState.update {
                 it.copy(
                     formulaError = e.message ?: "Invalid formula",
@@ -533,8 +563,8 @@ class ImprovViewModel(
     }
 
     fun commitSelectedCellEdit() {
-        val engine = engine ?: return
         val state = _uiState.value
+        if (engine == null) return
         if (state.selectedCellIsDerived) {
             _uiState.update {
                 it.copy(statusMessage = "Derived cells are computed by formulas; edit the formula instead.")
@@ -548,13 +578,9 @@ class ImprovViewModel(
             }
             return
         }
-        try {
+        change("Edit") { engine ->
             engine.setCellValue(state.selectedRow.toUInt(), state.selectedCol.toUInt(), num)
             refreshFromEngine(status = "Updated ${state.selectedCellCoordinate} = $num")
-        } catch (e: Exception) {
-            _uiState.update {
-                it.copy(statusMessage = "Edit error: ${e.message}")
-            }
         }
     }
 
@@ -600,47 +626,38 @@ class ImprovViewModel(
     }
 
     fun addCategoryItem(categoryIdOrName: String, itemName: String) {
-        val engine = engine ?: return
         val trimmed = itemName.trim()
         if (trimmed.isEmpty()) {
             _uiState.update { it.copy(statusMessage = "Enter a non-empty item name") }
             return
         }
-        try {
+        change("Add item") { engine ->
             val updatedTile = engine.addCategoryItem(categoryIdOrName, trimmed)
             refreshFromEngine(
                 status = "Added item '$trimmed' to category '${updatedTile.name}' (${updatedTile.items.size} items)",
             )
-        } catch (e: Exception) {
-            _uiState.update { it.copy(statusMessage = "Add item error: ${e.message}") }
         }
     }
 
     fun addInputMeasure(name: String, defaultValueText: String = "0.0") {
-        val engine = engine ?: return
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
             _uiState.update { it.copy(statusMessage = "Measure name is required") }
             return
         }
         val defaultVal = defaultValueText.trim().toDoubleOrNull() ?: 0.0
-        try {
+        change("Add measure") { engine ->
             val summary = engine.addInputMeasure(trimmed, defaultVal)
             refreshFromEngine(status = "Added input measure '${summary.name}' (default = $defaultVal)")
             syncOpenModelSummary()
-        } catch (e: Exception) {
-            _uiState.update { it.copy(statusMessage = "Add measure error: ${e.message}") }
         }
     }
 
     fun deleteMeasure(measureIdOrName: String) {
-        val engine = engine ?: return
-        try {
+        change("Delete measure") { engine ->
             engine.deleteMeasure(measureIdOrName)
             refreshFromEngine(selectedRow = 0, selectedCol = 0, status = "Deleted measure '$measureIdOrName'")
             syncOpenModelSummary()
-        } catch (e: Exception) {
-            _uiState.update { it.copy(statusMessage = "Delete measure error: ${e.message}") }
         }
     }
 
@@ -649,24 +666,18 @@ class ImprovViewModel(
         multiplier: Double,
         scenarioLabel: String,
     ) {
-        val engine = engine ?: return
-        try {
+        change("What-If") { engine ->
             val updatedCells = engine.applyWhatIfMultiplier(measureName, multiplier)
             refreshFromEngine(
                 status = "What-If '$scenarioLabel' ($measureName × $multiplier across $updatedCells cells), not saved",
             )
-        } catch (e: Exception) {
-            _uiState.update { it.copy(statusMessage = "What-If error: ${e.message}") }
         }
     }
 
     fun resetWhatIf() {
-        val engine = engine ?: return
-        try {
+        change("What-If") { engine ->
             engine.resetWhatIf()
             refreshFromEngine(status = "What-If reset: these are the stored values")
-        } catch (e: Exception) {
-            _uiState.update { it.copy(statusMessage = "What-If error: ${e.message}") }
         }
     }
 
@@ -690,15 +701,12 @@ class ImprovViewModel(
     }
 
     fun importCsvFromBuffer(measureNameOverride: String = "") {
-        val engine = engine ?: return
-        try {
+        change("CSV import") { engine ->
             val importedCount = engine.importCsvText(_uiState.value.csvImportExportBuffer, measureNameOverride)
             refreshFromEngine(
                 status = "Imported $importedCount cells from CSV into multidimensional cube",
             )
             syncOpenModelSummary()
-        } catch (e: Exception) {
-            _uiState.update { it.copy(statusMessage = "CSV import error: ${e.message}") }
         }
     }
 

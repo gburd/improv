@@ -287,6 +287,23 @@ class ImprovViewModelTest {
     }
 
     @Test
+    fun aChangeThatCouldNotBeSavedStaysOnScreenAndClosingSaysItIsLost() {
+        val vm = newViewModel()
+        vm.createBlankWorkbook("Shared")
+        val id = vm.uiState.value.activeModelId!!
+        // Another writer changed the file, so every save of ours is refused.
+        ImprovMobileEngine.openOrCreate(File(tempFolder.root, "$id.db").path).use { it.setCellValue(1u, 1u, 5.0) }
+
+        vm.onSelectedCellEditBufferChanged("111")
+        vm.commitSelectedCellEdit()
+        assertTrue(vm.uiState.value.statusMessage.startsWith("Edit error: not saved"))
+        assertEquals("111", vm.uiState.value.selectedCellFormatted)
+
+        vm.closeModel()
+        assertTrue(vm.libraryState.value.errorMessage.orEmpty().startsWith("The last changes are lost"))
+    }
+
+    @Test
     fun aWhatIfIsResetAndNeverStored() {
         val vm = newViewModel()
         vm.createSampleWorkbook("Work")
