@@ -529,6 +529,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   the desktop GUI does, on two more database connections. On a plain catalog
   nothing announces such a change: see [Bound Postgres
   tables](https://gburd.github.io/improv/server.html#bound-postgres-tables).
+- **Undo restores a cell that one batch set twice.** When a batch sent to
+  `POST /v1/cells` named the same cell more than once, its undo left the
+  batch's second to last value there. It now restores what the cell held
+  before the batch.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

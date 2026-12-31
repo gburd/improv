@@ -15,7 +15,7 @@
 //! refuses is a conflict, and so is an edit of a cell that changed under it:
 //! one bound to a Postgres table, whose row SQL changed since the load.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use improv_client::diagnostics;
 use improv_client::wire::{
@@ -1550,17 +1550,19 @@ fn build_engine(m: &Model) -> Result<(Option<Engine>, Snapshot), String> {
     Ok((Some(e), s))
 }
 
-/// Set (or clear) each cell; returns what each held before.
+/// Set (or clear) each cell; returns what each held before them all, once
+/// for a cell that `cells` names twice.
 fn set_cells(m: &mut Model, cells: &Cells) -> Cells {
+    let mut seen = HashSet::new();
     cells
         .iter()
-        .map(|(id, at, v)| {
+        .filter_map(|(id, at, v)| {
             let key = (*id, at.clone());
             let old = match v {
                 Some(v) => m.inputs.insert(key, v.clone()),
                 None => m.inputs.remove(&key),
             };
-            (*id, at.clone(), old)
+            seen.insert((*id, at)).then(|| (*id, at.clone(), old))
         })
         .collect()
 }

@@ -2408,3 +2408,19 @@ fn enum_cells_are_set_by_index() {
         );
     }
 }
+
+/// A cell named twice in one batch: undo restores what it held before the
+/// batch, in the inputs and in what they compute.
+#[test]
+fn a_cell_named_twice_is_undone_to_what_it_was() {
+    let (mut a, _) = seeded();
+    let edits = vec![set(101, &A25, Some(1.0)), set(101, &A25, Some(2.0))];
+    done(&mut a, Request::Edit(EditReq { edits }));
+    assert_eq!(cell(&a, 101, &A25), Some(WireValue::Number(2.0)));
+    assert_eq!(cell(&a, 102, &A25), Some(WireValue::Number(20.0)));
+    done(&mut a, Request::Undo);
+    assert_eq!(cell(&a, 101, &A25), Some(WireValue::Number(100.0)));
+    assert_eq!(cell(&a, 102, &A25), Some(WireValue::Number(1000.0)));
+    done(&mut a, Request::Redo);
+    assert_eq!(cell(&a, 101, &A25), Some(WireValue::Number(2.0)));
+}
