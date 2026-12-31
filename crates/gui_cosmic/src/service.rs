@@ -44,8 +44,9 @@ pub trait ModelService: Send {
     /// refused and nothing changes (`Err`). Returns the new snapshot, and
     /// the save's outcome.
     fn restructure(&mut self, structure: Model) -> Result<(Snapshot, Option<String>), String>;
-    /// Write the whole model to the store `target` (a new file), and keep
-    /// working there: later edits save to it.
+    /// Write the whole model to the store `target` (a new file; one that
+    /// holds a model is refused), and keep working there: later edits save
+    /// to it.
     fn save_as(&mut self, target: String) -> Result<(), String>;
 }
 
@@ -283,7 +284,22 @@ impl ModelService for LocalService {
     }
 
     fn save_as(&mut self, target: String) -> Result<(), String> {
+        if target == self.target {
+            // The store it is in: save, over what this window loaded.
+            self.unsaved.structure = true;
+            self.save(&self.unsaved.clone())?;
+            self.unsaved = ChangeSet::default();
+            return Ok(());
+        }
         let mut store = Store::open(&target).map_err(|e| format!("{target}: {e}"))?;
+        // The whole-model save below would erase a model already there, which
+        // another program may have open.
+        let there = store.load_model().map_err(|e| format!("{target}: {e}"))?;
+        if !(there.categories.is_empty() && there.measures.is_empty()) {
+            return Err(format!(
+                "{target} already holds a model; choose another file"
+            ));
+        }
         store
             .save_model(&self.model)
             .map_err(|e| format!("not saved to {target}: {e}"))?;
@@ -489,6 +505,13 @@ pub(crate) mod tests {
         assert_eq!(back.measures.len(), 3);
         let at = decode_coord(&key(&[(1, 10), (2, 20)]));
         assert_eq!(back.input(MeasureId(100), &at), Some(&Value::Number(5.0)));
+        s.save_as(to.clone()).expect("its own store just saves");
+        // A file that holds another model is refused, and keeps it.
+        let mut other = memory(Model::new());
+        let e = other.save_as(to.clone()).unwrap_err();
+        assert!(e.contains("already holds a model"), "{e}");
+        assert_eq!(Store::open(&to).unwrap().load_model().unwrap(), back);
+        assert_eq!(other.target, "", "still where it was");
         assert!(s
             .save_as(dir.join("no/such/dir.db").to_string_lossy().into_owned())
             .is_err());

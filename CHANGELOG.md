@@ -209,6 +209,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   never asked about a model that was in memory only or a change that could
   not be saved. Dropping a file on the window, or Open…, discarded them the
   same way. It now waits for the save, and asks before anything is lost.
+- **Save As in `improv-cosmic` no longer erases a model.** Choosing a file
+  that already holds a model replaced everything in it, even while another
+  Improv program had it open. It is now refused, as in `improv-gui`; choose
+  another file.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
