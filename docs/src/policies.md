@@ -270,13 +270,13 @@ Measured in release builds (rustc 1.98, x86_64 Linux), 100 policies:
 | One question of a new, uncached session | 21 µs |
 | One cell check from a session's cache | 334 ns |
 | A filtered read of a 1M-cell measure through a session | 326 ms |
-| `SELECT` of a 1M-row result table in Postgres, as a restricted role allowed everything / with one hidden item / checked row by row (the owner: 64 ms) | 88 / 115 / 160 ms |
+| `SELECT` of a 1M-row result table in Postgres, as a restricted role allowed everything / checked row by row, as with any hidden item (the owner: 64 ms) | 88 / 160 ms |
 
 A session caches its decisions per class (a measure, an item a policy
 names, the rest of a category's items), so a read costs per cell, not
 per policy. In Postgres the row-level security qual decides once per
-statement whether every row, no row, the rows without one or two hidden
-names, or each row on its own is shown; a row checked on its own costs
+statement whether every row, no row, or each row on its own is shown (each
+row on its own whenever an item is hidden from the role); a row checked on its own costs
 about 100 ns. Before that per-statement decision, the same row-by-row
 read took about 1 s (1007 ms against the owner's 61 ms; the measurements
 and `docs/reviews/bench/rls_1m.sh` are in [the design

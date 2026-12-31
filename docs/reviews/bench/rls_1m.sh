@@ -15,7 +15,7 @@
 #   hidden1  permit Read, forbid ReadItem on r0 (one hidden name)
 # Each case runs twice: "stale" after an item is renamed and back (the
 # result rows are not vouched for: the per-row check, rule 3) and "clean"
-# after a recalc vouches for them (rule 0 or 2 where the policies allow). Prints the median ms of
+# after a recalc vouches for them (rule 0 where the policies allow). Prints the median ms of
 # `SELECT count(*), sum(value) FROM improv_b.w` for alice and vic, vic's
 # cell_rule, and with PLANS=1 the plan's shape for vic.
 set -euo pipefail
