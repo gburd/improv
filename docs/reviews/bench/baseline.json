@@ -1,96 +1,96 @@
 {
  "probes": {
   "import_csv.100x1000": {
-   "floor_ms": 3155.282,
-   "ms": 26830.432,
-   "ratio": 31.711127
+   "floor_ms": 2313.764,
+   "ms": 7048.522,
+   "ratio": 7.355838
   },
   "measures.chain.engine_new": {
-   "floor_ms": 13.646,
-   "ms": 109.545,
-   "ratio": 0.12393
+   "floor_ms": 23.509,
+   "ms": 88.902,
+   "ratio": 0.095659
   },
   "measures.chain.root_edit": {
-   "floor_ms": 1.0,
-   "ms": 8.97,
-   "ratio": 0.009755
+   "floor_ms": 4.246,
+   "ms": 11.885,
+   "ratio": 0.012565
   },
   "measures.fan.engine_new": {
-   "floor_ms": 14.451,
-   "ms": 109.794,
-   "ratio": 0.125327
+   "floor_ms": 23.172,
+   "ms": 95.114,
+   "ratio": 0.099384
   },
   "measures.fan.root_edit": {
-   "floor_ms": 1.722,
-   "ms": 9.94,
-   "ratio": 0.010827
+   "floor_ms": 2.6,
+   "ms": 11.96,
+   "ratio": 0.012716
   },
   "pagerank.edit": {
-   "floor_ms": 24.353,
-   "ms": 251.089,
-   "ratio": 0.28955
+   "floor_ms": 17.014,
+   "ms": 46.618,
+   "ratio": 0.048392
   },
   "pagerank.engine_new": {
-   "floor_ms": 58.216,
-   "ms": 675.202,
-   "ratio": 0.774683
+   "floor_ms": 107.32,
+   "ms": 351.369,
+   "ratio": 0.374777
   },
   "pg_scale.initial_build": {
-   "floor_ms": 1169.899,
-   "ms": 4305.0,
-   "ratio": 5.534064
+   "floor_ms": 1441.949,
+   "ms": 4353.5,
+   "ratio": 4.939962
   },
   "pg_scale.recalc": {
-   "floor_ms": 45.047,
-   "ms": 376.0,
-   "ratio": 0.436122
+   "floor_ms": 105.845,
+   "ms": 354.5,
+   "ratio": 0.389748
   },
   "stress.100k.evaluate": {
-   "floor_ms": 19.909,
-   "ms": 247.131,
-   "ratio": 0.272169
+   "floor_ms": 14.08,
+   "ms": 46.652,
+   "ratio": 0.049382
   },
   "wide.rank.edit_max": {
-   "floor_ms": 37.659,
-   "ms": 193.2,
-   "ratio": 0.207228
+   "floor_ms": 9.937,
+   "ms": 45.295,
+   "ratio": 0.049471
   },
   "wide.rank.edit_tail": {
-   "floor_ms": 5.996,
-   "ms": 56.42,
-   "ratio": 0.058456
+   "floor_ms": 1.0,
+   "ms": 0.055,
+   "ratio": 5.5e-05
   },
   "wide.rank.engine_new": {
-   "floor_ms": 32.234,
-   "ms": 222.685,
-   "ratio": 0.244533
+   "floor_ms": 36.843,
+   "ms": 165.17,
+   "ratio": 0.186057
   },
   "wide.rank.evaluate": {
-   "floor_ms": 34.039,
-   "ms": 227.613,
-   "ratio": 0.241877
+   "floor_ms": 40.202,
+   "ms": 151.077,
+   "ratio": 0.168625
   },
   "wide.sum.edit_max": {
    "floor_ms": 1.0,
-   "ms": 0.33,
-   "ratio": 0.000331
+   "ms": 0.26,
+   "ratio": 0.000283
   },
   "wide.sum.edit_tail": {
    "floor_ms": 1.0,
-   "ms": 0.17,
-   "ratio": 0.000168
+   "ms": 0.125,
+   "ratio": 0.000137
   },
   "wide.sum.engine_new": {
-   "floor_ms": 17.775,
-   "ms": 126.204,
-   "ratio": 0.129808
+   "floor_ms": 30.051,
+   "ms": 105.733,
+   "ratio": 0.116055
   },
   "wide.sum.evaluate": {
-   "floor_ms": 14.155,
-   "ms": 122.222,
-   "ratio": 0.129928
+   "floor_ms": 13.735,
+   "ms": 41.49,
+   "ratio": 0.045578
   }
  },
- "reference_ms": 873.99,
- "runs": 3
+ "reference_ms": 897.391,
+ "runs": 6
 }

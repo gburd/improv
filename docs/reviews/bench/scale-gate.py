@@ -33,6 +33,7 @@ ROOT = os.getcwd()
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "baseline.json")
 LIMIT = 1.25  # fail above 25% slower than the baseline, relative to the reference
+STALE = 0.75  # below this the baseline is out of date: a loss of the speedup would pass
 REPS = int(os.environ.get("GATE_REPS", "3"))  # each probe's median of REPS runs
 
 
@@ -181,6 +182,8 @@ def compare(base, res):
         if rel > LIMIT and slower > b["floor_ms"]:
             verdict = "REGRESSED"
             bad.append(k)
+        elif rel < STALE and -slower > b["floor_ms"]:
+            verdict = "ok, much faster: rebuild the baseline"
         lines.append(f"{k:32} {r['ms']:10.2f} ms  {rel:6.2f}x baseline  {verdict}")
     return lines, bad
 
@@ -221,6 +224,10 @@ def selftest(_args):
     for i, (res, want) in enumerate(cases):
         got = compare(base, res)[1]
         assert got == want, f"case {i}: {got} != {want}"
+    # A probe that got much faster passes, and says the baseline is stale.
+    for big, stale in [(0.9, False), (0.5, True)]:
+        lines, bad = compare(base, runner(1.0, big=big))
+        assert not bad and any("rebuild" in line for line in lines) == stale, f"big={big}: {lines}"
     print(f"selftest: {len(cases)} cases ok")
 
 

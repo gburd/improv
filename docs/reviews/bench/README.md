@@ -33,13 +33,15 @@ higher **and** the probe is more than its `floor_ms` slower than the
 baseline predicts for this runner. `floor_ms` is the spread of the baseline
 runs' ratios, in ms, at least 1 ms and 5% of the time, so sub-millisecond
 edits cannot fail on jitter alone. A probe in the baseline that did not run
-fails too. `scale-gate.py selftest` checks these rules on made-up runs.
+fails too. A probe that is more than 25% faster passes, but its line says to
+rebuild the baseline: until then, losing that speedup would pass as well.
+`scale-gate.py selftest` checks these rules on made-up runs.
 
 The reference measures CPU, cache and allocator speed. It does not see disk
 speed, so the import and pg_improv probes, which also write files, are only
 partly normalized, and ratios shift a little between CPU models. The
-baseline comes from three runs on GitHub's `ubuntu-latest` runners (the
-first runs, 2026-10-22). One made on the EC2 box (c7i, Sapphire Rapids)
+baseline comes from six weekly runs of v0.15.0 on GitHub's `ubuntu-latest`
+runners (2026-11-23 to 2026-12-28). One made on the EC2 box (c7i, Sapphire Rapids)
 put pagerank's edit and the CSV import 1.3-1.6x off on those runners even
 after normalizing, so the gate failed on its first run. Rebuild it the
 same way when the runner image changes: dispatch the workflow a few
