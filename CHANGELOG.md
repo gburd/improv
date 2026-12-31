@@ -447,6 +447,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   fix.  `IMPROV_DUCKDB_POOL=0`, which was ignored, now opens no connections,
   so the file closes as usual for anyone who uses `improv_calc` and not
   `improv()`.  The guide describes the rest, with `CHECKPOINT` before a copy.
+- **DuckDB: table names like `from_erp`, and comments in a source.** On
+  DuckDB 1.5.6 a source named `from_...`, `with_...` or `values_...` was
+  taken for a query and failed with a syntax error.  On every version a
+  query that began or ended with a comment failed, and a comment after a
+  table name (`sales -- all rows`) gave `PREV` the rows' order in the table
+  instead of the items' order.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

@@ -328,6 +328,49 @@ W = V');
 ----
 1	3.5
 
+# --- what a source may be ------------------------------------------------------------
+
+# A name that begins like a keyword is a name.
+statement ok
+CREATE TABLE from_erp AS SELECT 1 AS k, 5 AS v;
+
+statement ok
+CREATE TABLE unsorted AS FROM (VALUES (3, 3), (1, 1), (2, 2)) t(k, v);
+
+query R
+SELECT value FROM improv('from_erp', 'category K = k
+input V = v
+W = V');
+----
+5.0
+
+# Comments, before and after.
+query R
+SELECT value FROM improv('-- the ERP rows
+/* all of them */ FROM from_erp -- no filter', 'category K = k
+input V = v
+W = V');
+----
+5.0
+
+query R
+SELECT value FROM improv('from_erp -- the ERP rows', 'category K = k
+input V = v sum
+W = V');
+----
+5.0
+
+# A comment at the end does not hide what is added after it: the items keep
+# their order.
+query R
+SELECT value FROM improv('unsorted -- all rows', 'category K = k
+input V = v
+Run = PREV(Run, K, 1, 0) + V');
+----
+1.0
+3.0
+6.0
+
 # The source is read on the extension's own connection: a TEMP table (one
 # connection's) is not visible to it.
 statement ok

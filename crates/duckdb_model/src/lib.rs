@@ -291,18 +291,38 @@ pub fn bind(spec: &Spec, columns: &[Column]) -> Result<Bound> {
 
 /// The source in a `FROM`: a query (`SELECT`, `WITH`, `FROM`, `VALUES`, or
 /// anything parenthesized) as a subquery, else a table or view name as
-/// written. A trailing `;` is dropped.
+/// written. A trailing `;` is dropped. It ends in a line break, so a `--`
+/// comment at its end does not reach the SQL written after it.
 pub fn source_sql(source: &str) -> String {
     let s = source.trim().trim_end_matches(';').trim_end();
-    let first = s
-        .split(|c: char| !c.is_ascii_alphabetic())
+    let body = skip_comments(s);
+    // `from_erp` is a name: a word ends where a DuckDB name would.
+    let first = body
+        .split(|c: char| c.is_ascii() && !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    if s.starts_with('(') || matches!(first.as_str(), "select" | "with" | "from" | "values") {
-        format!("({s}) AS improv_source")
+    if body.starts_with('(') || matches!(first.as_str(), "select" | "with" | "from" | "values") {
+        format!("({s}\n) AS improv_source")
     } else {
-        s.to_string()
+        format!("{s}\n")
+    }
+}
+
+/// `s` from its first word on, past any leading comments.
+fn skip_comments(mut s: &str) -> &str {
+    loop {
+        let rest = if let Some(line) = s.strip_prefix("--") {
+            line.split_once('\n')
+        } else if let Some(block) = s.strip_prefix("/*") {
+            block.split_once("*/")
+        } else {
+            None
+        };
+        match rest {
+            Some((_, after)) => s = after.trim_start(),
+            None => return s,
+        }
     }
 }
 

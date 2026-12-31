@@ -191,32 +191,41 @@ fn binding_errors() {
 
 #[test]
 fn sql() {
-    assert_eq!(source_sql("sales"), "sales");
-    assert_eq!(source_sql(" main.\"Sales\" ; "), "main.\"Sales\"");
+    // A name, also one that begins with a keyword.
+    for name in ["sales", "from_erp", "values2024", "WITH$x", "selectés"] {
+        assert_eq!(source_sql(name), format!("{name}\n"));
+    }
+    assert_eq!(source_sql(" main.\"Sales\" ; "), "main.\"Sales\"\n");
     for q in [
         "SELECT * FROM t",
         "with x as (select 1) select * from x",
         "FROM t",
         "VALUES (1)",
+        "values(1)",
+        "(SELECT 1)",
+        "-- all\n /* of\nit */ FROM t -- end",
     ] {
-        assert_eq!(source_sql(q), format!("({q}) AS improv_source"));
+        assert_eq!(source_sql(q), format!("({q}\n) AS improv_source"));
     }
-    assert_eq!(source_sql("(SELECT 1);"), "((SELECT 1)) AS improv_source");
-    assert_eq!(describe_sql("t"), "DESCRIBE SELECT * FROM t");
+    assert_eq!(source_sql("(SELECT 1);"), "((SELECT 1)\n) AS improv_source");
+    // Nothing but a comment is left for DuckDB to report.
+    assert_eq!(source_sql("-- only"), "-- only\n");
+    assert_eq!(source_sql("/* open"), "/* open\n");
+    assert_eq!(describe_sql("t"), "DESCRIBE SELECT * FROM t\n");
     assert_eq!(
         items_sql("t", "year"),
-        "SELECT CAST(\"year\" AS VARCHAR) FROM t WHERE \"year\" IS NOT NULL \
+        "SELECT CAST(\"year\" AS VARCHAR) FROM t\n WHERE \"year\" IS NOT NULL \
          GROUP BY \"year\" ORDER BY \"year\""
     );
     let s = parse_spec(REVENUE).unwrap();
     let b = bind(&s, &columns()).unwrap();
     assert_eq!(
         input_sql("t", &s, &b, 0).unwrap(),
-        "SELECT \"year\"::text, \"product\"::text, \"price\"::float8 FROM t"
+        "SELECT \"year\"::text, \"product\"::text, \"price\"::float8 FROM t\n"
     );
     assert_eq!(
         input_sql("t", &s, &b, 1).unwrap(),
-        "SELECT \"year\"::text, \"product\"::text, sum(\"qty\")::float8 FROM t GROUP BY 1, 2"
+        "SELECT \"year\"::text, \"product\"::text, sum(\"qty\")::float8 FROM t\n GROUP BY 1, 2"
     );
     // An enum input has no SQL reading; reported on its line.
     let mut b = b;
