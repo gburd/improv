@@ -15,7 +15,7 @@ IMPROV_CRATES=$(ls crates | grep -v '^pg_improv$' | sed 's/^/-p improv_/')
 cargo fmt $IMPROV_CRATES -- --check
 cargo clippy $IMPROV_CRATES --all-targets --all-features -- -D warnings
 cargo test --workspace          # or: cargo nextest run --workspace
-cargo deny check
+ci/deny.sh                      # cargo-deny over all five lockfiles
 typos
 RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps
 mdbook build docs               # the guide (mdbook, mdbook-mermaid, mdbook-linkcheck)
@@ -276,9 +276,10 @@ By contributing you agree your work is dual-licensed under Apache-2.0 OR MIT
 Improv may link LGPL code unmodified. Any change we make to LGPL code is
 published upstream, under that licence, as a PR against that project. GPL
 and AGPL code is not allowed; any other copyleft licence needs the
-maintainer's decision first. `cargo deny check` checks the crates' declared
-licences. `crates/gui_cosmic/release/license-scan.py` checks the files'
-own `SPDX-License-Identifier` headers in the vendored crates, for the root
+maintainer's decision first. `ci/deny.sh` (cargo-deny over all five
+lockfiles) checks the crates' declared licences.
+`crates/gui_cosmic/release/license-scan.py` checks the files' own
+`SPDX-License-Identifier` headers in the vendored crates, for the root
 (CI's `deny` job: `python3 crates/gui_cosmic/release/license-scan.py vendor
 . DIR`) and for `crates/gui_cosmic` (`ci/gui_cosmic.sh`). The LGPL files
 we link are listed, with their exact licence, in

@@ -1,9 +1,12 @@
-# cargo-deny configuration.
+# cargo-deny configuration for the root workspace, crates/pg_improv,
+# crates/duckdb_improv and fuzz (ci/deny.sh; crates/gui_cosmic has its own).
 # https://embarkstudios.github.io/cargo-deny/
 
 [advisories]
 version = 2
 yanked = "deny"
+# An entry one lockfile needs is unused in the others.
+unused-ignored-advisory = "allow"
 ignore = [
     # The embedded Mentat crates (mentatdb on crates.io) pull a few
     # unmaintained transitive crates and is tracked in the mentat repo, not
@@ -26,6 +29,10 @@ ignore = [
     # uniffi_bindgen (the Android FFI crate's build-time binding generator),
     # never the shipped cdylib. As allowlisted in gui_cosmic/deny.toml.
     "RUSTSEC-2026-0374", # basic-toml unmaintained (uniffi_bindgen, build-time)
+    # serde_cbor is unmaintained, with no known vulnerability. pgrx (0.20.1
+    # too) uses it to store types that derive PostgresType, and pg_improv
+    # defines none, so no data reaches it. Revisit with each pgrx bump.
+    "RUSTSEC-2021-0127", # serde_cbor unmaintained (pgrx, pg_improv only)
 ]
 
 [licenses]
@@ -55,6 +62,9 @@ allow = [
     "Ubuntu-font-1.0",
 ]
 unused-allowed-license = "allow"
+unused-license-exception = "allow"
+# LLVM's libFuzzer runtime, compiled into the fuzz targets, which do not ship.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
 
 [bans]
 # The DD/timely pin and the vendored Mentat workspace drag in multiple versions

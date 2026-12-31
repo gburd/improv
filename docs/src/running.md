@@ -318,7 +318,7 @@ P=$(ls crates | grep -Ev '^(pg|duckdb)_improv$' | sed 's/^/-p improv_/')   # the
 cargo fmt $P -- --check
 cargo clippy $P --all-targets --all-features -- -D warnings
 cargo test --workspace
-cargo deny check
+ci/deny.sh                      # cargo-deny over all five lockfiles
 typos
 RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps
 scripts/gui-shot-check.sh       # GUI screenshot vs golden (needs Xvfb, ImageMagick, xdotool)

@@ -3,6 +3,7 @@ name = "improv-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 # Own workspace so it doesn't inherit the root workspace's pinned DD/timely
 # deps (cargo-fuzz needs nightly + -Z build-std sanitizer flags).

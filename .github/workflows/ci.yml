@@ -144,10 +144,13 @@ jobs:
         run: >
           python3 improv/crates/gui_cosmic/release/license-scan.py
           vendor improv "$RUNNER_TEMP/vendor"
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      # Pinned, as in the gui-cosmic job: an older one cannot read the
+      # advisory database (CVSS 4.0 entries fail to parse).
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1, cargo-deny
         with:
-          manifest-path: improv/Cargo.toml
-          command: check advisories licenses bans sources
+          tool: cargo-deny@0.20.2
+      - name: cargo-deny, every lockfile
+        run: improv/ci/deny.sh
 
   build-test:
     name: Build & Test (${{ matrix.os }} / ${{ matrix.features }})
@@ -431,7 +434,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev
       # Pinned: the install-action's default cargo-deny is too old for the
       # advisory database (CVSS 4.0 entries fail to parse) and takes
-      # --config elsewhere. 0.20.2 is what the root's Cargo Deny job runs.
+      # --config elsewhere. 0.20.2 is what the Cargo Deny job runs.
       - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1, cargo-deny
         if: runner.os == 'Linux'
         with:

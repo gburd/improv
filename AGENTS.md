@@ -53,7 +53,8 @@ The full "tidy" gate — all must be error- AND warning-free:
    warnings` (config in `clippy.toml`), same scoping.
 3. `cargo test --workspace` (all suites green; `IMPROV_TEST_PG` set runs the
    live Postgres tests too)
-4. `cargo deny check` (licenses, advisories, bans — config in `deny.toml`)
+4. `ci/deny.sh` (cargo-deny: licenses, advisories, bans, sources, over all
+   five lockfiles — config in `deny.toml`, and `crates/gui_cosmic/deny.toml`)
 5. `typos` (spell-check code + docs)
 6. `RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps`,
    `mdbook build docs` (the guide, with link checking), and

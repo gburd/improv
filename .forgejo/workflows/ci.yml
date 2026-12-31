@@ -208,10 +208,9 @@ jobs:
         with:
           path: improv
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+        run: cargo install cargo-deny --version =0.20.2 --locked
       - name: Licence scan of the vendored crates (see .github/workflows/ci.yml)
         working-directory: improv
         run: python3 crates/gui_cosmic/release/license-scan.py vendor . "$(mktemp -d)/vendor"
-      - name: Deny
-        working-directory: improv
-        run: cargo deny check advisories licenses bans sources
+      - name: cargo-deny, every lockfile
+        run: improv/ci/deny.sh
