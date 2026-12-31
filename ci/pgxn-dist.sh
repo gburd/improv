@@ -53,6 +53,7 @@ done
 cp "$sql" "$stage/$dist/$sql"
 # A trimmed workspace: only the crates in the dist (so `cargo pgrx install`
 # from the dist resolves without the GUI, server, storage crates, ...).
+# shellcheck disable=SC2086 # one argument per crate
 python3 - "$stage/$dist/Cargo.toml" $crates <<'PY'
 import re, sys
 p, crates = sys.argv[1], [c for c in sys.argv[2:] if c != "crates/pg_improv"]
@@ -65,4 +66,4 @@ test -f "$stage/$dist/crates/pg_improv/pg_improv.control"
 test -f "$stage/$dist/$sql"
 rm -f "$dist.zip"
 (cd "$stage" && zip -qr "$root/$dist.zip" "$dist")
-echo "pgxn-dist: wrote $dist.zip ($(du -h "$dist.zip" | cut -f1)): $(echo $crates | tr '\n' ' ')"
+echo "pgxn-dist: wrote $dist.zip ($(du -h "$dist.zip" | cut -f1)): ${crates//$'\n'/ }"
