@@ -38,9 +38,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   model files.** A model file with more than a few dozen items in a category
   loaded them in no particular order, so `PREV`, `LAST`, `NPV`, `IRR` and
   `SCAN` gave wrong numbers with no error; so did any model just after a CSV
-  or SQL import. Items now load in the order of their ids, as they do from
-  Postgres and DuckDB, and an import lists new items in the order of the
-  file. Existing files were stored correctly: opening one is enough.
+  or SQL import, and a Postgres model on the first open after a bound table
+  gained new names. Items now always load in the order of their ids, and an
+  import lists new items in the order of the file. Existing files were
+  stored correctly: opening one is enough.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,

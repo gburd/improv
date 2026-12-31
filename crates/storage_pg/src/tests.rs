@@ -430,11 +430,10 @@ fn concurrent_loads_mint_identical_item_ids() {
         .unwrap()
         .get(0);
     assert_eq!(dup, 0);
-    assert_eq!(
-        ids(&s.load_model().unwrap()),
-        ids(&models[0]),
-        "a reload re-mints nothing"
-    );
+    // Whole models: the order each category lists its items in, too.
+    let again = s.load_model().unwrap();
+    assert_eq!(again, models[0], "a reload re-mints nothing");
+    assert_eq!(again, models[1]);
     assert_eq!(
         s.tx_high_water().unwrap(),
         before,

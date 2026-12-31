@@ -1382,6 +1382,11 @@ impl PgModelStore {
                 model.add_item(id, cat, name.clone());
                 names.insert((cat, name), id);
             }
+            // The function returns them in no order. By id, as the next load
+            // will list them: it is what PREV and LAST walk.
+            for c in model.categories.values_mut() {
+                c.items.sort_unstable();
+            }
         }
         for (bi, dims, v) in rows {
             let b = &bound[bi];
