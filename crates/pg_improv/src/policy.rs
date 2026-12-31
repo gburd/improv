@@ -284,21 +284,20 @@ pub(crate) fn clear_stale(mid: i64, name: &str, model: &Model) -> Res<()> {
                 pm::validate_name("measure", &m.name.0)?;
                 let table = pm::result_table(name, &m.name.0);
                 let dims = pm::dim_columns(model, m.id)?;
-                let known: Vec<String> = (m.categories.iter().zip(&dims))
+                // EXCEPT, and not NOT IN or NOT EXISTS: the items may be new in
+                // this transaction, which their statistics do not show yet,
+                // and PG 19 plans either as a nested loop over the items.
+                let unknown: Vec<String> = (m.categories.iter().zip(&dims))
                     .map(|(cat, d)| {
                         format!(
-                            "t.{} IN (SELECT i.name FROM improv.item i \
+                            "(SELECT {} FROM {table} EXCEPT SELECT i.name FROM improv.item i \
                              WHERE i.model_id = {mid} AND i.category_id = {})",
                             pm::quote_ident(d),
                             cat.0
                         )
                     })
                     .collect();
-                let sql = format!(
-                    "SELECT EXISTS (SELECT 1 FROM {table} t WHERE NOT ({})) \
-                     FROM (SELECT pg_catalog.to_regclass($1) r) x WHERE x.r IS NOT NULL",
-                    known.join(" AND ")
-                );
+                let sql = format!("SELECT EXISTS ({})", unknown.join(" UNION ALL "));
                 // A table not made yet holds no row.
                 let exists = c
                     .update(
@@ -311,10 +310,7 @@ pub(crate) fn clear_stale(mid: i64, name: &str, model: &Model) -> Res<()> {
                 if exists != Some(true) {
                     continue;
                 }
-                let bad = c
-                    .update(&sql, None, &[table.as_str().into()])?
-                    .first()
-                    .get::<bool>(1)?;
+                let bad = c.update(&sql, None, &[])?.first().get::<bool>(1)?;
                 if bad != Some(false) {
                     return Ok(());
                 }

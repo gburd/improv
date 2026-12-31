@@ -608,6 +608,15 @@ this project follows [Semantic Versioning](https://semver.org/).
   it named a bound table or reached one through a foreign key, so the
   results kept every deleted row until the next write.
 
+- **pg_improv on PostgreSQL 19: large new models no longer stall.** After a
+  full recompute the extension checks that each result row names an item the
+  model has. PostgreSQL 19 planned that check, for a measure with one
+  dimension, as a loop over every pair of row and item: 26 s for 40,000 new
+  items, four times as long for twice as many. It ran in `improv.recalc`,
+  `improv.set_sync_mode` and the sync worker, which served no other model
+  meanwhile. The check now takes time in proportion to the items on every
+  supported version.
+
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
   function could go far past its 64 MiB by growing a table or declaring many
