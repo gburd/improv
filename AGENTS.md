@@ -186,9 +186,8 @@ is rustc **1.97** (`rust-version` in the workspace; CI has a 1.97 job).
   registration is a manual PR to duckdb/community-extensions with
   `repo.ref` = a commit `duckdb.yml` qualified. After that every `v*` tag's
   `duckdb-registry-pr` job opens the bump PR from the fork
-  `gburd/community-extensions`; it FAILS without the `COMMUNITY_EXT_PAT`
-  secret, except while `extensions/improv/description.yml` is not yet in
-  the registry (404), when it skips with a notice.
+  `gburd/community-extensions`; while the `COMMUNITY_EXT_PAT` secret is
+  unset it skips with a warning, and the bump PR is opened by hand.
 - **Codeberg/Forgejo** (`.forgejo/workflows/`): `pages.yml` builds the guide on
   Codeberg's hosted `codeberg-small` runner and publishes it to
   https://gregburd.codeberg.page/improv/ with `actions/git-pages` (the

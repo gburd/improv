@@ -499,54 +499,39 @@ jobs:
     secrets: inherit
 
   # DuckDB Community Extensions: point extensions/improv/description.yml at
-  # this tag and open the PR upstream (a DuckDB maintainer merges it). The
-  # first registration is a manual PR, so until the registry has the
-  # descriptor (a 404) this skips with a notice. After that it FAILS without
-  # the COMMUNITY_EXT_PAT secret (a token that can push to the fork
-  # gburd/community-extensions and open PRs from it), so a release cannot
-  # skip the registry silently.
+  # this tag and open the PR upstream (a DuckDB maintainer merges it). While
+  # the COMMUNITY_EXT_PAT secret is unset it skips with a warning, and the
+  # maintainer opens the PR by hand.
   duckdb-registry-pr:
     name: PR to duckdb/community-extensions
     if: startsWith(github.ref, 'refs/tags/')
     needs: release
     runs-on: ubuntu-latest
     steps:
-      - name: Is improv in the registry yet?
-        id: registered
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
-            https://api.github.com/repos/duckdb/community-extensions/contents/extensions/improv/description.yml)
-          case "$code" in
-            200) echo "yes=true" >> "$GITHUB_OUTPUT" ;;
-            404) echo "::notice::extensions/improv/description.yml is not in duckdb/community-extensions yet; the first registration is a manual PR (crates/duckdb_improv/README.md, \"Registry\"). Skipping."
-                 echo "yes=false" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::GitHub API answered $code for the registry descriptor"; exit 1 ;;
-          esac
-      - name: Require COMMUNITY_EXT_PAT
-        if: steps.registered.outputs.yes == 'true'
+      - name: Is COMMUNITY_EXT_PAT set?
+        id: pat
         env:
           COMMUNITY_EXT_PAT: ${{ secrets.COMMUNITY_EXT_PAT }}
         run: |
-          if [ -z "$COMMUNITY_EXT_PAT" ]; then
-            echo "::error::COMMUNITY_EXT_PAT is not set on this repository, so this release cannot reach the DuckDB registry. Set it (gh secret set COMMUNITY_EXT_PAT -R gburd/improv) and re-run this job."
-            exit 1
+          if [ -n "$COMMUNITY_EXT_PAT" ]; then
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::COMMUNITY_EXT_PAT is not set, so this release did not reach the DuckDB registry. Open the PR to duckdb/community-extensions by hand, or set the secret and re-run this job."
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.registered.outputs.yes == 'true'
+        if: steps.pat.outputs.set == 'true'
         with:
           persist-credentials: false
           path: improv
       - name: Check out the fork of community-extensions
-        if: steps.registered.outputs.yes == 'true'
+        if: steps.pat.outputs.set == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: gburd/community-extensions
           token: ${{ secrets.COMMUNITY_EXT_PAT }}
           path: community-extensions
       - name: Point the descriptor at this tag
-        if: steps.registered.outputs.yes == 'true'
+        if: steps.pat.outputs.set == 'true'
         env:
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
@@ -559,7 +544,7 @@ jobs:
               > community-extensions/extensions/improv/description.yml
           grep -q "^  ref: ${SHA}$" community-extensions/extensions/improv/description.yml
       - name: Open or update the upstream PR
-        if: steps.registered.outputs.yes == 'true'
+        if: steps.pat.outputs.set == 'true'
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
           token: ${{ secrets.COMMUNITY_EXT_PAT }}
