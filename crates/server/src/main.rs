@@ -35,11 +35,13 @@ use axum::{
     routing::{delete, get, post, put, MethodRouter},
     Extension, Json, Router,
 };
-use improv_core_model::{Coordinate, MeasureId, MeasureKind, Model};
+use improv_client::wire::WireValue;
+use improv_core_model::{Coordinate, MeasureId, MeasureKind, Model, Value};
 use improv_engine::dataflow::evaluate;
-use improv_engine::session::{Edit, Engine};
-use improv_engine::{decode_coord, CellValue, CoordKey};
+use improv_engine::session::{input_cell, Edit, Engine};
+use improv_engine::{decode_coord, encode_coord, CoordKey};
 use improv_nl_formula::{describe_formula, parse_nl_formula, NlContext};
+use improv_service::authority::{cell_value, writable};
 use improv_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
@@ -1289,25 +1291,26 @@ fn check_cell(
     Ok(())
 }
 
-/// S12: a write must target an existing input measure, at a coordinate naming
+/// S12: a write must target an existing input measure (one no refresh
+/// fills, unless `edit` is false: a what-if), at a coordinate naming
 /// exactly the measure's categories, each with an item of that category, and
-/// carry a finite value (`None` clears the cell).
+/// carry a value of its type (`None` clears the cell). Returns that value.
 fn validate_write(
     model: &Model,
     mid: MeasureId,
     coord: &Coordinate,
     value: Option<f64>,
-) -> Result<(), ApiError> {
+    edit: bool,
+) -> Result<Option<Value>, ApiError> {
     let bad = |m: String| Err(ApiError::BadRequest(m));
     let Some(measure) = model.measures.get(&mid) else {
         return bad(format!("no measure {}", mid.0));
     };
-    if !measure.is_input() {
-        return bad(format!("measure {} is derived; cannot set a cell", mid.0));
+    if edit || !measure.is_input() {
+        writable(model, measure).map_err(ApiError::BadRequest)?;
     }
-    if value.is_some_and(|v| !v.is_finite()) {
-        return bad("value must be a finite number".into());
-    }
+    let value =
+        cell_value(measure, value.map(WireValue::Number).as_ref()).map_err(ApiError::BadRequest)?;
     let dims_ok = coord.dims.len() == measure.categories.len()
         && measure.categories.iter().all(|c| {
             coord
@@ -1322,7 +1325,7 @@ fn validate_write(
             mid.0
         ));
     }
-    Ok(())
+    Ok(value)
 }
 
 // --- handlers ---
@@ -1536,7 +1539,7 @@ async fn eval_measure(
     }
 
     // Validate every edit, what-if ones too: the engine never sees junk.
-    let coords = req
+    let cells = req
         .edits
         .iter()
         .map(|e| {
@@ -1551,8 +1554,9 @@ async fn eval_measure(
                 req.persist,
                 ApiError::BadRequest,
             )?;
-            validate_write(&model, MeasureId(e.measure), &coord, e.value)?;
-            Ok(coord)
+            let mid = MeasureId(e.measure);
+            let value = validate_write(&model, mid, &coord, e.value, req.persist)?;
+            Ok((mid, coord, value))
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
 
@@ -1560,15 +1564,11 @@ async fn eval_measure(
     // wants the side effect); the engine below then sees the same values.
     if req.persist {
         let mut updated = (*model).clone();
-        for (e, coord) in req.edits.iter().zip(coords) {
-            match e.value {
-                Some(v) => updated.set_input(
-                    MeasureId(e.measure),
-                    coord,
-                    improv_core_model::Value::Number(v),
-                ),
+        for (mid, coord, value) in &cells {
+            match value {
+                Some(v) => updated.set_input(*mid, coord.clone(), v.clone()),
                 None => {
-                    updated.inputs.remove(&(MeasureId(e.measure), coord));
+                    updated.inputs.remove(&(*mid, coord.clone()));
                 }
             }
         }
@@ -1583,13 +1583,14 @@ async fn eval_measure(
         .filter(|(_, m)| !m.is_input())
         .map(|(id, _)| *id)
         .collect();
-    let edits: Vec<Edit> = req
-        .edits
-        .into_iter()
-        .map(|e| Edit {
-            measure: MeasureId(e.measure),
-            coord: e.coord,
-            value: e.value.map(CellValue::num),
+    let edits: Vec<Edit> = cells
+        .iter()
+        .map(|(mid, coord, value)| Edit {
+            measure: *mid,
+            coord: encode_coord(coord),
+            value: value
+                .as_ref()
+                .and_then(|v| input_cell(model.measures[mid].value_type, v)),
         })
         .collect();
 
@@ -1706,12 +1707,14 @@ async fn set_cell(
     }
     // A coordinate that does not fit is validate_write's 400; one that fits
     // but the caller may not edit answers as a measure that does not exist.
-    if validate_write(&model, mid, &req.coord, Some(req.value)).is_ok() {
+    let value = validate_write(&model, mid, &req.coord, Some(req.value), true);
+    if value.is_ok() {
         check_cell(&g, mid, &req.coord, true, ApiError::NotFound)?;
     }
-    validate_write(&model, mid, &req.coord, Some(req.value))?;
     let mut model = (*model).clone();
-    model.set_input(mid, req.coord, improv_core_model::Value::Number(req.value));
+    if let Some(v) = value? {
+        model.set_input(mid, req.coord, v);
+    }
     save_model(&state, model).await?;
 
     Ok(Json(json!({ "ok": true })))
@@ -1761,7 +1764,7 @@ pub(crate) mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
     use improv_core_model::{
-        BinaryOp, DimensionSpec, Expr, ItemId, Measure, MeasureKind, Name, Value, ValueType,
+        BinaryOp, DimensionSpec, Expr, ItemId, Measure, MeasureKind, Name, ValueType,
     };
     use improv_core_model::{CategoryId, Coordinate};
     use tower::util::ServiceExt; // for `oneshot`
@@ -2993,11 +2996,89 @@ pub(crate) mod tests {
     fn validate_write_rejects_non_finite() {
         let m = revenue_model();
         let c = Coordinate::from_pairs([(CategoryId(2), ItemId(20))]);
-        assert!(validate_write(&m, MeasureId(100), &c, Some(1.0)).is_ok());
-        assert!(validate_write(&m, MeasureId(100), &c, None).is_ok());
+        let check = |v| validate_write(&m, MeasureId(100), &c, v, true);
+        assert!(check(Some(1.0)).is_ok());
+        assert!(check(None).is_ok());
         for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(validate_write(&m, MeasureId(100), &c, Some(v)).is_err());
+            assert!(check(Some(v)).is_err());
         }
+    }
+
+    /// The older write routes hold a value to its measure's type, and leave
+    /// a measure its source fills alone, as `/v1/cells` does: a number in a
+    /// Boolean measure made a Postgres model unopenable. An enum's index is
+    /// stored as one. A what-if edit is typed too, and may vary a filled
+    /// measure, since it writes nothing.
+    #[tokio::test]
+    async fn older_writes_check_the_type_and_the_source() {
+        let mut m = revenue_model();
+        for (id, name, value_type) in [
+            (200, "Active", ValueType::Boolean),
+            (201, "Feed", ValueType::Number),
+            (202, "Grade", ValueType::Enum),
+        ] {
+            m.add_measure(Measure {
+                id: MeasureId(id),
+                name: Name(name.into()),
+                value_type,
+                categories: vec![CategoryId(2)],
+                kind: MeasureKind::Input,
+                description: None,
+                format: None,
+            });
+        }
+        let source = improv_core_model::SqlSource {
+            query: "SELECT p, v FROM t".into(),
+            dimension_columns: vec!["p".into()],
+            value_column: "v".into(),
+            refresh_policy: improv_core_model::RefreshPolicy::Manual,
+        };
+        m.sql_sources.insert(MeasureId(201), source);
+        let (app, path) = seeded_app();
+        let load = || Store::open(path.to_str().unwrap()).unwrap().load_model();
+        Store::open(path.to_str().unwrap())
+            .unwrap()
+            .save_model(&m)
+            .unwrap();
+        for (id, persist, status, words) in [
+            (200, true, 400, "Active: this measure holds true or false"),
+            (200, false, 400, "Active: this measure holds true or false"),
+            (201, true, 400, "Feed is filled from its source"),
+            (201, false, 200, ""),
+            (102, true, 400, "Revenue is computed: edit its formula"),
+        ] {
+            let coord = match id {
+                102 => json!([[1, 10], [2, 20]]),
+                _ => json!([[2, 20]]),
+            };
+            let edits = json!([{"measure": id, "coord": coord, "value": 5}]);
+            let eval = json!({"edits": edits, "persist": persist});
+            let dims: serde_json::Map<String, JsonValue> = (coord.as_array().unwrap().iter())
+                .map(|p| (p[0].to_string(), p[1].clone()))
+                .collect();
+            let set = json!({"coord": {"dims": dims}, "value": 5});
+            let mut reqs = vec![post_cell("/v1/measures/102/eval", eval, None)];
+            if persist {
+                reqs.push(post_cell(&format!("/v1/measures/{id}/cells"), set, None));
+            }
+            for r in reqs {
+                let uri = r.uri().to_string();
+                let resp = app.clone().oneshot(r).await.unwrap();
+                assert_eq!(resp.status().as_u16(), status, "{uri} {id}");
+                if status == 400 {
+                    assert_eq!(body_json(resp).await["error"], words, "{uri} {id}");
+                }
+            }
+        }
+        assert_eq!(load().unwrap().inputs, m.inputs, "nothing was written");
+        let grade = json!({"coord": {"dims": {"2": 20}}, "value": 3});
+        let r = app.oneshot(post_cell("/v1/measures/202/cells", grade, None));
+        assert_eq!(r.await.unwrap().status(), StatusCode::OK);
+        let at = Coordinate::from_pairs([(CategoryId(2), ItemId(20))]);
+        assert_eq!(
+            load().unwrap().input(MeasureId(202), &at),
+            Some(&Value::Enum(3))
+        );
     }
 
     #[tokio::test]

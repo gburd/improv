@@ -40,7 +40,9 @@ is the OpenAPI 3.1 description, and the server serves it at
 | POST | `/v1/nl/describe` | read | `{"formula": …}` | A formula (as `/nl/parse` returns it) to controlled English. |
 | GET | `/v1/scheduler/status` | read | | Refresh scheduler state. |
 
-Values written through these routes are numbers. The routes below are
+Values written through these routes are numbers, so they write number
+measures (and enum ones, by index); a number for a measure of another type
+is refused (400). The routes below are
 what a GUI drives ([The Web GUI](./web-gui.md) uses them); they take and
 return typed values, and answer with only what the caller may see.
 
@@ -187,9 +189,10 @@ committed before the request answers.
 
 ## Writes
 
-A write must name an existing **input** measure and a coordinate with exactly
-one item for each of the measure's categories; values must be finite. Anything
-else is a 400. Writes are serialized, so concurrent writers do not lose
+A write must name an existing **input** measure, not one that SQL or a
+function fills, and a coordinate with exactly one item for each of the
+measure's categories; the value must be of the measure's type, a number
+finite. Anything else is a 400. Writes are serialized, so concurrent writers do not lose
 updates. The server caches the loaded model, and before every request it
 checks the store's high-water mark (one cheap query: Mentat's newest
 transaction, or a Postgres or DuckDB model's `improv.model_version`). When

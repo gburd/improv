@@ -508,6 +508,12 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Enum cells can be edited in the web GUI and on improv-server.** Every
   value was refused with "this measure holds enum indexes"; a whole number is
   now the index it names.
+- **improv-server's older write routes check a value's type.** `POST
+  /v1/measures/{id}/cells` and `/eval` with `"persist": true` accepted a
+  number for a Boolean or date measure; on a Postgres model every later
+  request then failed ("5 is not a boolean value") and the model could not be
+  opened. They now refuse it (400), and refuse to write a measure that SQL or
+  a function fills, as `/v1/cells` does.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

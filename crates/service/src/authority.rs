@@ -602,28 +602,11 @@ impl Authority {
         if !fits || !g.sees_cell(mid, &coord) {
             return Err(gone());
         }
-        if !x.is_input() {
-            return Err(Refusal::bad(format!(
-                "{} is computed: edit its formula",
-                x.name.0
-            )));
-        }
-        if self.model.sql_sources.contains_key(&mid) || self.model.external_calls.contains_key(&mid)
-        {
-            return Err(Refusal::bad(format!(
-                "{} is filled from its source",
-                x.name.0
-            )));
-        }
+        writable(&self.model, x).map_err(Refusal::bad)?;
         if !g.edits_cell(mid, &coord) {
             return Err(gone());
         }
-        let value = e
-            .value
-            .as_ref()
-            .map(|v| v.to_value(x.value_type))
-            .transpose()
-            .map_err(|m| Refusal::bad(format!("{}: {m}", x.name.0)))?;
+        let value = cell_value(x, e.value.as_ref()).map_err(Refusal::bad)?;
         Ok((mid, coord, value))
     }
 
@@ -1458,6 +1441,29 @@ impl Authority {
             reload: false,
         })
     }
+}
+
+/// Whether cells of `x` may be written at all, or why not: it is computed,
+/// or a refresh fills it. Every route that writes cells asks this and
+/// [`cell_value`].
+pub fn writable(m: &Model, x: &Measure) -> Result<(), String> {
+    if !x.is_input() {
+        return Err(format!("{} is computed: edit its formula", x.name.0));
+    }
+    if m.sql_sources.contains_key(&x.id) || m.external_calls.contains_key(&x.id) {
+        return Err(format!("{} is filled from its source", x.name.0));
+    }
+    Ok(())
+}
+
+/// What a cell of `x` holds once set to `value` (`None` clears it), or why
+/// that is not a value of its type. A value of another type must not reach
+/// the store: a Postgres model with one does not load.
+pub fn cell_value(x: &Measure, value: Option<&WireValue>) -> Result<Option<Value>, String> {
+    value
+        .map(|v| v.to_value(x.value_type))
+        .transpose()
+        .map_err(|e| format!("{}: {e}", x.name.0))
 }
 
 /// `f`, as the formula editor shows it: the DSL it was typed in when that
