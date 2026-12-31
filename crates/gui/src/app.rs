@@ -9778,15 +9778,20 @@ impl ImprovApp {
                                                     // Single click selects; double-click (or
                                                     // Enter) edits. The whole cell senses.
                                                     ui.add(
-                                                        egui::Label::new(text.clone())
-                                                            .selectable(false),
+                                                        egui::Label::new(text).selectable(false),
                                                     );
                                                     let resp = sense_cell(ui);
                                                     if resp.clicked() || resp.double_clicked() {
                                                         clicked_cell = Some((ri, ci));
                                                     }
                                                     if resp.double_clicked() {
-                                                        begin_edit = Some((key.clone(), text));
+                                                        // The value, not what the format
+                                                        // shows of it.
+                                                        let v = self.cell_text(measure, &key);
+                                                        begin_edit = Some((
+                                                            key.clone(),
+                                                            v.unwrap_or_default(),
+                                                        ));
                                                     }
                                                     // Modern input mark: a faint inset underline.
                                                     ui.painter().hline(
@@ -17682,6 +17687,40 @@ mod tests {
         type_text(&mut desk, &mut app, "42");
         key(&mut desk, &mut app, Key::Enter, M::NONE);
         assert_eq!(app.cell_text(MeasureId(101), &k).as_deref(), Some("42"));
+    }
+
+    /// A double-click on a formatted cell opens the value, not the rounded (or
+    /// German-grouped) text the cell shows, so Enter leaves it as it was.
+    #[test]
+    fn a_double_click_edits_the_value_not_the_shown_text() {
+        for (locale, v, decimals, grouping, shows) in [
+            (improv_core_model::Locale::en(), 1.23456, 2, false, "1.23"),
+            (improv_core_model::Locale::de(), 1234.0, 0, true, "1.234"),
+        ] {
+            let (mut app, mut desk) = grid_desk();
+            app.locale = locale;
+            let k = app.cursor_key().unwrap();
+            app.set_cell(MeasureId(101), k.clone(), Value::Number(v))
+                .unwrap();
+            app.set_format(NumberFormat {
+                decimals: Some(decimals),
+                grouping,
+            })
+            .unwrap();
+            desk.settle(&mut app);
+            assert_eq!(app.cell_shown(MeasureId(101), &k).as_deref(), Some(shows));
+            let at = cell_rect(&desk, &app, 0, 0).center();
+            desk.click(&mut app, at);
+            desk.click(&mut app, at);
+            assert_eq!(app.matrices[0].edit_buf, v.to_string());
+            // Typed over with the same digits: still the same number.
+            app.matrices[0].edit_buf.push(' ');
+            key(&mut desk, &mut app, egui::Key::Enter, egui::Modifiers::NONE);
+            assert_eq!(
+                app.input(MeasureId(101), &decode(&k)),
+                Some(&Value::Number(v))
+            );
+        }
     }
 
     /// H1-1: a printable key on a selected input cell opens its editor

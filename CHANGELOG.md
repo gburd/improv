@@ -187,6 +187,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   one of those is refused with the reason. A measure saved blank by an
   earlier version shows again once its formula is entered again (press Enter
   on it).
+- **Double-clicking a formatted cell no longer changes its value.** In
+  `improv-gui` a double-click opened the editor on the text the cell shows,
+  so Enter stored 3.14 for 3.14159 at two decimals, and in a German locale
+  1.234 for 1234 with thousands separators. It now opens the value itself,
+  as Enter and F2 do.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
