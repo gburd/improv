@@ -98,7 +98,7 @@ Each GitHub Release carries, besides the archives:
 | `*.deb`, `*.rpm`, `*.msi`, `improv.rb` | The packages above: the `.deb`/`.rpm` repackage the Linux tarball and each `.msi` a Windows zip (same binaries, same SBOMs), and they are in `SHA256SUMS`; the formula is made from `SHA256SUMS` and pins the macOS tarballs by their hash. |
 
 Check the signature on the sums, then the files against the sums (cosign
-2.4 or later):
+2.4.2 or later):
 
 ```sh
 tag=v1.0.0
