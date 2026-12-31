@@ -141,6 +141,8 @@ this project follows [Semantic Versioning](https://semver.org/).
   then every later save of the model failed. An external function that returns
   one is an error too. `LARGE` and `SMALL` no longer crash on a NaN already in
   a model, and `R.PTUKEY` no longer hangs on an infinite number of means.
+- **`MOD` is exact for large numbers.** Once the quotient passed 2^53 the
+  remainder was wrong: `MOD(1e17, 3)` gave 0, not 1.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

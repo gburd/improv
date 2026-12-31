@@ -336,7 +336,20 @@ fn eval_core(id: u32, a: &[CellValue]) -> R {
             if d == 0.0 {
                 return Err(err::DIV0);
             }
-            num(x - d * (x / d).floor())
+            // x − d·⌊x / d⌋. Past 2^53 the quotient is rounded, so for those,
+            // and for whole numbers of any size, the exact remainder with the
+            // divisor's sign. Not for all: MOD(1, 0.1) would be 0.0999….
+            let q = (x / d).floor();
+            if q.abs() < 9_007_199_254_740_992.0 && !(x.fract() == 0.0 && d.fract() == 0.0) {
+                return Ok(num(x - d * q));
+            }
+            let r = x % d;
+            // (+ 0.0: a remainder of -0 is 0.)
+            num(r + if r != 0.0 && (r < 0.0) != (d < 0.0) {
+                d
+            } else {
+                0.0
+            })
         }
         111 => {
             let (x, d) = (n(a, 0)?, n(a, 1)?);
@@ -1229,6 +1242,21 @@ mod tests {
         assert_eq!(call(106, &[n(8.0), n(2.0)]), n(3.0));
         assert_eq!(call(110, &[n(5.0), n(0.0)]), e(err::DIV0));
         assert_eq!(call(110, &[n(-5.0), n(3.0)]), n(1.0));
+        for (x, d, want) in [
+            // Exact where x / d is not: 10^17 = 3 · 33333333333333333 + 1.
+            (1e17, 3.0, 1.0),
+            (-1e17, 3.0, 2.0),
+            (1e17, -3.0, -2.0),
+            (9_007_199_254_740_991.0, 3.0, 1.0),
+            (1e300, 7.0, 1e300 % 7.0),
+            (1e17, 0.75, 0.25),
+            // As before: 0, never -0, and no 0.0999… for a tenth.
+            (-6.0, 3.0, 0.0),
+            (1.0, 0.1, 0.0),
+            (-5.5, 2.0, 0.5),
+        ] {
+            assert_eq!(call(110, &[n(x), n(d)]), n(want), "MOD({x}, {d})");
+        }
         assert_eq!(call(111, &[n(5.0), n(0.0)]), e(err::DIV0));
         assert_eq!(call(121, &[n(0.0), n(0.0)]), e(err::DIV0));
         assert_eq!(call(130, &[n(0.0)]), e(err::DIV0));
