@@ -245,6 +245,20 @@ Price[Product] * Quantity[Time, Product]   -- Price broadcast across Time
 
 ---
 
+**Conditionals.** `IF` takes its coordinates from each branch that ranges
+over every category the test lacks (`plan::completes`); one that does not
+lands on the other's. `COALESCE` has a cell where an argument over all of
+the result's categories has one. `scalar::eval_at` applies the same two
+rules one coordinate at a time, tracking which categories a value's cells
+supply (`Cats`), so a formula has the same cells inside a recurrence.
+
+**Recurrences and folds** (`recurrence.rs`). A read is matched to its group
+and item, not joined with the other reads, so a cell missing in a branch
+that is not selected costs nothing. A `PREV` recurrence restarts from its
+default after an item without a value; `SCAN`/`REDUCE` (`fold: true`) skip
+items where the folded measure has no cell and keep the accumulator.
+`tests/differential.rs` holds all of this to a per-coordinate reference.
+
 ## 8. Aggregation
 
 `SUM` / `AVG` / `MIN` / `MAX` reduce dimensionality over a named category:
@@ -363,7 +377,7 @@ tested invariant (see §14), not an aspiration.
 
 The live engine's dataflow stays on one worker, but a FIXPOINT's host
 step fills a large layout on `workers_for(rows)` scoped threads (§13,
-"Warm FIXPOINT re-solve"); they run only the reduce kernels on
+"FIXPOINT re-solve after an edit"); they run only the reduce kernels on
 borrowed cells, and join in group order, so the result is the same on
 any count.
 
@@ -461,7 +475,10 @@ arrangement (sorting a large group on every edit would cost more than
 the copy). 501 → 414 B per edge at 10M edges. What is left: the worker's
 input map, the snapshot, the host step's copy of `M` and its layout.
 
-**Warm FIXPOINT re-solve (B8).** After an edit the host step reads each
+**FIXPOINT re-solve after an edit (B8).** The iteration always starts from
+`init`, never from the last result: a step may have several fixed points
+(`ROUND(r, 0)`), and only the start decides which one it reaches. What
+stays warm is the row layouts. After an edit the host step reads each
 measure but r again (`Host::read`): while its coordinates stay, in the
 order last read, it is the very cells last read if no value moved, else a
 copy with the moved values, their positions noted (`Host::patched`), so
