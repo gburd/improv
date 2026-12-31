@@ -13,6 +13,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   and in DuckDB's `improv_calc`. On a bound table this also refused some
   edits as conflicts that were not. `serde_json` now reads doubles exactly
   (`float_roundtrip`).
+- **The release archives and Linux packages no longer carry `improv-cosmic`'s
+  man page and completions.** The program itself is not in them; it is built
+  from source.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

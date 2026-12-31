@@ -112,6 +112,9 @@ jobs:
           cp docs/completions/*.bash "$staging/completions/bash/"
           cp docs/completions/_* "$staging/completions/zsh/"
           cp docs/completions/*.fish "$staging/completions/fish/"
+          # improv-cosmic is built from source only, so its page and
+          # completions stay out.
+          find "$staging" -name '*improv-cosmic*' -delete
           cp README.md LICENSE-APACHE LICENSE-MIT CHANGELOG.md "$staging/"
           mkdir -p dist
           if [ -n "$ext" ]; then
