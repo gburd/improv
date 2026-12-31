@@ -15,6 +15,7 @@
 //! lookups. And when [`Access::restricted`] is false (a model without
 //! policies) the authority skips the per-cell checks altogether.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use improv_core_model::{Coordinate, ItemId, MeasureId, MeasureKind, Model};
@@ -124,6 +125,57 @@ impl Gate<'_> {
         };
         self.sees_measure(m) && reads.iter().all(|r| self.sees_measure(*r))
     }
+
+    /// The model as this principal may name it: every category and LAMBDA,
+    /// and the items and measures it may read, without cells. Formula text
+    /// is parsed against this, so a hidden name is unknown, exactly as one
+    /// the model lacks.
+    pub fn visible(&self) -> Cow<'_, Model> {
+        if self.open() {
+            return Cow::Borrowed(self.model);
+        }
+        let mut v = Model::new();
+        v.categories.clone_from(&self.model.categories);
+        for c in v.categories.values_mut() {
+            c.items.retain(|i| self.sees_item(*i));
+        }
+        let items = self.model.items.iter().filter(|(i, _)| self.sees_item(**i));
+        v.items = items.map(|(i, x)| (*i, x.clone())).collect();
+        let measures = self.model.measures.values();
+        for x in measures.filter(|x| self.sees_measure(x.id)) {
+            v.add_measure(x.clone());
+        }
+        v.lambdas.clone_from(&self.model.lambdas);
+        Cow::Owned(v)
+    }
+
+    /// `message`, an error from building the whole model, or a general one
+    /// when it names a measure or item this principal may not read.
+    pub fn scrub(&self, message: String) -> String {
+        let hidden_measures = (self.model.measures.values())
+            .filter(|x| !self.sees_measure(x.id))
+            .map(|x| &x.name.0);
+        let hidden_items = (self.model.items.values())
+            .filter(|i| !self.sees_item(i.id))
+            .map(|i| &i.name.0);
+        let named = hidden_measures
+            .chain(hidden_items)
+            .any(|n| names(&message, n));
+        match named {
+            true => "the change would break or reveal a part of the model you may not read".into(),
+            false => message,
+        }
+    }
+}
+
+/// Whether `text` has `name` as a whole word (or words), in any case.
+fn names(text: &str, name: &str) -> bool {
+    let (text, name) = (text.to_lowercase(), name.to_lowercase());
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    !name.is_empty()
+        && text.match_indices(&name).any(|(i, _)| {
+            !word(text[..i].chars().next_back()) && !word(text[i + name.len()..].chars().next())
+        })
 }
 
 /// A stand-in policy for tests until Cedar's lands: everything is allowed

@@ -132,6 +132,12 @@ allow.
   route about a hidden measure answers exactly as for a measure that
   does not exist (the same status and message). An edit of a cell the
   caller may not edit answers as an edit of a cell that does not exist.
+- **A formula names only what its author may see.** A formula, a LAMBDA or
+  a redefinition that names a hidden measure is refused as one naming a
+  measure that does not exist, so `Copy = Salary` cannot show a hidden
+  Salary. No refusal or hint names a hidden measure: one that breaks
+  something hidden (a cycle through it, a delete it stands in the way of)
+  says only that.
 - **Totals are the model's.** Derived values are computed over all the
   data, hidden cells included, and then filtered. See
   [Totals and what they reveal](./policies.md#totals-and-what-they-reveal).

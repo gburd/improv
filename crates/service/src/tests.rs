@@ -2139,3 +2139,116 @@ fn a_formula_using_a_lambda_or_a_category_has_no_error() {
     assert_eq!(cell(&a, mid, &A25), Some(WireValue::Number(500.0)));
     assert_eq!(cell(&a, years, &[]), Some(WireValue::Number(2.0)));
 }
+
+// --- What one user may do to another's part of the model ---
+
+/// An authority over `m` with the Cedar policies `text`.
+fn cedar_over(m: &Model, text: &str) -> Authority {
+    let path = stored(m);
+    set_policies(&path, Some(text), "");
+    cedar(&path)
+}
+
+fn root() -> Principal {
+    Principal::user("root")
+}
+
+/// Root may do everything; ann everything but see or change measure `m`.
+fn hidden_from_ann(m: u32) -> String {
+    format!(
+        r#"
+permit (principal == Improv::User::"root", action, resource);
+permit (principal == Improv::User::"ann", action in [Improv::Action::"Read", Improv::Action::"Build",
+        Improv::Action::"Write"], resource);
+forbid (principal == Improv::User::"ann", action, resource in Improv::Measure::"{m}");
+"#
+    )
+}
+
+/// The revenue model with LayoffPlan (103) reading Revenue and Shown (104)
+/// reading LayoffPlan.
+fn layoff_model() -> Model {
+    let mut m = revenue_model();
+    for (id, name, text) in [
+        (103, "LayoffPlan", "Revenue * 2"),
+        (104, "Shown", "LayoffPlan + 1"),
+    ] {
+        let f = improv_core_model::parse_expr(&m, text).unwrap();
+        m.add_measure(Measure {
+            id: MeasureId(id),
+            name: Name(name.into()),
+            value_type: ValueType::Number,
+            categories: vec![CategoryId(1), CategoryId(2)],
+            kind: MeasureKind::Derived(f),
+            description: None,
+            format: None,
+        });
+    }
+    m
+}
+
+/// A formula cannot read a measure its author may not see: the name is
+/// unknown, in the words a name no measure has gets, by `Name = formula`,
+/// by PUT, in English and in a LAMBDA.
+#[test]
+fn a_formula_cannot_read_a_hidden_measure() {
+    let mut m = revenue_model();
+    m.measures.get_mut(&MeasureId(100)).unwrap().name = Name("Salary".into());
+    let mut a = cedar_over(&m, &hidden_from_ann(100));
+    a.serve(&root(), "r", define("Twice = Quantity * 2"))
+        .unwrap();
+    let put = |f: &str| {
+        Request::UpdateMeasure(
+            103,
+            UpdateMeasureReq {
+                formula: Some(f.into()),
+                ..Default::default()
+            },
+        )
+    };
+    for req in [
+        &(|n: &str| define(&format!("Leak = {n}"))) as &dyn Fn(&str) -> Request,
+        &|n| define(&format!("Leak = {n} times Quantity")),
+        &|n| define(&format!("Leak = LAMBDA(x, x * {n})")),
+        &|n| put(n),
+    ] {
+        let hidden = a.serve(&ann(), "s", req("Salary")).unwrap_err();
+        let missing = a.serve(&ann(), "s", req("Zalary")).unwrap_err();
+        assert_eq!(hidden.status, 400);
+        let as_missing = format!("{:?}", hidden.body).replace("Salary", "Zalary");
+        assert_eq!(as_missing, format!("{:?}", missing.body));
+    }
+    assert!(a.model().measure_by_name("Leak").is_none());
+    // What she may see she may still read, and root reads it all.
+    a.serve(&ann(), "s", define("Half = Quantity / 2")).unwrap();
+    a.serve(&root(), "r", define("All = Salary")).unwrap();
+}
+
+/// No refusal names a hidden measure: not a hint for a typo, not the
+/// readers that keep a measure from being deleted, not a cycle.
+#[test]
+fn refusals_do_not_name_hidden_measures() {
+    let mut a = cedar_over(&revenue_model(), &hidden_from_ann(100));
+    let r = a.serve(&ann(), "s", define("X = Prise * 2")).unwrap_err();
+    assert!(!format!("{:?}", r.body).contains("Price"), "{:?}", r.body);
+    let mut a = cedar_over(&layoff_model(), &hidden_from_ann(103));
+    let r = a
+        .serve(&ann(), "s", Request::DeleteMeasure(102))
+        .unwrap_err();
+    assert_eq!(
+        said(r),
+        (400, "cannot delete Revenue: measures still read it".into())
+    );
+    let r = a.serve(&ann(), "s", define("Revenue = Shown")).unwrap_err();
+    assert_eq!(r.status, 400);
+    assert!(
+        !format!("{:?}", r.body).contains("LayoffPlan"),
+        "{:?}",
+        r.body
+    );
+    // Root is told.
+    let r = a
+        .serve(&root(), "r", define("Revenue = Shown"))
+        .unwrap_err();
+    assert!(r.body.error.contains("LayoffPlan"), "{}", r.body.error);
+}

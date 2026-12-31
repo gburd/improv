@@ -520,6 +520,16 @@ this project follows [Semantic Versioning](https://semver.org/).
   application that let its users name the table gave them write access.  A
   source is now one table or one query, and anything else is refused before
   it runs.
+- **A formula can no longer read a measure its author may not see, on
+  improv-server.** Under access policies a user who could define measures
+  could write `Copy = Salary` and read a hidden Salary through the copy. A
+  hidden name in a formula, a LAMBDA or a redefinition is now unknown, as in
+  pg_improv. Hints ("did you mean …?"), the reason a measure cannot be
+  deleted, and cycle errors no longer name hidden measures either. **If a
+  model served by improv-server has policies, look for measures defined since
+  that read a hidden one**: they stay readable until they are deleted or
+  forbidden (`improv policy lint MODEL --user U` lists, for a user, each
+  readable measure that reads a hidden one).
 
 ## [0.15.0] - 2026-11-23
 

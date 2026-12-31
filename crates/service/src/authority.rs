@@ -692,6 +692,16 @@ impl Authority {
     fn change_structure(&mut self, who: &Principal, session: &str, req: Request) -> Answer<Done> {
         let (candidate, message, id) = self.plan(who, req)?;
         self.publish(session, candidate, message, id)
+            .map_err(|r| self.scrubbed(who, r))
+    }
+
+    /// `r`, without the name of a measure or item `who` may not see: a
+    /// model that does not build says which formula is wrong.
+    fn scrubbed(&self, who: &Principal, mut r: Refusal) -> Refusal {
+        if r.status == 400 {
+            r.body.error = self.gate(&self.access(who)).scrub(r.body.error);
+        }
+        r
     }
 
     /// Adopt `candidate` (a model without cells): check that it builds,
@@ -789,21 +799,28 @@ impl Authority {
                     return Err(Refusal::not_found("measure", id));
                 }
                 need(Action::DefineMeasure, Resource::Measure(mid))?;
-                let users: Vec<&str> = m
+                let users: Vec<&Measure> = m
                     .measures
                     .values()
                     .filter(|x| x.id != mid)
                     .filter(|x| matches!(&x.kind, MeasureKind::Derived(f) if f.referenced_measures().contains(&mid))
                         || m.external_calls.get(&x.id).is_some_and(|k| k.arg_measures.contains(&mid)))
-                    .map(|x| x.name.0.as_str())
                     .collect();
                 if !users.is_empty() {
-                    let mut users = users;
-                    users.sort_unstable();
+                    // A hidden one is not named: only that there is one.
+                    let mut shown: Vec<&str> = (users.iter())
+                        .filter(|x| g.sees_measure(x.id))
+                        .map(|x| x.name.0.as_str())
+                        .collect();
+                    shown.sort_unstable();
                     return Err(Refusal::bad(format!(
                         "cannot delete {}: {} still read it",
                         m.measures[&mid].name.0,
-                        users.join(", ")
+                        if shown.is_empty() {
+                            "measures".into()
+                        } else {
+                            shown.join(", ")
+                        }
                     )));
                 }
                 let name = m.measures[&mid].name.0.clone();
@@ -1052,6 +1069,8 @@ impl Authority {
         let g = self.gate(&access);
         let m = &self.model;
         let mut c = structure_of(m);
+        // What the text may name; the model itself says what is taken.
+        let seen = g.visible();
         if let Some(text) = d.definition.as_deref() {
             let Some((lhs, rhs)) = text.split_once('=') else {
                 return Err(Refusal::bad("type Name = formula"));
@@ -1067,8 +1086,8 @@ impl Authority {
                 if !g.allows(Action::DefineMeasure, &Resource::Model) {
                     return Err(Refusal::forbidden());
                 }
-                let parsed = parser::parse_definition(m, text).map_err(|e| {
-                    Refusal::bad(e.to_string()).located(&diagnostics::parse_error(m, text, &e))
+                let parsed = parser::parse_definition(&seen, text).map_err(|e| {
+                    Refusal::bad(e.to_string()).located(&diagnostics::parse_error(&seen, text, &e))
                 })?;
                 let parser::Definition::Lambda(lt) = parsed else {
                     return Err(Refusal::bad("type Name = LAMBDA(parameters, body)"));
@@ -1114,13 +1133,9 @@ impl Authority {
             check_free(m, name)?;
             let id = MeasureId(next_id(m.measures.keys().map(|x| x.0)));
             let formula =
-                parse_formula(&m.with_provisional(id, name), rhs).map_err(|r| shift(r, at))?;
+                parse_formula(&seen.with_provisional(id, name), rhs).map_err(|r| shift(r, at))?;
             let (value_type, cats) = improv_engine::compiler::derived_shape(&c, id, name, &formula)
-                .map_err(|e| {
-                    let e = e.to_string();
-                    Refusal::bad(e.clone())
-                        .located(&diagnostics::compile_error(m, rhs, &e).shifted(at))
-                })?;
+                .map_err(|e| shift(build_error(&g, rhs, e.to_string()), at))?;
             c.add_measure(Measure {
                 id,
                 name: Name(name.to_owned()),
@@ -1218,7 +1233,12 @@ impl Authority {
             if !g.sees_formula(mid) {
                 return Err(Refusal::forbidden());
             }
-            let formula = parse_formula(&c, text)?;
+            // As it is named now: `name` may come with the formula.
+            let named = Gate {
+                access: &*access,
+                model: &c,
+            };
+            let formula = parse_formula(&named.visible(), text)?;
             if let Err(e) = formula.expr.check_limits() {
                 return Err(Refusal::bad(e));
             }
@@ -1226,18 +1246,12 @@ impl Authority {
             x.kind = MeasureKind::Derived(formula.clone());
             let name = x.name.0.clone();
             let (value_type, cats) =
-                improv_engine::compiler::derived_shape(&c, mid, &name, &formula).map_err(|e| {
-                    let e = e.to_string();
-                    Refusal::bad(e.clone()).located(&diagnostics::compile_error(m, text, &e))
-                })?;
+                improv_engine::compiler::derived_shape(&c, mid, &name, &formula)
+                    .map_err(|e| build_error(&g, text, e.to_string()))?;
             let x = c.measures.get_mut(&mid).expect("visible");
             x.value_type = value_type;
             x.categories = cats;
-            if let Err(e) = check_builds(&c) {
-                return Err(
-                    Refusal::bad(e.clone()).located(&diagnostics::compile_error(m, text, &e))
-                );
-            }
+            check_builds(&c).map_err(|e| build_error(&g, text, e))?;
             said.push("formula changed".into());
         }
         if let Some(f) = u.format {
@@ -1300,6 +1314,7 @@ impl Authority {
                 } else {
                     self.adopt(*s, cells)
                         .map(|(prev, dropped)| Step::Structure(Box::new(prev), dropped))
+                        .map_err(|r| self.scrubbed(who, r))
                 }
             }
             Step::Cells(before, after) => {
@@ -1401,6 +1416,14 @@ fn parse_formula(m: &Model, text: &str) -> Answer<improv_core_model::Formula> {
     parser::parse_expr(m, text)
         .or_else(|e| parse_nl_formula(&NlContext::new(m), text).map_err(|_| e))
         .map_err(|e| Refusal::bad(e.to_string()).located(&diagnostics::parse_error(m, text, &e)))
+}
+
+/// The refusal for `error`, what building the model with the formula `text`
+/// said: located in the text, and without a hidden measure's name.
+fn build_error(g: &Gate, text: &str, error: String) -> Refusal {
+    let error = g.scrub(error);
+    let d = diagnostics::compile_error(&g.visible(), text, &error);
+    Refusal::bad(error).located(&d)
 }
 
 /// A refusal located in the formula after `Name = `: its span moved `by`.
