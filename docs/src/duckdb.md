@@ -187,7 +187,8 @@ input    <Name> = <column> [sum | avg | min | max | count | count_distinct]
 - **`category`** makes a dimension from a column. Its items are the
   column's distinct non-NULL values in the column's own order: numbers
   numerically, dates chronologically, text alphabetically. `PREV` and `NEXT`
-  follow that order. Each category becomes a result column of that name.
+  follow that order. [Other parts of Improv order items
+  differently](./ways.md#the-order-of-a-categorys-items). Each category becomes a result column of that name.
 - **`input`** is a measure read from a column, over every category. Two
   source rows on the same coordinate are an error unless the line names an
   aggregation, which then combines them (`qty sum` above adds 2025's two

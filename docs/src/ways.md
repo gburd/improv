@@ -47,6 +47,24 @@ time, so while `improv-server` serves the file it is the only writer, and
 everyone edits through it (the web GUI, `/v1`). See
 [DuckDB-hosted models](./duckdb.md#duckdb-hosted-models).
 
+### The order of a category's items
+
+Running totals, `PREV`, `NEXT`, `POSITION`, `FIRST` and `LAST` follow the order
+of a category's items, and that order depends on where the items came from. For
+a column that holds 10, 2, 9, 1, 11, in that order:
+
+| Items made by | Order | Here |
+| --- | --- | --- |
+| you, in any front end | the order you add them in | |
+| `import-csv`, into any kind of model | the order they first appear in the file | 10, 2, 9, 1, 11 |
+| the DuckDB extension, from a column | the column's own: numbers by value, dates by date | 1, 2, 9, 10, 11 |
+| pg_improv, from a bound column | as text, whatever the column's type; items that appear later go at the end | 1, 10, 11, 2, 9 |
+
+So a running total over the same rows can differ from one to the next. Two
+things give the same order everywhere: sort the file before you import it, and
+in Postgres use keys whose text sorts as their values do, such as `2024-01-31`
+or `007`.
+
 Two writers never silently overwrite each other. If someone else saved after
 you loaded, your save is refused with a conflict; choose **File ▸ Revert to
 Saved** (GUI) or press `R` (TUI) to pick up their changes, then redo yours.
