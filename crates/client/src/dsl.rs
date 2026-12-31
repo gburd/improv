@@ -271,6 +271,7 @@ fn literal(v: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::testutil::revenue_model;

@@ -278,6 +278,7 @@ fn independent(xs: &[Vec<f64>], k: usize, konst: bool) -> Vec<usize> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::super::tests::rows;
     use super::*;

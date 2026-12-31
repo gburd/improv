@@ -603,6 +603,7 @@ fn render_help(f: &mut Frame, h: &mut FnHelp, area: Rect) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::app::tests::revenue_model;

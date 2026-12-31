@@ -148,6 +148,7 @@ pub fn ghost(text: &str, caret: usize) -> Option<String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::app::tests::revenue_model;

@@ -205,6 +205,7 @@ fn landed(expr: &Expr, cells: &dyn Cells, cats: Cats, others: &[Expr], on: Cats)
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use improv_core_model::{

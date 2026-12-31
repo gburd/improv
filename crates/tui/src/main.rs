@@ -494,6 +494,7 @@ fn filter_row_under_cursor(app: &mut App) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::app::tests::{revenue_model, tmp_path, view};

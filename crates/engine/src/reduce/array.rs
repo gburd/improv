@@ -310,6 +310,7 @@ pub(super) fn order(a: &CellValue, b: &CellValue) -> std::cmp::Ordering {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

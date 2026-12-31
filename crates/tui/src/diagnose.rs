@@ -182,6 +182,7 @@ fn did_you_mean(model: &Model, name: &str, call: bool, category: bool) -> Option
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::app::tests::revenue_model;

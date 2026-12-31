@@ -2476,6 +2476,7 @@ impl App {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
     use super::*;
     use improv_core_model::{
