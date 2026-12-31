@@ -53,6 +53,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   or name another. So is a measure computed by a formula, which used to
   export 0 cells and report success; `export-csv` computes it. A category
   called `Order` or `Group` no longer fails.
+### Added
+- **DuckDB: grand totals.** A model for `improv()` can have a measure over no
+  category, such as `Total = SUM(Sales OVER Month)` in a model with only
+  `Month`.  It is one row whose category columns are NULL.  It used to be
+  refused.
 
 ### Fixed
 - **Running totals and other order-dependent formulas are right in larger

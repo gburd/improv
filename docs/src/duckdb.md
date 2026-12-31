@@ -198,7 +198,8 @@ input    <Name> = <column> [sum | avg | min | max | count | count_distinct]
 **The result** has one row per derived cell: measures in declaration order,
 each measure's cells in item order. Its columns are `measure`, then one
 `VARCHAR` column per category (NULL where the measure does not range over
-that category: `SUM(x OVER Product)` has no `Product`), then
+that category: `SUM(x OVER Product)` has no `Product`, and a grand total,
+summed over every category, is one row with none), then
 `value DOUBLE` (NULL for text, booleans and errors) and `value_text`
 (every value as text; errors as `#DIV/0!`, …). It is an ordinary table
 expression, so you can filter, join and pivot it:

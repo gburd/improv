@@ -419,6 +419,22 @@ A	2.0
 B	1.0
 C	1.0
 
+# --- a measure over no category ----------------------------------------------------------
+
+# One row, with NULL for every category.
+query TTRT
+SELECT * FROM improv('unsorted', 'category K = k
+input V = v
+Total = SUM(V OVER K)
+Two = 1 + 1
+Share = V / Total') ORDER BY measure, "K";
+----
+Share	1	0.16666666666666666	0.166666666666667
+Share	2	0.3333333333333333	0.333333333333333
+Share	3	0.5	0.5
+Total	NULL	6.0	6
+Two	NULL	2.0	2
+
 # --- a category's items ---------------------------------------------------------------
 
 # In the column's own order, whatever default_order says.

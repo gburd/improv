@@ -444,10 +444,11 @@ fn run_errors() {
     // A row of the wrong width is the caller's bug, reported as a model error.
     let e = run(&s, &b, &items, vec![vec![(vec![], None)]]).unwrap_err();
     assert!(matches!(e, Error::Model(_)), "{e}");
-    // A dimensionless result is refused by `define`.
-    let s = parse_spec("category T = t\ninput X = x\nW = 1").unwrap();
-    let e = run(&s, &b, &items, vec![vec![]]).unwrap_err();
-    assert!(e.to_string().contains("no dimensions"), "{e}");
+    // A measure over no category is one row.
+    let s = parse_spec("category T = t\ninput X = x\nW = SUM(X OVER T)").unwrap();
+    let rows = run(&s, &b, &items, vec![vec![one()]]).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((&rows[0].dims[..], rows[0].value), (&[None][..], Some(1.0)));
     // An enum-typed input is refused when the model is built.
     let mut b2 = b.clone();
     b2.inputs[0].1 = ValueType::Enum;
