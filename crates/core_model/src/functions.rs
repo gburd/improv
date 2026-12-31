@@ -828,10 +828,19 @@ pub fn closest(word: &str, n: usize) -> Vec<&'static str> {
     nearest(&word.to_ascii_uppercase(), names, n)
 }
 
+/// The longest word [`nearest`] looks for: each comparison takes time in
+/// proportion to both lengths, and a server makes everyone wait for it.
+const MAX_HINTED: usize = 100;
+
 /// Up to `n` of `names` within a third of `w`'s length (at least 2) of
-/// it by edit distance, nearest first.
+/// it by edit distance, nearest first; none for a word of more than
+/// [`MAX_HINTED`] characters.
 fn nearest<'a>(w: &str, names: impl Iterator<Item = &'a str>, n: usize) -> Vec<&'a str> {
-    let limit = (w.chars().count() / 3).max(2);
+    let len = w.chars().count();
+    if len > MAX_HINTED {
+        return Vec::new();
+    }
+    let limit = (len / 3).max(2);
     let mut scored: Vec<(usize, &'a str)> = names
         .map(|name| (edit_distance(w, name), name))
         .filter(|(dist, _)| *dist <= limit)
