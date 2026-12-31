@@ -298,7 +298,9 @@ A measure with a `binding` row lives in its fact table. Load runs
 `SELECT dims…, value FROM rel` (with `GROUP BY` when the binding has an
 `agg`). Dimension values map to items by name; names with no item are minted
 by `improv.mint_items`. A row with a NULL value is no cell; a row with a NULL
-dimension is ignored. Two rows on one coordinate of an unaggregated binding
+dimension is ignored. The connection runs with `TimeZone = UTC` and
+`DateStyle = ISO`, as pg_improv's worker does, so a `date` is midnight UTC of
+that day for every client. Two rows on one coordinate of an unaggregated binding
 are an `Integrity` error. Cells of unbound measures come from `improv.cell`.
 
 Load reads in one `REPEATABLE READ`, read-only transaction. Item minting runs

@@ -56,6 +56,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   out of the model.** The save removed the measure and left its binding, so
   every later open failed with `cell for unknown measure`. The binding now
   goes with the measure, and a model already in that state opens again.
+- **Dates in Postgres tables are the right day in every time zone.** A bound
+  `date` column was read in the session's time zone: in Berlin, 2 January
+  loaded as 1 January, 23:00 UTC, and editing that cell was refused as a
+  conflict. Improv's connections now use UTC and ISO dates, as pg_improv's
+  worker does. A category fed by a `date` column names its items
+  `2026-01-02` for everyone; a role with another `DateStyle` may see items
+  under the old spelling left over, without cells.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,

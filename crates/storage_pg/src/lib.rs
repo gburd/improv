@@ -911,6 +911,10 @@ impl PgModelStore {
                 },
             })
         })?;
+        // As pg_improv's worker reads them: a date is midnight UTC, and a
+        // date dimension names its items one way, whatever the role's or
+        // the server's own settings.
+        client.batch_execute("SET TimeZone = 'UTC'; SET DateStyle = 'ISO'")?;
         // The newest catalog objects: an older catalog is upgraded in place
         // (CATALOG_SQL is idempotent). The extension's catalog is its own:
         // an older pg_improv's gains the format column from its update.

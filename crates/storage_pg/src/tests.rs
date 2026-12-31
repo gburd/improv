@@ -994,6 +994,15 @@ fn aggregated_bindings_load_folded_and_are_read_only() {
 #[test]
 fn typed_bound_columns_load_and_save() {
     let Some(url) = live("g5_types") else { return };
+    // A client east of Greenwich: a date is still that date.
+    let set = "-c TimeZone=Europe/Berlin -c DateStyle=German";
+    let url = match url.split_once("?model=") {
+        Some((dsn, m)) if !dsn.contains("://") => format!("{dsn} options='{set}'?model={m}"),
+        _ => format!(
+            "{url}&options={}",
+            set.replace(' ', "%20").replace('=', "%3D")
+        ),
+    };
     let table = format!("g5_types_{}", std::process::id());
     client()
         .batch_execute(&format!(
@@ -1046,12 +1055,11 @@ fn typed_bound_columns_load_and_save() {
                 .with_timezone(&chrono::Utc),
         )
     };
-    assert!(
-        matches!(get(&m, 102), Value::DateTime(d) if d.date_naive().to_string() == "2026-01-02")
-    );
+    assert_eq!(get(&m, 102), ts("2026-01-02T00:00:00Z"));
     assert_eq!(get(&m, 103), ts("2026-03-04T05:06:07Z"));
 
     m.set_input(MeasureId(100), w.clone(), Value::Boolean(false));
+    m.set_input(MeasureId(102), w.clone(), ts("2026-06-01T00:00:00Z"));
     m.set_input(MeasureId(103), w.clone(), ts("2027-01-01T00:00:00Z"));
     s.save_model(&m).unwrap();
     let r = client()
@@ -1062,7 +1070,7 @@ fn typed_bound_columns_load_and_save() {
         .unwrap();
     assert!(!r.get::<_, bool>(0));
     assert_eq!(r.get::<_, String>(1), "tools");
-    assert_eq!(r.get::<_, String>(2), "2026-01-02");
+    assert_eq!(r.get::<_, String>(2), "2026-06-01");
     assert!(r.get::<_, bool>(3));
     client()
         .batch_execute(&format!("DROP TABLE {table}"))
