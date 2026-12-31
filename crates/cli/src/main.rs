@@ -32,6 +32,7 @@ mod args;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod man;
 mod policy;
+mod stream;
 
 use args::{Cli, Cmd};
 use clap::{CommandFactory, Parser};
@@ -252,7 +253,7 @@ fn run(cli: Cli) -> Result<(), String> {
             measure,
             tsv,
         } => cmd_export_csv(&db, &target, &measure, tsv),
-        Cmd::Stream { db, targets } => cmd_stream(&db, &targets),
+        Cmd::Stream { db, targets } => stream::run(&db, &targets),
         Cmd::Policy(p) => policy::run(p),
     }
 }
@@ -1179,131 +1180,6 @@ fn measure_named(model: &Model, name: &str) -> Result<MeasureId, String> {
     ))
 }
 
-/// `stream <db> <target-measure> [<target-measure> ...]`
-///
-/// Reads lines from stdin, one per input-cell edit:
-///   `<measure> <value> [Cat=Item,Cat=Item,...]`
-/// (`<measure>` is a numeric id or a measure name; the coordinate is omitted
-/// for a scalar, 0-dimension measure). Each line applies to the live
-/// incremental engine (a delta, not a full re-evaluation), and every CHANGED
-/// cell of the target measure(s) is printed to stdout as:
-///   `<measure> <Cat=Item,...> = <value>`
-/// so a shell pipeline can produce edits and consume recomputed results as
-/// they land: `producer | improv stream model.db Revenue | consumer`.
-///
-/// A malformed line is reported on stderr and skipped (does not abort the
-/// stream -- a long-running pipe shouldn't die on one bad line). On EOF the
-/// final model state is saved back to `<db>`, exactly like `set` persists.
-fn cmd_stream(db: &str, target_names: &[String]) -> Result<(), String> {
-    use std::io::BufRead;
-
-    let mut store = open(db)?;
-    let mut model = store.load_model().map_err(|e| e.to_string())?;
-
-    let targets: Vec<MeasureId> = target_names
-        .iter()
-        .map(|s| resolve_measure(&model, s))
-        .collect::<Result<_, _>>()?;
-    for t in &targets {
-        let m = &model.measures[t];
-        if !m.is_derived() {
-            eprintln!(
-                "warning: target measure {} '{}' is an input measure, not derived -- \
-                 it will never appear in a recompute snapshot",
-                t.0, m.name
-            );
-        }
-    }
-
-    let (mut engine, mut snapshot) =
-        improv_engine::session::Engine::new(&model, &targets).map_err(|e| e.to_string())?;
-    // What the save at the end diffs against: it writes only the edited cells.
-    let loaded = model.clone();
-
-    let stdin = std::io::stdin();
-    for (lineno, line) in stdin.lock().lines().enumerate() {
-        let line = line.map_err(|e| e.to_string())?;
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        match apply_stream_line(&mut model, &mut engine, line) {
-            Ok(new_snapshot) => {
-                print_stream_diff(&model, &targets, &snapshot, &new_snapshot);
-                snapshot = new_snapshot;
-            }
-            Err(e) => eprintln!("stream: line {}: {e}", lineno + 1),
-        }
-    }
-
-    store
-        .save_changes(&model, &ChangeSet::between(&loaded, &model))
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// Parse one `<measure> <value> [Cat=Item,...]` stream line, apply it to both
-/// `model` (so the final state can be saved) and the live `engine` (for
-/// incremental recompute), and return the new snapshot.
-fn apply_stream_line(
-    model: &mut Model,
-    engine: &mut improv_engine::session::Engine,
-    line: &str,
-) -> Result<improv_engine::session::Snapshot, String> {
-    let mut parts = line.split_whitespace();
-    let measure_tok = parts.next().ok_or("empty line")?;
-    let value_tok = parts.next().ok_or("missing <value>")?;
-    let coord_tok = parts.next(); // optional
-    if parts.next().is_some() {
-        return Err("too many fields (expected: <measure> <value> [Cat=Item,...])".into());
-    }
-
-    let mid = resolve_measure(model, measure_tok)?;
-    let value = parse_value(value_tok, settable(model, mid)?)?;
-    let coord = match coord_tok {
-        Some(spec) => resolve_coord(model, mid, &parse_pairs(spec)?)?,
-        None => Coordinate::new(),
-    };
-    let num = value
-        .as_number()
-        .ok_or("stream currently supports Number-valued input cells only")?;
-
-    model.set_input(mid, coord.clone(), value);
-    let key = improv_engine::encode_coord(&coord);
-    engine.set(mid, key, num).map_err(|e| e.to_string())
-}
-
-/// Print every cell that changed (or is new) in `targets` between `before` and
-/// `after`: one line each, `<measure> <coord> = <value>`. A cell present
-/// before but absent after (a retraction with nothing replacing it) is not
-/// printed -- `stream` reports new/changed values, not deletions.
-fn print_stream_diff(
-    model: &Model,
-    targets: &[MeasureId],
-    before: &improv_engine::session::Snapshot,
-    after: &improv_engine::session::Snapshot,
-) {
-    let empty = std::sync::Arc::default();
-    for mid in targets {
-        let before_m = before.get(mid).unwrap_or(&empty);
-        let after_m = after.get(mid).unwrap_or(&empty);
-        let mut rows: Vec<(&improv_engine::CoordKey, &improv_engine::CellValue)> = after_m
-            .iter()
-            .filter(|(k, v)| before_m.get(*k) != Some(*v))
-            .collect();
-        rows.sort_by(|a, b| a.0.cmp(b.0));
-        let name = model
-            .measures
-            .get(mid)
-            .map(|m| m.name.0.clone())
-            .unwrap_or_else(|| mid.0.to_string());
-        for (key, val) in rows {
-            let val = shown(model, *mid, val);
-            println!("{name} {} = {val}", render_coord_key(model, key));
-        }
-    }
-}
-
 fn cmd_eval(db: &str, measure: &str, scenario: Option<&str>) -> Result<(), String> {
     let mut store = open(db)?;
     let mid = measure_of(&mut store, measure)?;
@@ -1529,10 +1405,12 @@ fn cmd_export_csv(db: &str, target: &str, measure: &str, tsv: bool) -> Result<()
 
 fn parse_value(s: &str, vt: ValueType) -> Result<Value, String> {
     match vt {
-        ValueType::Number => s
-            .parse::<f64>()
-            .map(Value::Number)
-            .map_err(|_| format!("value must be a number, got '{s}'")),
+        ValueType::Number => match s.parse::<f64>() {
+            // "nan", "inf" and "1e999" parse, but no store takes them.
+            Ok(n) if !n.is_finite() => Err(format!("value must be a finite number, got '{s}'")),
+            Ok(n) => Ok(Value::Number(n)),
+            Err(_) => Err(format!("value must be a number, got '{s}'")),
+        },
         ValueType::Boolean => match s {
             "true" => Ok(Value::Boolean(true)),
             "false" => Ok(Value::Boolean(false)),
@@ -2027,7 +1905,7 @@ mod tests {
         assert_eq!(model.category_by_name("Product").unwrap().items.len(), 2);
     }
 
-    fn stream_test_model() -> Model {
+    pub(crate) fn stream_test_model() -> Model {
         let mut m = Model::new();
         let (t, p) = (CategoryId(1), CategoryId(2));
         m.add_category(t, "Time");
@@ -2132,72 +2010,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stream_line_applies_incrementally_and_diff_reports_only_changes() {
-        let mut model = stream_test_model();
-        let (mut engine, snap0) =
-            improv_engine::session::Engine::new(&model, &[MeasureId(102)]).unwrap();
-        // Base Revenue = 10 * 5 = 50.
-        let key = improv_engine::encode_coord(&Coordinate::from_pairs([
-            (CategoryId(1), ItemId(10)),
-            (CategoryId(2), ItemId(20)),
-        ]));
-        assert_eq!(
-            snap0.get(&MeasureId(102)).unwrap().get(&key),
-            Some(&improv_engine::CellValue::num(50.0))
-        );
-
-        // Price -> 15 by name, no coordinate token needed... but Price DOES have
-        // a dimension (Product), so the coordinate is required here.
-        let snap1 = apply_stream_line(&mut model, &mut engine, "Price 15 Product=WidgetA").unwrap();
-        assert_eq!(
-            snap1.get(&MeasureId(102)).unwrap().get(&key),
-            Some(&improv_engine::CellValue::num(75.0)) // 15*5
-        );
-        // The model's own input cell reflects the edit too (for the eventual save).
-        assert_eq!(
-            model.input(
-                MeasureId(100),
-                &Coordinate::from_pairs([(CategoryId(2), ItemId(20))])
-            ),
-            Some(&Value::Number(15.0))
-        );
-
-        // Quantity -> 8 by numeric id.
-        let snap2 =
-            apply_stream_line(&mut model, &mut engine, "101 8 Time=2025,Product=WidgetA").unwrap();
-        assert_eq!(
-            snap2.get(&MeasureId(102)).unwrap().get(&key),
-            Some(&improv_engine::CellValue::num(120.0)) // 15*8
-        );
-
-        // The diff between snap1 and snap2 must report exactly the one changed
-        // Revenue cell, not the whole snapshot.
-        let mid = MeasureId(102);
-        let before = snap1.get(&mid).cloned().unwrap_or_default();
-        let after = snap2.get(&mid).cloned().unwrap_or_default();
-        let changed: Vec<_> = after
-            .iter()
-            .filter(|(k, v)| before.get(*k) != Some(*v))
-            .collect();
-        assert_eq!(changed.len(), 1, "exactly one Revenue cell changed");
-    }
-
-    #[test]
-    fn stream_line_errors_are_clear_not_panics() {
-        let mut model = stream_test_model();
-        let (mut engine, _) =
-            improv_engine::session::Engine::new(&model, &[MeasureId(102)]).unwrap();
-        assert!(apply_stream_line(&mut model, &mut engine, "").is_err());
-        assert!(apply_stream_line(&mut model, &mut engine, "NoSuchMeasure 5").is_err());
-        assert!(
-            apply_stream_line(&mut model, &mut engine, "Price notanumber Product=WidgetA").is_err()
-        );
-        assert!(apply_stream_line(&mut model, &mut engine, "Price").is_err()); // missing value
-        assert!(
-            apply_stream_line(&mut model, &mut engine, "Price 15 Product=WidgetA extra").is_err()
-        ); // too many fields
-    }
     /// A forgotten `--at` used to report success and write a cell at the EMPTY
     /// coordinate, so a measure declared over `Product` gained a dimensionless
     /// cell that then evaluated to nothing. Stray tokens are now rejected, and

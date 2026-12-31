@@ -248,6 +248,16 @@ this project follows [Semantic Versioning](https://semver.org/).
   a cell someone else has changed since keeps their value. An undo step is
   also no longer a copy of the model: 50 edits of a model of a million
   cells took 11 GiB.
+- **`improv stream` no longer loses a feed.** It saved once, at end of
+  input, so Ctrl-C (the only way to end `tail -F log | improv stream`), a
+  consumer that stopped reading, another program's save, or one `nan` line
+  lost every edit it had already printed results for. It now saves about
+  once a second and whenever it ends. When another program has saved, it
+  loads that model, makes its edits again, and prints what changed. A line
+  that is not UTF-8, or that the store refuses, costs only itself. When
+  interrupted it saves first; a second Ctrl-C ends it at once.
+- **`improv set`, `scenario` and `stream` refuse `nan`, `inf` and numbers
+  too large for a double** (`1e999`), with a message that says so.
 - **`improv stream` and `improv scenario` refuse a computed measure's
   cell**, as `improv set` does. They took the value, reported success, and
   stored it where the formula hides it.

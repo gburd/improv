@@ -368,9 +368,12 @@ pub enum Cmd {
     /// One edit per line, MEASURE VALUE [Cat=Item,...] (the measure by id or
     /// name; no coordinate for a scalar measure). Each applies to a live
     /// incremental engine, and every changed cell of a target measure prints
-    /// as MEASURE Cat=Item,... = VALUE. A malformed line is reported on stderr
-    /// and skipped. At end of input the model is saved. Example: printf 'Price
-    /// 12 Product=WidgetA\n' | improv stream m.db Revenue
+    /// as MEASURE Cat=Item,... = VALUE. A line that cannot be applied is
+    /// reported on stderr and skipped. The edits are saved about once a second
+    /// while the feed runs, and when it ends: at end of input, on Ctrl-C, or
+    /// when the reader of its output closes. Another program's save in between
+    /// is kept, and the edits are made again over it. Example: printf 'Price 12
+    /// Product=WidgetA\n' | improv stream m.db Revenue
     Stream {
         #[arg(allow_hyphen_values = true, value_name = "db", help = DB)]
         db: String,

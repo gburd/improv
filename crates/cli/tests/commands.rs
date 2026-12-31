@@ -1154,9 +1154,6 @@ fn stream_errors() {
         "no measure named 'Nope'; the measures are",
     );
     fails_with(&["stream"], "missing argument <db>");
-    let o = improv_stdin(&["stream", &db, "Revenue"], b"Price \xff\xfe 1\n");
-    assert!(!o.status.success());
-    stdout_has(&String::from_utf8_lossy(&o.stderr), "UTF-8");
 
     ok(&["add-measure", &db, "105", "A", "number", "input", "Time"]);
     ok(&["add-measure", &db, "106", "B", "number", "input", "Product"]);
@@ -2012,4 +2009,216 @@ fn stream_and_scenario_refuse_a_computed_measure() {
     stdout_has(&String::from_utf8_lossy(&o.stderr), why);
     assert_eq!(stored(&db, 102, &[(1, 10), (2, 20)]), None);
     assert!(load(&db).scenarios.is_empty());
+}
+
+/// A running `improv stream`, fed line by line while it runs.
+struct Feed {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    out: Option<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+impl Feed {
+    fn start(db: &str) -> Feed {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_improv"))
+            .env("IMPROV_LOCALE", "en")
+            .args(["stream", db, "Revenue"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn improv");
+        Feed {
+            stdin: child.stdin.take(),
+            out: child.stdout.take().map(std::io::BufReader::new),
+            child,
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    /// Send `line` and wait for the first cell it changes, so it is applied.
+    fn apply(&mut self, line: &str) -> String {
+        use std::io::BufRead;
+        self.send(line);
+        let mut got = String::new();
+        self.out.as_mut().unwrap().read_line(&mut got).unwrap();
+        got
+    }
+
+    /// The rest of its output, its errors, and how it ended.
+    fn end(mut self) -> (String, String, std::process::ExitStatus) {
+        use std::io::Read;
+        let mut rest = String::new();
+        if let Some(mut out) = self.out.take() {
+            out.read_to_string(&mut rest).unwrap();
+        }
+        let o = self.child.wait_with_output().unwrap();
+        (
+            rest,
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+            o.status,
+        )
+    }
+}
+
+/// A feed is stored while it runs, and what is not stored yet when it is
+/// interrupted: Ctrl-C is how `tail -F log | improv stream ...` ends.
+#[cfg(unix)]
+#[test]
+fn stream_saves_while_it_runs_and_when_interrupted() {
+    use std::os::unix::process::ExitStatusExt;
+    let (_dir, db) = model("stream-signal");
+    let mut feed = Feed::start(&db);
+    stdout_has(&feed.apply("Price 12 Product=WidgetA"), "= 84");
+    let price = || stored(&db, 100, &[(2, 20)]);
+    let start = std::time::Instant::now();
+    while price() != Some(12.0) {
+        assert!(start.elapsed().as_secs() < 60, "never saved: {:?}", price());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    feed.apply("Quantity 8 Time=Q1,Product=WidgetA");
+    feed.send("Price 13 Product=WidgetA");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let pid = feed.child.id().to_string();
+    assert!(Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .unwrap()
+        .success());
+    // Its input is still open: only the signal ends it.
+    let stdin = feed.stdin.take();
+    let (_, err, status) = feed.end();
+    drop(stdin);
+    assert_eq!(
+        status.signal(),
+        Some(2),
+        "as an interrupt ends any program: {err}"
+    );
+    assert_eq!(price(), Some(13.0));
+    assert_eq!(stored(&db, 101, &[(1, 10), (2, 20)]), Some(8.0));
+}
+
+/// Another program saves while a feed runs: the feed's cells are saved over
+/// that model, theirs stay, and the results that follow from both print.
+#[test]
+fn stream_saves_over_another_programs_save() {
+    let (_dir, db) = model("stream-conflict");
+    let mut feed = Feed::start(&db);
+    feed.apply("Price 12 Product=WidgetA");
+    ok(&[
+        "set",
+        &db,
+        "Quantity",
+        "9",
+        "--at",
+        "Time=Q1,Product=WidgetA",
+    ]);
+    feed.stdin = None;
+    let (out, err, status) = feed.end();
+    assert!(status.success(), "{err}");
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0), "the feed's");
+    assert_eq!(stored(&db, 101, &[(1, 10), (2, 20)]), Some(9.0), "theirs");
+    stdout_has(&out, "Revenue Time=Q1, Product=WidgetA = 108\n");
+}
+
+/// `improv stream ... | head -1`: the reader closing ends the feed with
+/// what it applied saved.
+#[test]
+fn stream_saves_when_its_reader_closes() {
+    let (_dir, db) = model("stream-reader");
+    let mut feed = Feed::start(&db);
+    feed.apply("Price 12 Product=WidgetA");
+    feed.out = None;
+    // Only a line that finds no reader ends it, and a process another test
+    // is starting may hold the reading end for a moment: go on until it does.
+    let mut price = 13;
+    while feed.child.try_wait().unwrap().is_none() {
+        let stdin = feed.stdin.as_mut().unwrap();
+        let _ = writeln!(stdin, "Price {price} Product=WidgetA");
+        price += 1;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (_, err, status) = feed.end();
+    assert_eq!(status.code(), Some(141), "{err}");
+    assert_eq!(err, "", "the reader being done is no error");
+    assert!(stored(&db, 100, &[(2, 20)]) >= Some(13.0));
+}
+
+/// A line that cannot be applied, or a cell the store refuses, costs the
+/// feed that line only.
+#[test]
+fn stream_refuses_a_bad_line_and_keeps_the_rest() {
+    let (_dir, db) = model("stream-bad");
+    let o = improv_stdin(
+        &["stream", &db, "Revenue"],
+        b"Price 12 Product=WidgetA\nPrice nan Product=WidgetB\nPrice 1e999 Product=WidgetB\n\
+          Price \xff\xfe\nQuantity 8 Time=Q1,Product=WidgetA\n",
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    stdout_has(
+        &err,
+        "stream: line 2: value must be a finite number, got 'nan'",
+    );
+    stdout_has(
+        &err,
+        "stream: line 3: value must be a finite number, got '1e999'",
+    );
+    stdout_has(&err, "stream: line 4: stream did not contain valid UTF-8");
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0));
+    assert_eq!(stored(&db, 100, &[(2, 21)]), None);
+    assert_eq!(stored(&db, 101, &[(1, 10), (2, 20)]), Some(8.0));
+    for v in ["nan", "-inf", "1e999"] {
+        fails_with(
+            &["set", &db, "100", v, "--at", "Product=WidgetA"],
+            "value must be a finite number",
+        );
+    }
+
+    // The store refuses 666, as a bound table's constraint would.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER t BEFORE INSERT ON datoms WHEN NEW.v = 666.0 \
+             BEGIN SELECT RAISE(ABORT, 'no 666 here'); END;",
+        )
+        .unwrap();
+    let o = improv_stdin(
+        &["stream", &db, "Revenue"],
+        b"Price 13 Product=WidgetB\nPrice 666 Product=WidgetB\nPrice 14 Product=WidgetA\n",
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    stdout_has(
+        &err,
+        "stream: line 2: the store refused 'Price 666 Product=WidgetB': ",
+    );
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(14.0));
+    assert_eq!(stored(&db, 100, &[(2, 21)]), Some(13.0), "line 1 is kept");
+}
+
+/// Another program breaks a formula the feed computes: the feed ends with
+/// the reason, and its edits are saved.
+#[test]
+fn stream_saves_before_a_broken_formula_ends_it() {
+    let (_dir, db) = model("stream-broken");
+    let mut feed = Feed::start(&db);
+    feed.apply("Price 12 Product=WidgetA");
+    let mut m = load(&db);
+    let quantity = improv_core_model::MeasureId(101);
+    m.measures.get_mut(&quantity).unwrap().value_type = improv_core_model::ValueType::Text;
+    improv_store::Store::open(&db)
+        .unwrap()
+        .save_model(&m)
+        .unwrap();
+    // Its input stays open: the save that is due finds the change.
+    let stdin = feed.stdin.take();
+    let (_, err, status) = feed.end();
+    drop(stdin);
+    assert_eq!(status.code(), Some(1), "{err}");
+    stdout_has(&err, "error: another program changed the model: ");
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0));
 }

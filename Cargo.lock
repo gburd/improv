@@ -3195,6 +3195,7 @@ dependencies = [
  "improv_store",
  "rusqlite",
  "serde_json",
+ "signal-hook",
  "thiserror 2.0.21",
  "winresource",
 ]

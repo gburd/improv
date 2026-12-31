@@ -21,6 +21,8 @@ improv_policy = { path = "../policy" }
 thiserror.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+# `improv stream` saves before Ctrl-C or kill ends it. crossterm's version.
+signal-hook = { version = "0.3.18", default-features = false }
 
 [dependencies.rusqlite]
 # 0.41, Mentat's line: mentatdb 1.20.0 needs rusqlite ~0.41, and a second
