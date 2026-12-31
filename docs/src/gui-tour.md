@@ -469,8 +469,10 @@ group, the North and South rows and their cells.*
 ## Copy and paste
 
 **Edit ▸ Copy** (Ctrl+C) puts the worksheet's selection on the clipboard
-as text, a tab between cells and a line per row, the way the cells show,
-so it pastes into another spreadsheet or a text editor. **Edit ▸ Paste**
+as text, a tab between cells and a line per row, so it pastes into
+another spreadsheet or a text editor. A number is copied whole, not as its
+format shows it: `1234.5678` shown as `1,234.57` is copied as `1234.5678`
+(`1234,5678` in a German locale). **Edit ▸ Paste**
 (Ctrl+V) writes tab-separated text into an input measure from the cursor
 right and down, stopping at the grid's edge (the status line says how
 many values were clipped there, as Improv warned); an empty field clears

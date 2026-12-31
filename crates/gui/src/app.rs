@@ -2156,6 +2156,27 @@ impl ImprovApp {
         Some(v.formatted(self.number_format(measure).as_ref(), &self.locale))
     }
 
+    /// A cell as Copy writes it: the whole value, not what the number format
+    /// shows of it, so a paste reads back what was copied. Its decimal
+    /// separator is the locale's, as another program there reads it.
+    fn cell_copied(&self, measure: MeasureId, key: &CoordKey) -> Option<String> {
+        let v = self.cell_value(measure, key)?;
+        let shown = v.to_string();
+        let Some(n) = v.as_num() else {
+            return Some(shown);
+        };
+        // General's 15 digits, or all of them where those lose something.
+        let text = match shown.parse::<f64>() {
+            Ok(x) if x == n => shown,
+            _ => n.to_string(),
+        };
+        // (`1.5E+20` is read in its canonical form only.)
+        Some(match text.contains('E') {
+            true => text,
+            false => text.replace('.', &self.locale.decimal.to_string()),
+        })
+    }
+
     /// The number format of `measure` (`None`: General).
     fn number_format(&self, measure: MeasureId) -> Option<NumberFormat> {
         self.model.measures.get(&measure).and_then(|m| m.format)
@@ -8376,8 +8397,8 @@ impl ImprovApp {
     }
 
     /// Edit ▸ Copy (Improv's Command-c): the focused worksheet's selection
-    /// as text, a tab between cells and a newline after each row, the way
-    /// the cells show (their number format), so it pastes into another
+    /// as text, a tab between cells and a newline after each row, each cell
+    /// its whole value ([`Self::cell_copied`]), so it pastes into another
     /// spreadsheet or back into Improv. `None` with no measure.
     pub fn copy_selection(&self) -> Option<String> {
         let measure = self.selected()?;
@@ -8392,7 +8413,7 @@ impl ImprovApp {
             .map(|row| {
                 let cells: Vec<String> = row
                     .iter()
-                    .map(|k| self.cell_shown(measure, k).unwrap_or_default())
+                    .map(|k| self.cell_copied(measure, k).unwrap_or_default())
                     .collect();
                 cells.join("\t") + "\n"
             })
@@ -18172,9 +18193,9 @@ mod tests {
         assert_eq!(app.last_title, "Improv \u{2014} sales");
     }
 
-    /// Edit ▸ Copy writes the selection as tab-separated rows, the way the
-    /// cells show; Paste writes them back from the cursor as one undo step,
-    /// refuses text a number cell cannot take, and refuses a derived measure.
+    /// Edit ▸ Copy writes the selection as tab-separated rows; Paste writes
+    /// them back from the cursor as one undo step, refuses text a number cell
+    /// cannot take, and refuses a derived measure.
     #[test]
     fn copy_and_paste_move_cells_as_tab_separated_text() {
         let mut app = build_app(grid_2x2_model());
@@ -18217,6 +18238,55 @@ mod tests {
         // Derived cells are computed.
         select(&mut app, MeasureId(102));
         assert!(app.paste_cells("1").unwrap_err().contains("derived"));
+    }
+
+    /// Cut and pasted back in place, a value is what it was, whatever the
+    /// number format shows of it, in every locale.
+    #[test]
+    fn a_cut_value_pastes_back_unchanged() {
+        for locale in [
+            improv_core_model::Locale::en(),
+            improv_core_model::Locale::de(),
+        ] {
+            for (v, decimals) in [
+                (1.23456, Some(2)),
+                (1234.0, Some(0)),
+                (1234.5, None),
+                (-0.1 - 0.2, Some(1)),
+                (1.2345678901234567e-9, None),
+                (6.02e23, Some(2)),
+            ] {
+                let mut app = build_app(grid_2x2_model());
+                app.locale = locale.clone();
+                select(&mut app, MeasureId(101));
+                app.sync_axis_state();
+                app.set_format(NumberFormat {
+                    decimals,
+                    grouping: true,
+                })
+                .unwrap();
+                let k = app.cursor_key().unwrap();
+                app.set_cell(MeasureId(101), k.clone(), Value::Number(v))
+                    .unwrap();
+                let (text, _) = app.cut_selection().unwrap();
+                app.paste_cells(&text).expect(&text);
+                assert_eq!(
+                    app.input(MeasureId(101), &decode(&k)),
+                    Some(&Value::Number(v)),
+                    "{} {text:?}",
+                    locale.tag
+                );
+            }
+        }
+        // What a German spreadsheet reads as 1234.5.
+        let mut app = build_app(grid_2x2_model());
+        app.locale = improv_core_model::Locale::de();
+        select(&mut app, MeasureId(101));
+        app.sync_axis_state();
+        let k = app.cursor_key().unwrap();
+        app.set_cell(MeasureId(101), k, Value::Number(1234.5))
+            .unwrap();
+        assert_eq!(app.copy_selection().as_deref(), Some("1234,5\n"));
     }
 
     /// Edit ▸ Select All (Command-a) selects the whole grid, so Copy takes

@@ -213,6 +213,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   that already holds a model replaced everything in it, even while another
   Improv program had it open. It is now refused, as in `improv-gui`; choose
   another file.
+- **Copy and Cut in `improv-gui` take the whole number.** They wrote the
+  text the cell shows, so a value cut and pasted back came back rounded to
+  the measure's decimals, and in a German locale 1234 with thousands
+  separators came back as 1.234. They now write every digit, with the
+  locale's decimal separator and no thousands separators.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
