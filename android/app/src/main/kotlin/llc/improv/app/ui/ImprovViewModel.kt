@@ -1,8 +1,6 @@
 package llc.improv.app.ui
 
 import androidx.lifecycle.ViewModel
-import llc.improv.app.DirectViewportReader
-import llc.improv.app.populateDirectByteBuffer
 import llc.improv.app.workbook.ModelStore
 import llc.improv.app.workbook.WorkbookEntry
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,7 +15,6 @@ import uniffi.improv_android_ffi.MeasureSummary
 import uniffi.improv_android_ffi.SliceAnalyticsSummary
 import uniffi.improv_android_ffi.ViewportCell
 import uniffi.improv_android_ffi.ViewportSnapshot
-import java.nio.ByteBuffer
 
 /**
  * The spreadsheet UI state for the currently open workbook.  Every field
@@ -53,8 +50,6 @@ data class ImprovUiState(
     val formulaInput: String = "",
     val autocompleteSuggestions: List<String> = emptyList(),
     val formulaError: String? = null,
-    val directBufferBytesWritten: Int = 0,
-    val directBufferSelectedValue: Double = Double.NaN,
     val activeAnalyticsMeasure: String = "",
     val sliceAnalytics: SliceAnalyticsSummary = SliceAnalyticsSummary(
         measureName = "",
@@ -96,9 +91,6 @@ class ImprovViewModel(
     companion object {
         const val KEY_ACTIVE_MODEL_ID = "active_model_id"
     }
-
-    private val directViewportBuffer: ByteBuffer = ByteBuffer.allocateDirect(64 * 1024)
-    private val directReader = DirectViewportReader(directViewportBuffer)
 
     // Null until the user opens or creates a workbook.  Every engine-touching
     // method guards on this so a no-model library state cannot call the FFI.
@@ -285,18 +277,6 @@ class ImprovViewModel(
         val formulas = engine.getFormulas()
         val vp = engine.getViewport(0u, 100u, 0u, 50u)
 
-        val bytesWritten = try {
-            engine.populateDirectByteBuffer(
-                buffer = directViewportBuffer,
-                startRow = 0u,
-                rowCount = 100u,
-                startCol = 0u,
-                colCount = 50u,
-            )
-        } catch (_: Throwable) {
-            0
-        }
-
         val totalRows = vp.rowHeaders.size
         val totalCols = vp.colHeaders.size
         val clampedRow = if (totalRows > 0) selectedRow.coerceIn(0, totalRows - 1) else 0
@@ -312,12 +292,6 @@ class ImprovViewModel(
             col = clampedCol,
             cell = selectedCell,
         )
-
-        val directVal = if (bytesWritten >= 16 && clampedRow < directReader.rows && clampedCol < directReader.cols) {
-            directReader.numericValue(clampedRow, clampedCol)
-        } else {
-            selectedCell?.numericValue ?: Double.NaN
-        }
 
         val current = _uiState.value
         val suggestions = engine.autocompleteFormula(current.formulaInput)
@@ -352,8 +326,6 @@ class ImprovViewModel(
                 selectedCellIsDerived = selectedCell?.isDerived ?: false,
                 formulaInput = derivedFormulaInput,
                 autocompleteSuggestions = suggestions,
-                directBufferBytesWritten = bytesWritten,
-                directBufferSelectedValue = directVal,
                 activeAnalyticsMeasure = analyticsSummary?.measureName.orEmpty(),
                 sliceAnalytics = analyticsSummary ?: it.sliceAnalytics,
                 statusMessage = status ?: it.statusMessage,

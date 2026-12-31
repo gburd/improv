@@ -28,6 +28,8 @@ this project follows [Semantic Versioning](https://semver.org/).
   when the app closed. Both now leave the file alone, stay in the library,
   and say what went wrong. A new workbook whose file cannot be made is not
   listed.
+- **Android: selecting a cell far down a large sheet no longer crashes.**
+  In a sheet 50 columns wide, any cell past row 54 closed the app.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

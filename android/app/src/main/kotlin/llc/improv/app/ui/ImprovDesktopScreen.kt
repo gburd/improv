@@ -165,12 +165,6 @@ fun ImprovDesktopScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "Direct ByteBuffer: ${uiState.directBufferBytesWritten} B",
-                    color = Color(0xFF86EFAC),
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
                 OutlinedButton(
                     onClick = { viewModel.closeModel() },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
@@ -337,15 +331,6 @@ fun ImprovDesktopScreen(
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = Color(0xFF475569),
-                    )
-                    Text(
-                        text = "DirectBuffer Cell f64: ${
-                            if (uiState.directBufferSelectedValue.isNaN()) "NaN"
-                            else String.format(java.util.Locale.US, "%.2f", uiState.directBufferSelectedValue)
-                        }",
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = Color(0xFF047857),
                     )
 
                     HorizontalDivider()

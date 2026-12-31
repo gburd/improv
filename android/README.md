@@ -23,8 +23,6 @@ devices that run Android apps, on current and last-generation Android.
     `improv_store` (Mentat / SQLite), `improv_storage_csv`, and `improv_client`
     through **UniFFI**.
   - Native builds for `arm64-v8a` and `x86_64`.
-  - A direct `ByteBuffer` viewport transfer (`16 B` header + `24 B` cell
-    stride) read with zero per-cell allocation.
   - The ViewModel opens and switches the engine between workbook `.db` stores at
     runtime over an Android-free `ModelStore`; no single engine is pinned for
     the app's life.

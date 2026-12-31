@@ -1,7 +1,5 @@
 package llc.improv.app.ui
 
-import llc.improv.app.DirectViewportReader
-import llc.improv.app.populateDirectByteBuffer
 import llc.improv.app.workbook.ModelStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,7 +12,6 @@ import org.junit.rules.TemporaryFolder
 import uniffi.improv_android_ffi.AxisOrientation
 import uniffi.improv_android_ffi.ImprovMobileEngine
 import java.io.File
-import java.nio.ByteBuffer
 
 class ImprovViewModelTest {
 
@@ -213,7 +210,7 @@ class ImprovViewModelTest {
         assertFalse(vm.uiState.value.selectedCellIsDerived)
         vm.onSelectedCellEditBufferChanged("1499.0")
         vm.commitSelectedCellEdit()
-        assertEquals(1499.0, vm.uiState.value.directBufferSelectedValue, 0.01)
+        assertEquals("1499", vm.uiState.value.selectedCellFormatted)
 
         // Derived cells refuse a direct edit.
         val derivedRow = vm.uiState.value.viewport.rowHeaders.indices
@@ -289,22 +286,25 @@ class ImprovViewModelTest {
         assertTrue(vm.uiState.value.measures.any { it.name == "TargetQuota" })
     }
 
-    @Test
-    fun directViewportReaderReadsBinaryHeaderAndCells() {
+    /** Opens a workbook showing 60 customers x 2 measures on rows and 50 months on columns. */
+    private fun largeGrid(): ImprovViewModel {
         val vm = newViewModel()
-        vm.createSampleWorkbook("Work")
-        val buf = ByteBuffer.allocateDirect(8192)
-        // The open engine is reachable through editing operations; use a fresh
-        // engine on the same store to exercise the binary reader directly.
-        val engine = ImprovMobileEngine.openOrCreate("")
-        val written = engine.populateDirectByteBuffer(buf, 0u, 10u, 0u, 3u)
-        assertTrue(written > 16)
+        vm.createBlankWorkbook("Large")
+        val rows = (0 until 60).flatMap { c -> (0 until 50).map { m -> "c$c,m$m,${c * 100 + m}" } }
+        vm.onCsvBufferChanged("Customer,Month,Amount\n" + rows.joinToString("\n"))
+        vm.importCsvFromBuffer()
+        val all = vm.uiState.value.run { rowCategories + columnCategories + pageCategories }
+        vm.applyPivotLayout(all.first { it.name == "Customer" }.id, all.first { it.name == "Month" }.id)
+        return vm
+    }
 
-        val reader = DirectViewportReader(buf)
-        assertEquals(10, reader.rows)
-        assertEquals(3, reader.cols)
-        assertFalse(reader.numericValue(0, 0).isNaN())
-        assertTrue(reader.isDerived(3, 0))
-        engine.close()
+    @Test
+    fun everyFetchedCellOfALargeGridCanBeSelected() {
+        val vm = largeGrid()
+        vm.selectCell(99, 49)
+        val state = vm.uiState.value
+        assertEquals(99 to 49, state.selectedRow to state.selectedCol)
+        assertEquals(state.viewport.cellAt(99, 49)!!.formatted, state.selectedCellFormatted)
+        assertTrue(state.selectedCellFormatted.isNotBlank())
     }
 }
