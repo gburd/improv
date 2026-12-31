@@ -161,6 +161,11 @@ allow.
   version on every request, so a `set`, a `clear` or a change of groups
   is seen by the next request, with no restart. Policies that no longer
   validate refuse every request.
+- **The change stream needs `ViewModel`.** A caller who may not open the
+  model gets 403 from `/v1/changes` too, and an open stream ends when the
+  caller loses that right. On a Postgres model under a pg_improv older
+  than 0.15.1 it ends with the model's next change instead, since setting
+  policies there does not move the model's version.
 - **Refusals are audited** like any write: who, the route and the status
   (see [Audit log](#audit-log)).
 - **The scheduler's errors are generic.** Under policies,

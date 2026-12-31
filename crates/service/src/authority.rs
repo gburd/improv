@@ -346,9 +346,7 @@ impl Authority {
     /// Serve one request for `who` in `session` (undo is per session).
     pub fn serve(&mut self, who: &Principal, session: &str, req: Request) -> Answer<Response> {
         self.refresh()?;
-        if !self.gate(&self.access(who)).sees_model() {
-            return Err(Refusal::forbidden());
-        }
+        self.may_open(who)?;
         Ok(match req {
             Request::Structure => Response::Structure(self.structure(who)),
             Request::Capabilities => Response::Capabilities(self.capabilities(who)?),
@@ -358,6 +356,14 @@ impl Authority {
             Request::Redo => Response::Done(self.undo(who, session, true)?),
             other => Response::Done(self.change_structure(who, session, other)?),
         })
+    }
+
+    /// Refuse `who` when they may not open the model at all.
+    pub fn may_open(&self, who: &Principal) -> Answer<()> {
+        match self.gate(&self.access(who)).sees_model() {
+            true => Ok(()),
+            false => Err(Refusal::forbidden()),
+        }
     }
 
     /// `who`'s decisions over the current structure. The policy keeps one
@@ -1487,7 +1493,8 @@ impl Authority {
 
     /// What changed after version `since`, for `who`: the visible changed
     /// cells, or a reload when the structure changed or `since` is older
-    /// than the log. `None` when nothing `who` may see changed.
+    /// than the log. `None` when nothing `who` may see changed. Ask
+    /// [`Authority::may_open`] first: a version tells that the model moved.
     pub fn changes_since(&self, who: &Principal, since: &str) -> Option<ChangeEvent> {
         if since == self.version() {
             return None;

@@ -604,6 +604,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   cells, which came out as 0 and passed; the request then ran without end
   while every GUI request waited. A read token was enough to send it. Such a
   window is now refused (400).
+- **The change stream checks who may open the model.** Under access policies a
+  user in no policy got 403 from every other route of improv-server, but `GET
+  /v1/changes` still told them that the model had changed, and when. It now
+  answers 403 too, and an open stream ends when its user loses the right.
 
 ## [0.15.0] - 2026-11-23
 

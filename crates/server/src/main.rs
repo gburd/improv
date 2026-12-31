@@ -4220,6 +4220,36 @@ mod policy_tests {
 
     /// Eve is in no policy: every route refuses her, with one answer.
     /// The whole-model dump is refused even to root under policies.
+    /// Who may not open the model gets no change stream, which would say
+    /// when it changes; an open one ends once the policies say so.
+    #[tokio::test]
+    async fn the_change_stream_needs_the_right_to_open_the_model() {
+        use futures_util::StreamExt;
+        let (app, p, _log) = app_with_policies();
+        for uri in ["/v1/changes", "/v1/changes?since=1"] {
+            // A stream has no end to read to.
+            let r = call(&app, "eve", "GET", uri, None);
+            let r = tokio::time::timeout(Duration::from_secs(10), r).await;
+            let (s, b) = r.expect("refused, not a stream");
+            assert_eq!(
+                (s, b.as_str()),
+                (StatusCode::FORBIDDEN, r#"{"error":"not allowed"}"#)
+            );
+        }
+        let req = Request::get("/v1/changes").header("authorization", "Bearer ann-s");
+        let resp = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut body = resp.into_body().into_data_stream();
+        assert!(body.next().await.unwrap().is_ok(), "the first event");
+        let root = r#"permit (principal == Improv::User::"root", action, resource);"#;
+        Store::open(p.to_str().unwrap())
+            .unwrap()
+            .save_policies(Some((root, "")))
+            .unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(10), body.next()).await;
+        assert!(matches!(next, Ok(None)), "the stream ended: {next:?}");
+    }
+
     #[tokio::test]
     async fn no_policy_no_model_and_no_dump() {
         let (app, _p, _log) = app_with_policies();

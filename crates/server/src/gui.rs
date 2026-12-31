@@ -498,6 +498,7 @@ pub async fn changes(
     let first = tokio::task::spawn_blocking(move || {
         with_authority(&st, |a| {
             a.refresh()?;
+            a.may_open(&w)?;
             let v = a.version();
             Ok(match since {
                 // What changed since, or nothing when the caller may see
@@ -541,6 +542,7 @@ pub async fn changes(
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     slot.as_ref()
+                        .filter(|a| a.may_open(&w).is_ok())
                         .map(|a| (a.changes_since(&w, &s), a.version()))
                 })
                 .await;
@@ -553,8 +555,9 @@ pub async fn changes(
                     Ok(Some((None, now))) => {
                         return Some((None, (state, who, now, None, changed, slot)));
                     }
-                    // The store went away (the poller's refresh failed):
-                    // end the stream; the client reconnects with `since`.
+                    // The store went away (the poller's refresh failed), or
+                    // this caller may no longer open the model: end the
+                    // stream; the client reconnects with `since`.
                     _ => return None,
                 }
             }
