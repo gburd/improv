@@ -261,6 +261,12 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **`improv stream` and `improv scenario` refuse a computed measure's
   cell**, as `improv set` does. They took the value, reported success, and
   stored it where the formula hides it.
+- **One broken source no longer stops the other refreshes.** `improv
+  refresh-all` saved only after the last measure, so one failing query threw
+  away every refresh it had reported as done, and `serve-refresh` ended for
+  good at the first bad row. Both now save each measure as it is refreshed
+  and report one that fails, which keeps its cells. `refresh-all` goes on
+  with the rest and exits 1; `serve-refresh` tries it again on the next tick.
 - **`improv add-derived` and `define` refuse another measure's id.** They
   replaced that measure without a word: its name was gone, its cells were
   orphaned, and formulas that read it read the new one. Giving a measure a

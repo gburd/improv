@@ -311,7 +311,7 @@ Usage: improv refresh-sql <db> <source.sqlite> <measure>
 
 Refresh every external measure now.
 
-Every CALL(...) measure, and every SQL-backed measure when a source is given. Each measure's refresh policy is reported, not applied.
+Every CALL(...) measure, and every SQL-backed measure when a source is given. Each measure's refresh policy is reported, not applied. Each is saved as it is refreshed; one that fails is reported on stderr and keeps its cells, the others are still refreshed, and the exit status is 1.
 
 ```text
 Usage: improv refresh-all <db> [source.sqlite]
@@ -326,7 +326,7 @@ Usage: improv refresh-all <db> [source.sqlite]
 
 Refresh measures as their refresh policies fall due, until interrupted.
 
-On every tick: on-load measures once, interval:N measures every N seconds. SQL-backed measures refresh only when a source is given.
+On every tick: on-load measures once, interval:N measures every N seconds. SQL-backed measures refresh only when a source is given. A measure that fails is reported on stderr, keeps its cells, and is tried again on the next tick.
 
 ```text
 Usage: improv serve-refresh [OPTIONS] <db> [source.sqlite]

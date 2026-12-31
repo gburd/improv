@@ -296,7 +296,9 @@ pub enum Cmd {
     /// Refresh every external measure now.
     ///
     /// Every CALL(...) measure, and every SQL-backed measure when a source is
-    /// given. Each measure's refresh policy is reported, not applied.
+    /// given. Each measure's refresh policy is reported, not applied. Each is
+    /// saved as it is refreshed; one that fails is reported on stderr and keeps
+    /// its cells, the others are still refreshed, and the exit status is 1.
     RefreshAll {
         #[arg(allow_hyphen_values = true, value_name = "db", help = DB)]
         db: String,
@@ -307,7 +309,9 @@ pub enum Cmd {
     /// Refresh measures as their refresh policies fall due, until interrupted.
     ///
     /// On every tick: on-load measures once, interval:N measures every N
-    /// seconds. SQL-backed measures refresh only when a source is given.
+    /// seconds. SQL-backed measures refresh only when a source is given. A
+    /// measure that fails is reported on stderr, keeps its cells, and is tried
+    /// again on the next tick.
     ServeRefresh {
         #[arg(allow_hyphen_values = true, value_name = "db", help = DB)]
         db: String,

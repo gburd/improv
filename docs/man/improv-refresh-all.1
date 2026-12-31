@@ -9,7 +9,7 @@ improv\-refresh\-all \- Refresh every external measure now
 .SH DESCRIPTION
 Refresh every external measure now.
 .PP
-Every CALL(...) measure, and every SQL\-backed measure when a source is given. Each measure\*(Aqs refresh policy is reported, not applied.
+Every CALL(...) measure, and every SQL\-backed measure when a source is given. Each measure\*(Aqs refresh policy is reported, not applied. Each is saved as it is refreshed; one that fails is reported on stderr and keeps its cells, the others are still refreshed, and the exit status is 1.
 .SH OPTIONS
 .TP
 \fB\-h\fR, \fB\-\-help\fR

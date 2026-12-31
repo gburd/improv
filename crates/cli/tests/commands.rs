@@ -2247,3 +2247,48 @@ fn a_formula_may_not_take_another_measures_id() {
     ok(&["define", &db, "102", "Revenue = Price * Quantity * 2"]);
     stdout_has(&ok(&["eval", &db, "102"]), "= 140");
 }
+
+/// One measure whose source is broken costs `refresh-all` that measure
+/// only: the others are refreshed and saved, and it exits 1.
+#[test]
+fn refresh_all_keeps_what_worked() {
+    let (dir, db) = model("refresh-some");
+    let src = file(&dir, "src.sqlite");
+    let sql = |q: &str| {
+        rusqlite::Connection::open(&src)
+            .unwrap()
+            .execute_batch(q)
+            .unwrap()
+    };
+    sql(
+        "CREATE TABLE a(p TEXT, v REAL); INSERT INTO a VALUES ('X', 1);
+         CREATE TABLE b(p TEXT, v REAL); INSERT INTO b VALUES ('X', 1);
+         CREATE TABLE c(p TEXT, v REAL); INSERT INTO c VALUES ('X', 1);",
+    );
+    for (id, t) in [("401", "a"), ("402", "b"), ("403", "c")] {
+        let q = format!("SELECT p, v FROM {t}");
+        ok(&["import-sql", &db, &src, id, t, &q, "v", "p:7:P"]);
+    }
+    sql("UPDATE a SET v = 9; DROP TABLE b; UPDATE c SET v = 9;");
+    let o = improv(&["refresh-all", &db, &src]);
+    let (out, err) = (
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr),
+    );
+    assert_eq!(o.status.code(), Some(1), "{out}{err}");
+    stdout_has(&out, "refreshed SQL measure 401 (1 cells)");
+    stdout_has(&out, "refreshed SQL measure 403 (1 cells)");
+    stdout_has(&out, "refresh-all: 2 cells refreshed");
+    stdout_has(&err, "measure 402 not refreshed: ");
+    stdout_has(&err, "error: 1 of 3 measures not refreshed");
+    let x = load(&db)
+        .items
+        .values()
+        .find(|i| i.name.0 == "X")
+        .unwrap()
+        .id
+        .0;
+    assert_eq!(stored(&db, 401, &[(7, x)]), Some(9.0));
+    assert_eq!(stored(&db, 402, &[(7, x)]), Some(1.0), "its old cells stay");
+    assert_eq!(stored(&db, 403, &[(7, x)]), Some(9.0));
+}

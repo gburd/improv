@@ -689,61 +689,94 @@ fn cmd_register_ext(db: &str, name: &str, arity: u32, body: &str) -> Result<(), 
 /// `refresh-all <db> [source.sqlite]` — refresh every external-sourced measure:
 /// all external-function (`CALL`) measures, plus all SQL-backed measures when a
 /// SQLite source is given. This honors nothing about `RefreshPolicy` timing
-/// itself — it is the manual "do it now" batch; a scheduler that consults the
-/// policy is future work. Policy metadata is reported so it is visible.
+/// itself — it is the manual "do it now" batch, and `serve-refresh` consults
+/// the policy. Policy metadata is reported so it is visible. Each measure is
+/// saved as it is refreshed, so one that fails costs only itself.
 fn cmd_refresh_all(db: &str, source: Option<&str>) -> Result<(), String> {
     let mut store = open(db)?;
     let mut model = store.load_model().map_err(|e| e.to_string())?;
+    let conn = open_source(source)?;
 
-    let mut total = 0usize;
     // External-function measures need no external connection.
     // In id order, so the report is the same on every run.
-    let mut ext_ids: Vec<MeasureId> = model.external_calls.keys().copied().collect();
-    ext_ids.sort_by_key(|m| m.0);
-    for mid in ext_ids {
-        let n = improv_engine::external::refresh_external_measure(
-            &mut model,
-            improv_engine::external::DEFAULT_TIMEOUT,
-            mid,
-        )
-        .map_err(|e| e.to_string())?;
-        println!("refreshed external measure {} ({n} cells)", mid.0);
-        total += n;
-    }
+    let mut ids: Vec<MeasureId> = model.external_calls.keys().copied().collect();
+    ids.sort_by_key(|m| m.0);
     // SQL measures need the source database.
     let mut sql_ids: Vec<MeasureId> = model.sql_sources.keys().copied().collect();
     sql_ids.sort_by_key(|m| m.0);
-    if !sql_ids.is_empty() {
-        match source {
-            Some(src) => {
-                let conn = rusqlite::Connection::open(src).map_err(|e| e.to_string())?;
-                for mid in sql_ids {
-                    let policy = model.sql_sources.get(&mid).map(|s| s.refresh_policy);
-                    let n =
-                        refresh_sql_measure(&conn, &mut model, mid).map_err(|e| e.to_string())?;
-                    println!("refreshed SQL measure {} ({n} cells) [{policy:?}]", mid.0);
-                    total += n;
+    if conn.is_some() {
+        ids.extend(sql_ids);
+    } else if !sql_ids.is_empty() {
+        eprintln!(
+            "note: {} SQL-backed measure(s) skipped (pass a source.sqlite to refresh them)",
+            sql_ids.len()
+        );
+    }
+
+    let (mut total, mut failed) = (0, 0);
+    for &mid in &ids {
+        match refresh_and_save(&mut store, &mut model, conn.as_ref(), mid) {
+            Ok(n) => {
+                match model.sql_sources.get(&mid).map(|s| s.refresh_policy) {
+                    None => println!("refreshed external measure {} ({n} cells)", mid.0),
+                    policy => println!("refreshed SQL measure {} ({n} cells) [{policy:?}]", mid.0),
                 }
+                total += n;
             }
-            None => {
-                eprintln!(
-                    "note: {} SQL-backed measure(s) skipped (pass a source.sqlite to refresh them)",
-                    sql_ids.len()
-                );
+            Err(e) => {
+                eprintln!("measure {} not refreshed: {e}", mid.0);
+                failed += 1;
             }
         }
     }
-    store.save_model(&model).map_err(|e| e.to_string())?;
     println!("refresh-all: {total} cells refreshed");
-    Ok(())
+    match failed {
+        0 => Ok(()),
+        _ => Err(format!("{failed} of {} measures not refreshed", ids.len())),
+    }
+}
+
+/// The SQLite database the SQL-backed measures query, when one is given.
+fn open_source(source: Option<&str>) -> Result<Option<rusqlite::Connection>, String> {
+    source
+        .map(|path| rusqlite::Connection::open(path).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+/// Refresh the external or SQL-backed measure `mid` and save it. On an error
+/// neither `model` nor the store has changed. Returns the number of cells.
+fn refresh_and_save(
+    store: &mut Store,
+    model: &mut Model,
+    source: Option<&rusqlite::Connection>,
+    mid: MeasureId,
+) -> Result<usize, String> {
+    // In a copy: a refresh that fails may have dropped the measure already.
+    let mut next = model.clone();
+    let n = match source {
+        Some(conn) if !next.external_calls.contains_key(&mid) => {
+            refresh_sql_measure(conn, &mut next, mid).map_err(|e| e.to_string())?
+        }
+        _ => {
+            let timeout = improv_engine::external::DEFAULT_TIMEOUT;
+            improv_engine::external::refresh_external_measure(&mut next, timeout, mid)
+                .map_err(|e| e.to_string())?
+        }
+    };
+    store
+        .save_changes(&next, &ChangeSet::between(model, &next))
+        .map_err(|e| e.to_string())?;
+    *model = next;
+    Ok(n)
 }
 
 /// `serve-refresh <db> [source.sqlite] [--tick SECS]` — a long-running daemon
 /// that honors each measure's `RefreshPolicy`: on each tick it refreshes the
 /// measures that are *due* (OnLoad once, Interval every N seconds), reloading
-/// and saving the model each cycle. SQL measures are refreshed only if a
-/// source.sqlite is given; external (CALL) measures always can be. Ctrl-C to
-/// stop. The scheduling decision is the pure `core_model::schedule::due_measures`.
+/// the model each cycle and saving each measure as it is refreshed. SQL
+/// measures are refreshed only if a source.sqlite is given; external (CALL)
+/// measures always can be. Ctrl-C to stop. The scheduling decision is the pure
+/// `core_model::schedule::due_measures`.
 fn cmd_serve_refresh(db: &str, source: Option<&str>, tick_secs: u64) -> Result<(), String> {
     use std::time::{Duration, Instant};
 
@@ -752,15 +785,22 @@ fn cmd_serve_refresh(db: &str, source: Option<&str>, tick_secs: u64) -> Result<(
     let mut last_run: HashMap<MeasureId, u64> = HashMap::new();
 
     eprintln!("serve-refresh: honoring refresh policies every {tick_secs}s (Ctrl-C to stop)");
+    // A model or a source that cannot be opened to begin with is a mistake in
+    // the command. Later it may be back by the next tick.
+    serve_refresh_tick(db, source, 0, &mut last_run)?;
     loop {
-        serve_refresh_tick(db, source, start.elapsed().as_secs(), &mut last_run)?;
         std::thread::sleep(Duration::from_secs(tick_secs));
+        let now = start.elapsed().as_secs();
+        if let Err(e) = serve_refresh_tick(db, source, now, &mut last_run) {
+            eprintln!("[{now}s] nothing refreshed: {e}");
+        }
     }
 }
 
-/// One `serve-refresh` cycle at `now_secs`: reload the model, refresh every
-/// measure whose policy is due (recording it in `last_run`), and save. SQL
-/// measures are skipped when no `source` is given.
+/// One `serve-refresh` cycle at `now_secs`: reload the model, then refresh and
+/// save every measure whose policy is due, recording it in `last_run`. One
+/// that fails is logged, and stays due for the next tick. SQL measures are
+/// skipped when no `source` is given.
 fn serve_refresh_tick(
     db: &str,
     source: Option<&str>,
@@ -774,41 +814,28 @@ fn serve_refresh_tick(
 
     // Gather policies from both source kinds.
     let mut policies: HashMap<MeasureId, RefreshPolicy> = HashMap::new();
-    for (id, s) in &model.sql_sources {
-        policies.insert(*id, s.refresh_policy);
+    if source.is_some() {
+        for (id, s) in &model.sql_sources {
+            policies.insert(*id, s.refresh_policy);
+        }
     }
     for (id, c) in &model.external_calls {
         policies.insert(*id, c.refresh_policy);
     }
 
     let due = schedule::due_measures(&policies, now_secs, last_run);
-    if !due.is_empty() {
-        let conn = match source {
-            Some(src) => Some(rusqlite::Connection::open(src).map_err(|e| e.to_string())?),
-            None => None,
-        };
-        for mid in due {
-            let refreshed = if model.external_calls.contains_key(&mid) {
-                improv_engine::external::refresh_external_measure(
-                    &mut model,
-                    improv_engine::external::DEFAULT_TIMEOUT,
-                    mid,
-                )
-                .map(Some)
-                .map_err(|e| e.to_string())?
-            } else if let Some(c) = &conn {
-                refresh_sql_measure(c, &mut model, mid)
-                    .map(Some)
-                    .map_err(|e| e.to_string())?
-            } else {
-                None // SQL measure but no source given; skip quietly
-            };
-            if let Some(n) = refreshed {
+    if due.is_empty() {
+        return Ok(());
+    }
+    let conn = open_source(source)?;
+    for mid in due {
+        match refresh_and_save(&mut store, &mut model, conn.as_ref(), mid) {
+            Ok(n) => {
                 last_run.insert(mid, now_secs);
                 eprintln!("[{now_secs}s] refreshed measure {} ({n} cells)", mid.0);
             }
+            Err(e) => eprintln!("[{now_secs}s] measure {} not refreshed: {e}", mid.0),
         }
-        store.save_model(&model).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -2253,13 +2280,15 @@ mod tests {
         assert_eq!(cell(&db, 400, 6, a), Some(Value::Number(5.0)));
     }
 
+    /// A failure of one measure (its source, its function, its save) is not
+    /// one of the tick; a store or a source that cannot be opened is.
     #[test]
-    fn serve_refresh_tick_propagates_every_failure() {
+    fn serve_refresh_tick_reports_every_failure() {
         let db = tmp_db();
         let src = format!("{db}.src.sqlite");
         let empty = format!("{db}.empty.sqlite");
         let (_g, _s, _e) = (scopeguard(&db), scopeguard(&src), scopeguard(&empty));
-        serve_fixture(&db, &src);
+        let a = serve_fixture(&db, &src);
         let only_sql_due = || HashMap::from([(MeasureId(200), 0)]);
 
         // Unopenable source.
@@ -2272,12 +2301,14 @@ mod tests {
         assert!(e.is_err());
         // Source without the table: the SQL refresh fails.
         sql_of(&empty, "");
-        let e = serve_refresh_tick(&db, Some(&empty), 0, &mut only_sql_due()).unwrap_err();
-        assert!(e.contains("sales"), "{e}");
+        let mut last_run = only_sql_due();
+        serve_refresh_tick(&db, Some(&empty), 0, &mut last_run).unwrap();
+        assert_eq!(last_run, only_sql_due(), "400 stays due");
         // The CALL fails once its function's arity no longer matches.
         run_args(&s(&["register-ext", &db, "dbl", "2", "result = 0"])).unwrap();
-        let e = serve_refresh_tick(&db, None, 0, &mut HashMap::new()).unwrap_err();
-        assert!(e.contains("dbl"), "{e}");
+        let mut last_run = HashMap::new();
+        serve_refresh_tick(&db, None, 0, &mut last_run).unwrap();
+        assert!(last_run.is_empty(), "200 stays due");
 
         // Save failure: new source data, but every new datom is blocked.
         sql_of(&src, "UPDATE sales SET r = 7.0;");
@@ -2287,8 +2318,10 @@ mod tests {
              WHEN NEW.a <> (SELECT e FROM idents WHERE v = ':db/txInstant') \
              BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
         );
-        let e = serve_refresh_tick(&db, Some(&src), 0, &mut only_sql_due()).unwrap_err();
-        assert!(e.contains("mentat"), "{e}");
+        let mut last_run = only_sql_due();
+        serve_refresh_tick(&db, Some(&src), 0, &mut last_run).unwrap();
+        assert_eq!(last_run, only_sql_due());
+        assert_eq!(cell(&db, 400, 6, a), Some(Value::Number(1.0)));
         // Load failure: corrupt the stored external-functions JSON.
         sql_of(
             &db,
@@ -2332,5 +2365,48 @@ mod tests {
         let e = parse_value("1", ValueType::DateTime).unwrap_err();
         assert!(e.contains("cannot set a DateTime measure"), "{e}");
         assert_eq!(fmt_value(&Value::Boolean(false)), "false");
+    }
+
+    /// One measure that cannot be refreshed (a NULL in its source) is logged
+    /// and tried again on the next tick; the others are refreshed and saved.
+    #[test]
+    fn serve_refresh_goes_on_past_a_measure_that_fails() {
+        let db = tmp_db();
+        let src = format!("{db}.src.sqlite");
+        let (_g, _s) = (scopeguard(&db), scopeguard(&src));
+        sql_of(
+            &src,
+            "CREATE TABLE a(p TEXT, v REAL); INSERT INTO a VALUES ('X', 1);
+             CREATE TABLE b(p TEXT, v REAL); INSERT INTO b VALUES ('X', 1);",
+        );
+        run_args(&s(&["init", &db])).unwrap();
+        for (id, t) in [("401", "a"), ("402", "b")] {
+            let q = format!("SELECT p, v FROM {t}");
+            run_args(&s(&[
+                "import-sql",
+                &db,
+                &src,
+                id,
+                t,
+                &q,
+                "v",
+                "p:7:P",
+                "--refresh",
+                "interval:60",
+            ]))
+            .unwrap();
+        }
+        let model = Store::open(&db).unwrap().load_model().unwrap();
+        let x = model.items.values().find(|i| i.name.0 == "X").unwrap().id.0;
+        sql_of(&src, "UPDATE a SET v = NULL; UPDATE b SET v = 9;");
+        let mut last_run = HashMap::new();
+        serve_refresh_tick(&db, Some(&src), 0, &mut last_run).unwrap();
+        assert_eq!(cell(&db, 401, 7, x), Some(Value::Number(1.0)));
+        assert_eq!(cell(&db, 402, 7, x), Some(Value::Number(9.0)));
+        assert_eq!(last_run, HashMap::from([(MeasureId(402), 0)]));
+        // The row is mended: the next tick has it.
+        sql_of(&src, "UPDATE a SET v = 5;");
+        serve_refresh_tick(&db, Some(&src), 5, &mut last_run).unwrap();
+        assert_eq!(cell(&db, 401, 7, x), Some(Value::Number(5.0)));
     }
 }
