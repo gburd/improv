@@ -569,6 +569,29 @@ fn calc_missing_inputs_of_any_type() {
     }
 }
 
+/// DuckDB's `json_object` writes NaN and the infinities as words that are not
+/// JSON. They are numbers, with the results `improv()` gives for them.
+#[test]
+fn calc_non_finite_inputs() {
+    let c = Cache::default();
+    let on = |f: &str, x: &str| text(&c, f, Some(&format!(r#"{{"x":{x},"s":"a"}}"#)));
+    for (x, itself) in [("NaN", "NaN"), ("Infinity", "inf"), ("-Infinity", "-inf")] {
+        assert_eq!(on("x", x).as_deref(), Some(itself));
+        assert_eq!(on("x * 2", x).as_deref(), Some("#NUM!"));
+        assert_eq!(on("IF(TRUE, 5, x) & s", x).as_deref(), Some("5a"));
+    }
+    assert_eq!(on("x > 10", "Infinity").as_deref(), Some("true"));
+    // In a string they are text, also after an escaped quote or backslash.
+    for (json, s) in [
+        (r#"{"x": NaN, "s": "NaN"}"#, "NaN"),
+        (r#"{"s": "\\", "x": NaN}"#, "\\"),
+        (r#"{"s": "\", [Infinity] ", "x": NaN}"#, "\", [Infinity] "),
+    ] {
+        assert_eq!(text(&c, "s", Some(json)).as_deref(), Some(s), "{json}");
+        assert_eq!(text(&c, "x", Some(json)).as_deref(), Some("NaN"), "{json}");
+    }
+}
+
 #[test]
 fn calc_errors() {
     let c = Cache::default();
@@ -578,6 +601,8 @@ fn calc_errors() {
         ("y + 1", Some(r#"{"x": 1}"#), "unknown"),
         ("SUM(x OVER T)", Some(r#"{"x": 1}"#), "improv_calc"),
         ("1", Some("{nope"), "not valid JSON"),
+        ("1", Some(r#"{"x": 1NaN}"#), "not valid JSON"),
+        ("1", Some(r#"{"x": NaN, "y": [1]}"#), "not valid JSON"),
         ("1", Some("[1, 2]"), "must be a JSON object"),
         ("1", Some(r#"{"x": [1]}"#), "array or object"),
         ("LEN(1, 2, 3)", None, "improv_calc"),

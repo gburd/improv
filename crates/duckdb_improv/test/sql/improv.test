@@ -79,6 +79,26 @@ ADA	20.0	ada
 BOB	20.0	bob
 NULL	NULL	none
 
+# One NaN or infinity in a column: a number like any other, as in improv().
+query TRT
+SELECT v, improv_calc('x', json_object('x', v)), improv_calc_text('x * 2', json_object('x', v)) FROM (VALUES (1::DOUBLE), ('nan'), ('inf'), ('-inf')) t(v) ORDER BY v;
+----
+-inf	-inf	#NUM!
+1.0	1.0	2
+inf	inf	#NUM!
+nan	nan	#NUM!
+
+query RT
+SELECT value, value_text FROM improv('FROM (VALUES (1, ''nan''::DOUBLE), (2, ''inf'')) t(k, v)', 'category K = k
+input V = v
+W = V
+X = V * 2');
+----
+nan	NaN
+inf	inf
+NULL	#NUM!
+NULL	#NUM!
+
 statement error
 SELECT improv_calc('1 +');
 ----

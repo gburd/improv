@@ -87,6 +87,10 @@ financial, text, dates, engineering). An aggregation over a category
   writes a `DATE` as text). A JSON `null` is a missing input, and a result
   that depends on it is NULL: `improv_calc('x + 1', '{"x": null}')` is NULL,
   while `IF(TRUE, 5, x)` is still 5.
+- **NaN and infinity** in a column are numbers, as in a model: comparing them
+  works (`x > 10` is true for infinity), and arithmetic on them is `#NUM!`,
+  so NULL from `improv_calc`. A literal may spell them as `json_object` does,
+  `NaN`, `Infinity` and `-Infinity`, though JSON has no such words.
 - **The result** is a `DOUBLE`: a number; a boolean as 1 or 0; a date as
   its spreadsheet serial number (days since 1899-12-30). Text and error
   values (`1/0` is `#DIV/0!`) are NULL.

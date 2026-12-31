@@ -29,16 +29,55 @@ type Input = Option<CellValue>;
 /// The inputs of one call, by name, in key order.
 pub type Inputs = Vec<(String, Input)>;
 
-/// Parse a JSON object of inputs. A SQL NULL `inputs` argument is no inputs.
-/// Keys keep their order; a nested array or object is an error.
+/// The numbers JSON has no word for, as DuckDB's `json_object` writes them.
+const NON_FINITE: [(&str, f64); 3] = [
+    ("NaN", f64::NAN),
+    ("Infinity", f64::INFINITY),
+    ("-Infinity", f64::NEG_INFINITY),
+];
+
+/// `text` with each [`NON_FINITE`] word outside a string as `[i]`, its index
+/// there: no input is an array. `None` if `text` has an array itself.
+fn mark_non_finite(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let (mut in_string, mut escaped) = (false, false);
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if !in_string {
+            if c == '[' {
+                return None;
+            }
+            let word = NON_FINITE.iter().position(|(w, _)| rest.starts_with(w));
+            if let Some(i) = word {
+                out.push_str(&format!("[{i}]"));
+                rest = &rest[NON_FINITE[i].0.len()..];
+                continue;
+            }
+        }
+        in_string ^= c == '"' && !escaped;
+        escaped = in_string && c == '\\' && !escaped;
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    Some(out)
+}
+
+/// Parse a JSON object of inputs; `None` is no inputs. Keys keep their order;
+/// a nested array or object is an error.
 pub fn parse_inputs(json: Option<&str>) -> Result<Inputs, String> {
     use serde_json::Value as J;
     let Some(text) = json.map(str::trim).filter(|t| !t.is_empty()) else {
         return Ok(Vec::new());
     };
-    let J::Object(map) = serde_json::from_str::<J>(text)
-        .map_err(|e| format!("improv_calc: inputs are not valid JSON: {e}"))?
-    else {
+    // Only text that is not JSON can have a non-finite number in it.
+    let mut marked = false;
+    let value = serde_json::from_str::<J>(text).or_else(|e| {
+        marked = true;
+        mark_non_finite(text)
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .ok_or_else(|| format!("improv_calc: inputs are not valid JSON: {e}"))
+    })?;
+    let J::Object(map) = value else {
         return Err("improv_calc: inputs must be a JSON object like {\"rate\": 0.05}".into());
     };
     map.into_iter()
@@ -48,6 +87,10 @@ pub fn parse_inputs(json: Option<&str>) -> Result<Inputs, String> {
                 J::Bool(b) => Some(CellValue::Bool(b)),
                 J::Number(n) => Some(CellValue::num(n.as_f64().unwrap_or(f64::NAN))),
                 J::String(s) => Some(CellValue::Text(s)),
+                J::Array(i) if marked => {
+                    let i = i[0].as_u64().expect("mark_non_finite wrote it");
+                    Some(CellValue::num(NON_FINITE[i as usize].1))
+                }
                 J::Array(_) | J::Object(_) => {
                     return Err(format!(
                         "improv_calc: input {k:?} is a JSON array or object; inputs are scalars"

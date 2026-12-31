@@ -445,6 +445,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   Text, got Number"), because a missing input counted as a number.  It now
   has no type: the row's result is NULL where it depends on the input, and
   `COALESCE(name, "none")` is "none".
+- **DuckDB: `improv_calc` accepts NaN and infinity.** One of them in a column
+  failed the whole query ("inputs are not valid JSON"), because DuckDB's
+  `json_object` writes `NaN` and `Infinity`, which JSON does not have.  They
+  are now numbers, as in `improv()`: `x` gives the value back, and arithmetic
+  on it is `#NUM!` (NULL from `improv_calc`).
 - **DuckDB: a way to let the file go.** After `LOAD improv` a database stays
   open until the process ends: a notebook that closes its file and connects
   to it again waits forever, and a copy of the database file alone misses
