@@ -2548,6 +2548,46 @@ mod tests {
         n
     }
 
+    /// A number of 16 or 17 digits keeps its last one through `set_cells`
+    /// (a bound column, an unbound cell) and `what_if`.
+    #[pg_test]
+    fn edits_keep_every_digit() {
+        setup();
+        Spi::run(
+            "INSERT INTO improv.measure (model_id, id, name, value_type, kind, categories) \
+                  SELECT id, 90, 'U', 'number', 'input', '{1}' FROM improv.model WHERE name = 'p'",
+        )
+        .unwrap();
+        Spi::run("SELECT improv.define('p', 'Same = V'); SELECT improv.define('p', 'Usame = U')")
+            .unwrap();
+        for n in [
+            "9.413004193968255e-07",
+            "0.7598484711245832",
+            "84.21568627450981",
+        ] {
+            let edit = |m: &str| {
+                format!("[{{\"measure\": \"{m}\", \"coord\": {{\"K\": \"a\"}}, \"value\": {n}}}]")
+            };
+            let is = |sql: &str| {
+                Spi::get_one::<bool>(&format!("SELECT ({sql}) = '{n}'::float8")).unwrap()
+            };
+            let what_if = format!(
+                "SELECT value::text::float8 FROM improv.what_if('p', '{}') WHERE measure = 'Same'",
+                edit("V")
+            );
+            assert_eq!(is(&what_if), Some(true), "what_if {n}");
+            for m in ["V", "U"] {
+                Spi::run(&format!("SELECT improv.set_cells('p', '{}')", edit(m))).unwrap();
+            }
+            Spi::run("SELECT improv.recalc('p')").unwrap();
+            assert_eq!(is("SELECT v FROM s WHERE k = 'a'"), Some(true), "bound {n}");
+            for t in ["same", "usame"] {
+                let sql = format!("SELECT value FROM improv_p.{t} WHERE k = 'a'");
+                assert_eq!(is(&sql), Some(true), "{t} {n}");
+            }
+        }
+    }
+
     /// The result table is filtered only while the model has policies, and
     /// a role the policies do not name reads nothing.
     #[pg_test]
