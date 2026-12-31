@@ -424,6 +424,26 @@ fn value_at(row: &duckdb::Row<'_>, i: usize, vt: ValueType) -> Result<Option<Cel
     })
 }
 
+/// The source's columns; an error if the source is not one table or query.
+fn describe(c: &Connection, source: &str) -> Result<Vec<dm::Column>, BoxErr> {
+    let run = |sql: String| {
+        query(c, &sql, |r| {
+            Ok(dm::Column {
+                name: r.get(0)?,
+                ty: r.get(1)?,
+            })
+        })
+    };
+    match run(dm::describe_sql(source)) {
+        Err(e) if dm::needs_pivot_sql(&e.to_string()) => {
+            // The error ended the caller's transaction.
+            c.execute_batch("ROLLBACK; BEGIN TRANSACTION")?;
+            run(dm::describe_pivot_sql(source))
+        }
+        columns => columns,
+    }
+}
+
 struct ModelBind {
     ncats: usize,
     cells: dm::Cells,
@@ -448,13 +468,8 @@ fn evaluate(
     // One transaction, so every read below sees the same version of the
     // source. Dropping it rolls back.
     let c = lease.unchecked_transaction()?;
-    let columns = query(&c, &dm::describe_sql(source), |r| {
-        Ok(dm::Column {
-            name: r.get(0)?,
-            ty: r.get(1)?,
-        })
-    })
-    .map_err(|e| format!("improv: cannot read source {source:?}: {e}"))?;
+    let columns =
+        describe(&c, source).map_err(|e| format!("improv: cannot read source {source:?}: {e}"))?;
     let bound = dm::bind(&spec, &columns)?;
     let items = bound
         .dims

@@ -326,8 +326,27 @@ fn skip_comments(mut s: &str) -> &str {
     }
 }
 
-/// The SQL listing the source's columns and types.
+/// The SQL listing the source's columns and types. It goes through DuckDB's
+/// `query()`, which refuses text that is more than one `SELECT`, so it must
+/// be the first statement to run with a source: `t; DROP TABLE t` would
+/// otherwise run as written.
+///
+/// `query()` also refuses a `PIVOT` that takes its columns from the data,
+/// after it has counted the statements: see [`needs_pivot_sql`].
 pub fn describe_sql(source: &str) -> String {
+    let select = format!("SELECT * FROM {}", source_sql(source)).replace('\'', "''");
+    format!("DESCRIBE SELECT * FROM system.main.query('{select}')")
+}
+
+/// Whether `error`, from [`describe_sql`], says that the source is one query
+/// but a `PIVOT` that `query()` cannot run; [`describe_pivot_sql`] can. Only
+/// the start of the message counts: the rest quotes the source.
+pub fn needs_pivot_sql(error: &str) -> bool {
+    error.starts_with("Parser Error: PIVOT statements without explicit IN clauses")
+}
+
+/// [`describe_sql`] for a source that [`needs_pivot_sql`].
+pub fn describe_pivot_sql(source: &str) -> String {
     format!("DESCRIBE SELECT * FROM {}", source_sql(source))
 }
 

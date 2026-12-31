@@ -156,7 +156,8 @@ These are the values `improv eval` gives for the same model (the extension's
 test suite checks that).
 
 **source** is a table or view name, or a query: anything starting with
-`SELECT`, `WITH`, `FROM` or `VALUES`, or in parentheses.
+`SELECT`, `WITH`, `FROM` or `VALUES`, or in parentheses. It is one query: text
+that holds a second statement is refused, and nothing in it runs.
 
 ```sql
 SELECT * FROM improv('SELECT * FROM sales WHERE year >= 2025', '...');

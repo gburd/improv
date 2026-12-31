@@ -211,7 +211,17 @@ fn sql() {
     // Nothing but a comment is left for DuckDB to report.
     assert_eq!(source_sql("-- only"), "-- only\n");
     assert_eq!(source_sql("/* open"), "/* open\n");
-    assert_eq!(describe_sql("t"), "DESCRIBE SELECT * FROM t\n");
+    assert_eq!(
+        describe_sql("FROM t WHERE a = 'x'"),
+        "DESCRIBE SELECT * FROM system.main.query('SELECT * FROM (FROM t WHERE a = ''x''\n) \
+         AS improv_source')"
+    );
+    assert_eq!(describe_pivot_sql("t"), "DESCRIBE SELECT * FROM t\n");
+    let pivot = "PIVOT statements without explicit IN clauses are not supported";
+    assert!(needs_pivot_sql(&format!("Parser Error: {pivot}")));
+    assert!(!needs_pivot_sql(&format!(
+        "Parser Error: Expected a single SELECT: {pivot}"
+    )));
     assert_eq!(
         items_sql("t", "year"),
         "SELECT CAST(\"year\" AS VARCHAR) FROM t\n WHERE \"year\" IS NOT NULL \

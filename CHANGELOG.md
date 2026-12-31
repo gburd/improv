@@ -468,6 +468,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   (RUSTSEC-2026-0724, -0740) and zvariant 5.15.2 (RUSTSEC-2026-0741), in
   every lockfile; url 2.5.9 in pg_improv's too. The yanked wasmi,
   owned_ttf_parser, serde and pin-project-lite releases are replaced.
+- **DuckDB: the source of `improv()` can only be read.** A source text with
+  several statements (`sales; DROP TABLE prices; FROM sales`) ran all of them,
+  on another connection, so the caller's `ROLLBACK` did not undo them.  An
+  application that let its users name the table gave them write access.  A
+  source is now one table or one query, and anything else is refused before
+  it runs.
 
 ## [0.15.0] - 2026-11-23
 

@@ -330,6 +330,38 @@ W = V');
 
 # --- what a source may be ------------------------------------------------------------
 
+# One SELECT, and nothing beside it: the source runs on another connection,
+# where the caller could not roll a second statement back.
+statement ok
+CREATE TABLE victim AS SELECT 7 AS a;
+
+statement error
+SELECT * FROM improv('sales; COMMIT; DROP TABLE victim; FROM sales', 'category K = year
+W = 1');
+----
+Expected a single SELECT statement
+
+statement error
+SELECT * FROM improv('SELECT 1 AS k) AS t; COMMIT; DROP TABLE victim; FROM (PIVOT sales ON year USING sum(qty)', 'category K = k
+W = 1');
+----
+Expected a single SELECT statement
+
+query I
+SELECT a FROM victim;
+----
+7
+
+# A PIVOT whose columns come from the data is one query to its reader, though
+# DuckDB runs it as two statements.
+query TR
+SELECT "P", value FROM improv('FROM (PIVOT sales ON year USING sum(qty) GROUP BY product)', 'category P = product
+input Y = "2025"
+W = Y');
+----
+WidgetA	120.0
+WidgetB	40.0
+
 # A name that begins like a keyword is a name.
 statement ok
 CREATE TABLE from_erp AS SELECT 1 AS k, 5 AS v;
