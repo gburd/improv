@@ -2041,10 +2041,16 @@ impl Feed {
 
     /// Send `line` and wait for the first cell it changes, so it is applied.
     fn apply(&mut self, line: &str) -> String {
-        use std::io::BufRead;
         self.send(line);
+        self.line()
+    }
+
+    /// The next line it prints.
+    fn line(&mut self) -> String {
+        use std::io::BufRead;
         let mut got = String::new();
         self.out.as_mut().unwrap().read_line(&mut got).unwrap();
+        assert!(!got.is_empty(), "it ended");
         got
     }
 
@@ -2080,8 +2086,11 @@ fn stream_saves_while_it_runs_and_when_interrupted() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     feed.apply("Quantity 8 Time=Q1,Product=WidgetA");
-    feed.send("Price 13 Product=WidgetA");
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // 13 * 8: the last line is applied, whatever is left of the others'.
+    let mut got = feed.apply("Price 13 Product=WidgetA");
+    while !got.ends_with("= 104\n") {
+        got = feed.line();
+    }
     let pid = feed.child.id().to_string();
     assert!(Command::new("kill")
         .args(["-INT", &pid])
@@ -2108,20 +2117,32 @@ fn stream_saves_over_another_programs_save() {
     let (_dir, db) = model("stream-conflict");
     let mut feed = Feed::start(&db);
     feed.apply("Price 12 Product=WidgetA");
-    ok(&[
-        "set",
-        &db,
-        "Quantity",
-        "9",
-        "--at",
-        "Time=Q1,Product=WidgetA",
+    let mut m = load(&db);
+    let at = improv_core_model::Coordinate::from_pairs([
+        (
+            improv_core_model::CategoryId(1),
+            improv_core_model::ItemId(10),
+        ),
+        (
+            improv_core_model::CategoryId(2),
+            improv_core_model::ItemId(20),
+        ),
     ]);
+    let nine = improv_core_model::Value::Number(9.0);
+    m.set_input(improv_core_model::MeasureId(101), at, nine);
+    improv_store::Store::open(&db)
+        .unwrap()
+        .save_model(&m)
+        .unwrap();
+    // On a slow machine the feed may have saved the first line already: this
+    // one is unsaved in any case.
+    feed.send("Price 13 Product=WidgetA");
     feed.stdin = None;
     let (out, err, status) = feed.end();
     assert!(status.success(), "{err}");
-    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0), "the feed's");
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(13.0), "the feed's");
     assert_eq!(stored(&db, 101, &[(1, 10), (2, 20)]), Some(9.0), "theirs");
-    stdout_has(&out, "Revenue Time=Q1, Product=WidgetA = 108\n");
+    stdout_has(&out, "Revenue Time=Q1, Product=WidgetA = 117\n");
 }
 
 /// `improv stream ... | head -1`: the reader closing ends the feed with
@@ -2131,6 +2152,8 @@ fn stream_saves_when_its_reader_closes() {
     let (_dir, db) = model("stream-reader");
     let mut feed = Feed::start(&db);
     feed.apply("Price 12 Product=WidgetA");
+    // Its second result too, or the feed may find no reader for that one.
+    feed.line();
     feed.out = None;
     // Only a line that finds no reader ends it, and a process another test
     // is starting may hold the reading end for a moment: go on until it does.
@@ -2144,7 +2167,8 @@ fn stream_saves_when_its_reader_closes() {
     let (_, err, status) = feed.end();
     assert_eq!(status.code(), Some(141), "{err}");
     assert_eq!(err, "", "the reader being done is no error");
-    assert!(stored(&db, 100, &[(2, 20)]) >= Some(13.0));
+    let price = stored(&db, 100, &[(2, 20)]);
+    assert!(price >= Some(13.0), "{price:?}");
 }
 
 /// A line that cannot be applied, or a cell the store refuses, costs the
@@ -2214,13 +2238,15 @@ fn stream_saves_before_a_broken_formula_ends_it() {
         .unwrap()
         .save_model(&m)
         .unwrap();
-    // Its input stays open: the save that is due finds the change.
+    // Unsaved in any case, and its input stays open: the save that is due
+    // finds the change.
+    feed.send("Price 13 Product=WidgetA");
     let stdin = feed.stdin.take();
     let (_, err, status) = feed.end();
     drop(stdin);
     assert_eq!(status.code(), Some(1), "{err}");
     stdout_has(&err, "error: another program changed the model: ");
-    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0));
+    assert_eq!(stored(&db, 100, &[(2, 20)]), Some(13.0));
 }
 
 /// `add-derived` and `define` with another measure's id used to replace
