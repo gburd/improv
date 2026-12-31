@@ -6,6 +6,32 @@ This is the **live status tracker**: what is DONE / NEXT right now. The
 contributor workflow and the CI quality gate are in the top-level `/AGENTS.md`.
 When a phase lands, update this file.
 
+## 0.15.1, the review's fixes (status 2026-12-31)
+
+A review of the whole project on 2026-12-30 found 194 problems, 54 of them to
+fix at once.  0.15.1 fixes those and most of the rest; users read about it in
+the CHANGELOG.  What an agent has to know beyond that:
+
+- **Missing cells (maintainer's decision):** a fold (`REDUCE`, `SCAN`) skips an
+  item with no cell and carries its accumulator; `IF` and its relatives need
+  only the cells of the branch they select.
+- **One rule in one place:** a formula edit goes through
+  `improv_engine::compiler::reshape` (readers of the edited formula take its
+  new shape) and a switched-off formula through `Measure::formula_disabled`.
+  Every front end and the server call them; do not write a second copy.
+- **Undo on a shared model:** a structural undo is refused when the structure
+  moved since.  Nothing computes inverse edits.
+- **New ids:** the server takes them past every id a policy names or an open
+  history holds.  The desktop GUI, the TUI, the CLI and pg_improv still use
+  the highest id plus one (docs/src/policies.md says so).
+- **pg_improv, hidden items:** result rows are checked one by one whenever a
+  policy hides an item, so that a hidden name and a missing one answer alike.
+- **Left for later:** splitting `crates/gui/src/app.rs`, moving the desktop
+  GUI and TUI onto the shared model service, the Android engine thread, and a
+  complete answer to a DuckDB file that stays open after `LOAD improv`.
+- **Release:** `release.yml` waits for a green `ci.yml` run on the tagged
+  commit (`ci/wait-for-ci.sh`).
+
 ## Access policies (Cedar), 0.13 (status 2026-11-02)
 
 Design: `docs/reviews/2026-11-02-cedar-policies.md` (approved by the lead;
