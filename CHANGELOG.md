@@ -120,6 +120,11 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **An external function's result of the wrong type is always an error, never
   a crash**: the message cut the value inside a character, which stopped the
   CLI, and in improv-server lost every refresh due at that tick.
+- **A formula switched off in the GUI is off everywhere.** Only the GUI and
+  the web GUI left it blank and computed the rest without it. `improv eval`,
+  `export-csv` (from the GUI too), the TUI, the COSMIC and Android apps and
+  pg_improv went on computing it, so one file showed two sets of numbers. The
+  engine now applies the rule itself.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

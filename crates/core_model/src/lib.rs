@@ -196,6 +196,10 @@ impl std::fmt::Display for NumberFormat {
     }
 }
 
+/// The mark of a formula that is switched off, at the start of its measure's
+/// description (see [`Measure::formula_disabled`]).
+pub const FORMULA_DISABLED: &str = "[improv:formula-disabled]";
+
 impl Measure {
     /// Load a derived measure whose stored formula cannot be used (`why`):
     /// one saved before [`MAX_FORMULA_DEPTH`] existed, too deep to read back
@@ -223,6 +227,18 @@ impl Measure {
             Some(d) => format!("{note} {d}"),
             None => note,
         });
+    }
+
+    /// Whether this is a derived measure whose formula is switched off: its
+    /// description is [`FORMULA_DISABLED`], or starts with it and a space.
+    /// The formula stays in the model, but the engine computes nothing for
+    /// it, and what reads it finds no cells.
+    pub fn formula_disabled(&self) -> bool {
+        let description = self.description.as_deref().unwrap_or_default();
+        self.is_derived()
+            && description
+                .strip_prefix(FORMULA_DISABLED)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     }
 
     pub fn is_input(&self) -> bool {

@@ -20,7 +20,7 @@
 use crate::plan::{PlanNode, PlanNodeKind};
 use crate::reduce::two_level;
 use crate::{encode_coord, CellValue, CoordKey};
-use improv_core_model::{CategoryId, MeasureId, MeasureKind, Model, Value, ValueType};
+use improv_core_model::{CategoryId, MeasureId, Model, Value, ValueType};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -146,12 +146,7 @@ impl Engine {
         // any tracked plan, plus any that already has cells. We over-approximate
         // with "all input measures in the model" — extra empty sessions are
         // cheap and keep later edits to any input measure valid.
-        let mut input_ids: Vec<MeasureId> = model
-            .measures
-            .iter()
-            .filter(|(_, m)| matches!(m.kind, MeasureKind::Input))
-            .map(|(id, _)| *id)
-            .collect();
+        let mut input_ids = crate::dataflow::given(model);
         // A FIXPOINT's iterate and its solution ride on sessions of their own.
         input_ids.extend(fixes.iter().flat_map(|f| [f.r, f.id]));
 
@@ -1127,8 +1122,8 @@ mod tests {
     use super::*;
     use crate::decode_coord;
     use improv_core_model::{
-        BinaryOp, CategoryId, Coordinate, DimensionSpec, Expr, Formula, ItemId, Measure, Name,
-        Value, ValueType,
+        BinaryOp, CategoryId, Coordinate, DimensionSpec, Expr, Formula, ItemId, Measure,
+        MeasureKind, Name, Value, ValueType,
     };
 
     fn revenue_model() -> Model {

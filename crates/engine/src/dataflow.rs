@@ -1141,7 +1141,8 @@ pub(crate) fn union_keys(a: &CoordKey, b: &CoordKey) -> CoordKey {
 
 /// Compute the derived measures transitively needed by `targets`, in
 /// dependency order (a measure comes after every derived measure it
-/// references). Rejects a cycle, naming it.
+/// references). One whose formula is switched off is not computed, and what
+/// only it reads is not needed. Rejects a cycle, naming it.
 pub fn derived_build_order<'m>(
     model: &'m Model,
     targets: &[MeasureId],
@@ -1154,8 +1155,8 @@ pub fn derived_build_order<'m>(
         .measures
         .iter()
         .filter_map(|(id, m)| match &m.kind {
-            MeasureKind::Derived(f) => Some((*id, f)),
-            MeasureKind::Input => None,
+            MeasureKind::Derived(f) if !m.formula_disabled() => Some((*id, f)),
+            _ => None,
         })
         .collect();
     let index: HashMap<MeasureId, usize> = derived
@@ -1223,6 +1224,20 @@ fn cycle_names(
         .map(|id| model.measures[id].name.to_string())
         .collect::<Vec<_>>()
         .join(" → ")
+}
+
+/// The measures a dataflow over `model` is given rather than computes: the
+/// inputs, with or without cells (an empty measure is an empty collection,
+/// not a missing one), and the measures whose formula is switched off, which
+/// have none.
+pub(crate) fn given(model: &Model) -> Vec<MeasureId> {
+    let given = |m: &&improv_core_model::Measure| m.is_input() || m.formula_disabled();
+    model
+        .measures
+        .values()
+        .filter(given)
+        .map(|m| m.id)
+        .collect()
 }
 
 /// Compile every derived measure `targets` transitively needs, in build order.
@@ -1540,14 +1555,7 @@ fn evaluate_here(
         return Ok(snap.iter().map(|(m, v)| (*m, (**v).clone())).collect());
     }
 
-    // A session per input measure, with or without cells: an empty measure
-    // is an empty collection (a lazy IF may never need it), not a missing one.
-    let input_ids: Vec<MeasureId> = model
-        .measures
-        .values()
-        .filter(|m| matches!(m.kind, MeasureKind::Input))
-        .map(|m| m.id)
-        .collect();
+    let input_ids = given(model);
     let job = Job {
         model,
         plans: &plans,
@@ -1633,11 +1641,12 @@ fn run_worker(worker: &mut Worker, job: &Job, stop: &AtomicBool) -> Share {
         if i % peers != me {
             continue;
         }
-        // A stored cell of a derived (or unknown) measure is not an input: a
-        // model file can hold one (an old `improv set`), and it has no session.
-        let Some(session) = sessions.get_mut(mid) else {
+        // A stored cell of a derived (or unknown) measure is not an input,
+        // though a model file can hold one (an old `improv set`).
+        if !job.model.measures.get(mid).is_some_and(|m| m.is_input()) {
             continue;
-        };
+        }
+        let session = sessions.get_mut(mid).expect("an input's session");
         if let Some(cv) = CellValue::from_model_value(val) {
             session.insert((encode_coord(coord), cv));
         }

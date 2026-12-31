@@ -380,6 +380,56 @@ fn an_edit_gives_what_a_fresh_build_gives() {
     }
 }
 
+/// A formula switched off (in the GUI's formula list) has no cells in a
+/// fresh evaluation or a live engine, whatever cells the file still stores for
+/// it, and what reads it computes without it: a FIXPOINT's step too.
+#[test]
+fn a_formula_switched_off_computes_nothing() {
+    let mut m = small();
+    for (id, text) in [
+        (200, "Rate = X * 0 + 2"),
+        (201, "Sum = SUM(Rate OVER Person)"),
+        (202, "Pay = COALESCE(X * Rate, X)"),
+        (203, "Fix = FIXPOINT(X, LAMBDA(r, COALESCE(Rate, 0 * r)))"),
+        (204, "Count = COUNT(Rate OVER Person)"),
+    ] {
+        define(&mut m, id, text);
+    }
+    let ids: Vec<MeasureId> = (200..=204).map(MeasureId).collect();
+    let p0 = Coordinate::from_pairs([(SRC, src(0))]);
+    let k0 = improv_engine::encode_coord(&p0);
+    let on = evaluate(&m, &ids).unwrap();
+    assert_eq!(on[&ids[2]][&k0], CellValue::num(2.0));
+    assert_eq!(on[&ids[3]][&k0], CellValue::num(2.0));
+    let rate = |m: &mut Model, text: &str| {
+        m.measures.get_mut(&MeasureId(200)).unwrap().description = Some(text.into());
+    };
+    // Only the mark itself, alone or before the user's own text.
+    rate(&mut m, "[improv:formula-disabled]ish notes");
+    assert_eq!(evaluate(&m, &ids).unwrap(), on);
+    m.set_input(MeasureId(200), p0.clone(), Value::Number(99.0));
+    for text in [
+        improv_core_model::FORMULA_DISABLED,
+        "[improv:formula-disabled] a rate",
+    ] {
+        rate(&mut m, text);
+        let off = evaluate(&m, &ids).unwrap();
+        let (_live, snap) = Engine::new(&m, &ids).unwrap();
+        for id in &ids {
+            let live = snap.get(id).map(|c| (**c).clone()).unwrap_or_default();
+            let fresh = off.get(id).cloned().unwrap_or_default();
+            assert_eq!(live, fresh, "{}", m.measures[id].name.0);
+        }
+        assert!(!off.contains_key(&ids[0]) && !off.contains_key(&ids[1]));
+        assert_eq!(
+            off[&ids[2]][&k0],
+            CellValue::num(1.0),
+            "X where Rate has none"
+        );
+        assert_eq!(off[&ids[3]][&k0], CellValue::num(0.0));
+    }
+}
+
 #[test]
 fn fixpoint_compile_rules() {
     let mut m = small();
