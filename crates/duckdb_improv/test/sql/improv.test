@@ -419,6 +419,51 @@ A	2.0
 B	1.0
 C	1.0
 
+# --- a prepared query -------------------------------------------------------------------
+
+# With now() in it, as the guide says, it reads the source each time it runs,
+# not only when it is prepared.
+statement ok
+CREATE TABLE moving AS FROM (VALUES (1, 1), (2, 2)) t(k, v);
+
+statement ok
+PREPARE run AS SELECT "K", value FROM improv('moving', 'category K = k
+input V = v
+Run = PREV(Run, K, 1, 0) + V') WHERE now() IS NOT NULL;
+
+query TR
+EXECUTE run;
+----
+1	1.0
+2	3.0
+
+statement ok
+UPDATE moving SET v = 1000 WHERE k = 1;
+
+statement ok
+INSERT INTO moving VALUES (3, 3);
+
+query TR
+EXECUTE run;
+----
+1	1000.0
+2	1002.0
+3	1005.0
+
+# A model that is wrong is an error before it runs.
+statement error
+CREATE VIEW broken AS SELECT * FROM improv('moving', 'category K = k
+input V = v
+W = V * Nope');
+----
+model line 3: definition: parse error
+
+# Today as an input: the guide's way around a TODAY() that stays what it was.
+query I
+SELECT improv_calc('DATEVALUE(today) - DATE(2024, 1, 31)', json_object('today', current_date)) = current_date - DATE '2024-01-31';
+----
+true
+
 # --- a measure over no category ----------------------------------------------------------
 
 # One row, with NULL for every category.

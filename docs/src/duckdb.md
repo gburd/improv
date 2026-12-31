@@ -97,6 +97,10 @@ financial, text, dates, engineering). An aggregation over a category
 - A leading `=` is allowed (`'=ROUND(2.675, 2)'`).
 - Each formula is compiled once per shape of inputs (names and types) and
   cached, so running one formula over a million rows parses it once.
+- `TODAY()` and `NOW()` are the time of evaluation. DuckDB evaluates a call
+  whose arguments are all constants once, when it plans the query, so in a
+  prepared query it keeps that time. Pass the date in instead:
+  `improv_calc('DATEVALUE(today) - DATE(2024, 1, 31)', json_object('today', current_date))`.
 
 `improv_calc_text(formula [, inputs])` is the same but returns `VARCHAR`:
 text results as they are, numbers to 15 significant digits, dates in RFC
@@ -230,6 +234,10 @@ improv: model line 7: definition: parse error at 9: unknown measure: Revnue
   name is an error, or, if a regular table has the same name, that table is
   read. And `getvariable('x')` is NULL. Copy what you need into a regular
   table first, and write a variable's value into the source text.
+- On DuckDB 1.5.6 a prepared query (`PREPARE`) keeps the result it was
+  prepared with when it has no parameters, whatever happens to the data. Add
+  `WHERE now() IS NOT NULL`, which makes DuckDB plan it again each time it
+  runs. DuckDB 2.0 does that by itself.
 - The whole result is computed at bind time and written out a chunk at a
   time, so it suits models up to a few million cells: 2.5M distinct cells
   take about 5 s and 1.5 GB. For a model that stays live as its data changes, use
