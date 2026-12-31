@@ -82,6 +82,16 @@ cargo test -p improv_android_ffi --lib
 ./gradlew testDebugUnitTest
 ```
 
+### Regenerate the Kotlin bindings
+After a change to the interface of `improv_android_ffi`, from the repository
+root:
+```bash
+cargo build -p improv_android_ffi
+cargo run -p improv_android_ffi --bin uniffi-bindgen -- generate \
+  --library target/debug/libimprov_android_ffi.so --language kotlin \
+  --no-format --out-dir android/app/src/main/java
+```
+
 ## Credits
 
 The Android port is the work of **David Gerbino**
