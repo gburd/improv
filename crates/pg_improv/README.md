@@ -471,10 +471,14 @@ succeeds. Any other failure to read the slot also appears as every model's
 `last_error`, not only in the server log.
 
 `improv.max_slot_lag` (default 4 GB, 0 turns it off) caps the WAL a running
-but slow worker retains. When the slot's restart point falls further
-behind, the worker drops the slot and rebuilds every model, the same as for
-an invalidated slot. While the worker is down only `max_slot_wal_keep_size`
-caps the slot, so set both. When the worker cannot make its slot
+but slow worker retains. When the worker is further behind than that
+(`lag_bytes`), it drops the slot and rebuilds every model, the same as for
+an invalidated slot. It does not count WAL that the slot keeps for a
+transaction still open, in any database of the server: the worker is not
+behind then, and a new slot could not be made until that transaction ended.
+Only `max_slot_wal_keep_size` caps that WAL, and the slot while the worker
+is down, so set both. Making a slot waits for every transaction that is open
+at that moment, and each model's `last_error` says so. When the worker cannot make its slot
 (`max_replication_slots` all in use, say), each model's `last_error` gives
 the reason. The worker logs it once and keeps polling, and it makes the slot
 as soon as one is free.

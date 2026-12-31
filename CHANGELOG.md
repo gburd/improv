@@ -666,6 +666,15 @@ this project follows [Semantic Versioning](https://semver.org/).
   The worker now waits 1 s, reports `canceling statement due to lock timeout`
   for that model, retries it, and keeps the others current.
 
+- **pg_improv: a long transaction no longer trips `improv.max_slot_lag`.**
+  Any transaction left open while 4 GB of WAL was written (a nightly job, in
+  any database of the server) made the worker drop its slot although it was
+  not behind. It then could not make a new one until that transaction ended,
+  so every `logical` model stopped without an error. The setting now measures
+  how far the worker is behind; `max_slot_wal_keep_size` still caps the WAL
+  itself. When a new slot has to wait for open transactions,
+  `improv.status` says so.
+
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that

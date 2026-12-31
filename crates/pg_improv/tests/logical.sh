@@ -985,4 +985,46 @@ wait $pid24 || true
 wait_for "$(w24 op24)" 2 "m_op24 after the transaction ended" >/dev/null
 wait_for "SELECT last_error IS NULL FROM improv.status('m_op24')" t "m_op24's error clears" >/dev/null
 echo "ok: a transaction left open on one model stops that model alone"
+
+# 25. an open transaction that writes (here in another database) keeps the
+#     slot's restart point back, though the worker is not behind: past
+#     improv.max_slot_lag of WAL the models still follow, and the slot is
+#     not dropped. A slot that has to be made while it is open waits for it
+#     to end, longer than the worker's lock timeout, and status says so.
+#     (The worker confirms the slot a batch or two late, so the cap is well
+#     above the 6 MB written per step.)
+q "ALTER SYSTEM SET improv.max_slot_lag = '40MB'"
+q "SELECT pg_reload_conf()" >/dev/null
+F25=$D/open25.fifo; rm -f "$F25"; mkfifo "$F25"
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d postgres -qAtX <"$F25" >/dev/null 2>&1 &
+pid25=$!
+exec 7>"$F25"
+echo "BEGIN; CREATE TABLE batch25 (x int);" >&7
+OPEN25="SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction' AND query LIKE '%batch25%'"
+wait_for "$OPEN25" 1 "the open transaction" >/dev/null
+logpos25=$(wc -c <"$D/log")
+for i in 5 6 7 8 9 10 11 12 13; do
+	q "INSERT INTO ballast SELECT repeat('z', 1000) FROM generate_series(1, 6000)"
+	q "UPDATE lo24 SET v = $i"
+	wait_for "$(w24 lo24)" $i "m_lo24 past max_slot_lag of WAL, beside an open transaction" 400 >/dev/null
+done
+eq14 "$(q "SELECT pg_current_wal_lsn() - restart_lsn > 40 * 1024 * 1024 FROM pg_replication_slots WHERE slot_name = 'improv_db'")" t \
+	"the open transaction holds the slot's restart point back"
+eq14 "$(tail -c +$((logpos25 + 1)) "$D/log" | grep -c "invalidated" || true)" 0 "the slot was kept"
+q "ALTER SYSTEM RESET improv.max_slot_lag"
+q "SELECT pg_reload_conf()" >/dev/null
+for _ in $(seq 200); do # between two polls: the worker holds the slot during one
+	q "SELECT pg_drop_replication_slot('improv_db')" >/dev/null 2>&1 && break
+	sleep 0.02
+done
+wait_for "SELECT coalesce(last_error, '') LIKE '%waits for the transactions that are open to end%' FROM improv.status('m_lo24')" t \
+	"status says what the new slot waits for" >/dev/null
+sleep 3
+q "UPDATE lo24 SET v = 14"
+echo "ROLLBACK;" >&7
+exec 7>&-
+wait $pid25 || true
+wait_for "$(w24 lo24)" 14 "m_lo24 once the slot could be made" >/dev/null
+wait_for "SELECT last_error IS NULL FROM improv.status('m_lo24')" t "the error clears" >/dev/null
+echo "ok: an open transaction elsewhere neither trips improv.max_slot_lag nor stops a model; a new slot waits for it and status says so"
 echo "PASS"

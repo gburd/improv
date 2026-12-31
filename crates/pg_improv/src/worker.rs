@@ -783,8 +783,21 @@ fn sweep() {
     }
     // Slot creation needs a transaction that has not written (and a failed
     // attempt leaves a half-made slot with no plugin): its own transaction.
-    match in_txn(ensure_slot) {
-        Err(e) => return slot_error(listed, &format!("creating the slot {SLOT}: {e}")),
+    // Making one waits for every transaction that is open to end. The first
+    // attempt gives up at the session's lock_timeout, so that every model's
+    // last_error says so; the ones after it wait as long as it takes, since
+    // each attempt starts over, and open transactions may always overlap.
+    let patient = SLOT_ERROR.with(|s| s.borrow().is_some());
+    match in_txn(|| ensure_slot(patient)) {
+        Err(e) => {
+            return slot_error(
+                listed,
+                &format!(
+                    "creating the slot {SLOT}, which waits for the transactions that are \
+                     open to end: {e}"
+                ),
+            )
+        }
         // The publication was dropped by hand: make it; the slot follows.
         Ok(None) => {
             if let Err(e) = in_txn(sync_publication) {
@@ -1227,8 +1240,13 @@ enum Slot {
 /// did (after a new slot the models catch up with a full recompute), or
 /// `None` while the publication does not exist: a slot must not start
 /// before it, or decoding the WAL in between fails on the missing
-/// publication.
-fn ensure_slot() -> Res<Option<Slot>> {
+/// publication. `patient`: make it without a lock timeout.
+///
+/// `improv.max_slot_lag` is compared with the position the worker has
+/// confirmed: how far it is behind.  The slot's restart point also stays
+/// behind for an open transaction, whichever database it writes in, and a new
+/// slot could not be made until that same transaction ended.
+fn ensure_slot(patient: bool) -> Res<Option<Slot>> {
     // Read-only SPI only (`Spi::connect` + `select`): pgrx's `get_one*` and
     // `run*` helpers go through `connect_mut`, which assigns a transaction
     // id, and Postgres refuses to create a slot in a transaction that has
@@ -1243,10 +1261,11 @@ fn ensure_slot() -> Res<Option<Slot>> {
                               CASE WHEN r.wal_status = 'lost' THEN 'wal_removed' \
                                    WHEN to_jsonb(r) ->> 'conflicting' = 'true' \
                                    THEN 'rows_removed' \
-                                   WHEN $2 > 0 AND pg_current_wal_lsn() - r.restart_lsn \
+                                   WHEN $2 > 0 AND pg_current_wal_lsn() - r.confirmed_flush_lsn \
                                           > $2::numeric * 1048576 \
                                    THEN 'improv.max_slot_lag exceeded, ' \
-                                     || pg_size_pretty(pg_current_wal_lsn() - r.restart_lsn) \
+                                     || pg_size_pretty(pg_current_wal_lsn() \
+                                                       - r.confirmed_flush_lsn) \
                                      || ' behind' END) \
                      FROM pg_replication_slots r WHERE r.slot_name = $1)",
             None,
@@ -1283,6 +1302,9 @@ fn ensure_slot() -> Res<Option<Slot>> {
         "SELECT pg_create_logical_replication_slot($1, 'pgoutput', failover => true)"
     };
     Spi::connect(|c| -> Res<()> {
+        if patient {
+            c.select("SELECT set_config('lock_timeout', '0', true)", None, &[])?;
+        }
         c.select(create, None, &[SLOT.into()])?;
         Ok(())
     })?;
