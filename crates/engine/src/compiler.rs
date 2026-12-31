@@ -629,15 +629,6 @@ pub(crate) fn is_aggregation(f: FuncId) -> bool {
     functions::is_aggregation(f)
 }
 
-/// The number of arguments a scalar (non-aggregating, non-lazy) built-in
-/// takes when that number is fixed; `None` for an unknown id. Kept for
-/// callers that only need "is this an element-wise built-in".
-pub fn scalar_arity(f: FuncId) -> Option<usize> {
-    functions::by_id(f)
-        .filter(|d| d.kind == Kind::Scalar)
-        .map(|d| d.params.len())
-}
-
 /// The lazy functions' ids (see `functions::CORE`).
 pub(crate) mod lazy {
     pub const IF: u32 = 30;

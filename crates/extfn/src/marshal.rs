@@ -4,7 +4,7 @@
 //! DateTime/Enum/Error) small tagged objects. Args go in as a JSON array; the
 //! function returns exactly one JSON value which we map back and type-check.
 
-use improv_core_model::{Value, ValueError, ValueErrorKind, ValueType};
+use improv_core_model::{Value, ValueErrorKind, ValueType};
 use serde_json::{json, Value as J};
 
 /// Encode one `Value` as JSON for stdin.
@@ -119,15 +119,11 @@ fn short(j: &J) -> String {
     }
 }
 
-/// Convenience: build a `Value::Error` (used by callers mapping ExtFnError).
-pub fn error_value(msg: impl Into<String>) -> Value {
-    Value::Error(ValueError::new(ValueErrorKind::Custom(msg.into())))
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use improv_core_model::ValueError;
 
     #[test]
     fn roundtrip_scalars() {
@@ -171,12 +167,12 @@ mod tests {
     fn arg_check() {
         assert!(arg_matches(&Value::Number(1.0), ValueType::Number));
         assert!(!arg_matches(&Value::Number(1.0), ValueType::Text));
-        assert!(!arg_matches(&error_value("x"), ValueType::Number));
+        let e = Value::Error(ValueError::new(ValueErrorKind::Na));
+        assert!(!arg_matches(&e, ValueType::Number));
     }
 
     #[test]
     fn error_values_encode_kind_and_message() {
-        use improv_core_model::ValueError;
         let enc = |k: ValueErrorKind| value_to_json(&Value::Error(ValueError::new(k)));
         for (k, name) in [
             (ValueErrorKind::TypeMismatch, "type_mismatch"),

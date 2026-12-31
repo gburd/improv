@@ -1,8 +1,7 @@
 //! External-language function runtime for Improv (Phase 6).
 //!
-//! This crate is the analogue of the engine's in-process scalar registry
-//! (`improv_engine`'s `scalar_arity`/`scalar_func`) for NON-builtin functions:
-//! it evaluates a registered external function on typed
+//! This crate is the counterpart of the engine's built-in functions for the
+//! others: it evaluates a registered external function on typed
 //! [`improv_core_model::Value`] arguments, deterministically and in a
 //! subprocess sandbox. The engine calls it host-side, outside the dataflow
 //! (`improv_engine::external::refresh_external_measure`), so external calls
@@ -66,72 +65,15 @@ mod runner;
 mod sandbox;
 mod wasm;
 
-pub use marshal::{error_value, value_to_json};
 pub use sandbox::SandboxPolicy;
 
 use improv_core_model::{Value, ValueType};
-use std::collections::HashMap;
 use std::time::Duration;
 
 // `ExternalFn`/`Language` are the model-level *definitions* (plain, serializable
 // data); this crate is their *runtime*. Re-exported so callers can use
 // `improv_extfn::{ExternalFn, Language}` interchangeably.
 pub use improv_core_model::{ExternalFn, Language};
-
-/// Name -> descriptor. The engine will resolve a `FuncId`/name to a descriptor
-/// here for non-builtin calls.
-#[derive(Debug, Default, Clone)]
-pub struct Registry {
-    fns: HashMap<String, ExternalFn>,
-    /// Wall-clock kill deadline for a single evaluation.
-    timeout: Duration,
-}
-
-impl Registry {
-    pub fn new() -> Self {
-        Registry {
-            fns: HashMap::new(),
-            timeout: Duration::from_secs(5),
-        }
-    }
-
-    /// Override the per-call timeout (default 5s).
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
-    pub fn timeout(&self) -> Duration {
-        self.timeout
-    }
-
-    /// Register (or replace) a function. Returns the previous descriptor if the
-    /// name was already registered.
-    pub fn register(&mut self, f: ExternalFn) -> Option<ExternalFn> {
-        self.fns.insert(f.name.clone(), f)
-    }
-
-    pub fn get(&self, name: &str) -> Option<&ExternalFn> {
-        self.fns.get(name)
-    }
-
-    pub fn len(&self) -> usize {
-        self.fns.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.fns.is_empty()
-    }
-
-    /// Evaluate a registered function by name on typed arguments.
-    pub fn eval(&self, name: &str, args: &[Value]) -> Result<Value, ExtFnError> {
-        let f = self
-            .fns
-            .get(name)
-            .ok_or_else(|| ExtFnError::NotFound(name.to_string()))?;
-        eval(f, args, self.timeout)
-    }
-}
 
 /// Evaluate one descriptor on typed arguments with an explicit timeout.
 ///
@@ -165,14 +107,9 @@ pub fn eval(f: &ExternalFn, args: &[Value], timeout: Duration) -> Result<Value, 
     }
 }
 
-/// Errors from resolving or evaluating an external function. The engine will
-/// convert these to a `Value::Error` at the call site (see [`error_value`]);
-/// this API returns `Result` so the caller decides.
+/// Errors from evaluating an external function.
 #[derive(Debug, thiserror::Error)]
 pub enum ExtFnError {
-    #[error("external function not found: {0}")]
-    NotFound(String),
-
     #[error("function {name}: expected {expected} argument(s), got {got}")]
     ArityMismatch {
         name: String,
@@ -219,37 +156,6 @@ mod tests {
             return_type: ValueType::Number,
             pure: true,
         }
-    }
-
-    #[test]
-    fn registry_roundtrip() {
-        let mut reg = Registry::new();
-        assert_eq!(reg.timeout(), Duration::from_secs(5));
-        assert_eq!(
-            Registry::new()
-                .with_timeout(Duration::from_millis(7))
-                .timeout(),
-            Duration::from_millis(7)
-        );
-        assert!(reg.is_empty());
-        assert!(reg.register(add_fn()).is_none());
-        assert_eq!(reg.len(), 1);
-        let got = reg.get("add").expect("registered");
-        assert_eq!(got.arity(), 2);
-        assert_eq!(got.return_type, ValueType::Number);
-        assert!(got.pure);
-        // Re-register returns the previous descriptor.
-        assert!(reg.register(add_fn()).is_some());
-        assert!(reg.get("missing").is_none());
-    }
-
-    #[test]
-    fn not_found() {
-        let reg = Registry::new();
-        assert!(matches!(
-            reg.eval("nope", &[]),
-            Err(ExtFnError::NotFound(_))
-        ));
     }
 
     #[test]
@@ -308,11 +214,8 @@ mod tests {
             println!("skipped: python3 not found");
             return;
         }
-        let mut reg = Registry::new().with_timeout(Duration::from_secs(2));
-        reg.register(add_fn());
-        let out = reg
-            .eval("add", &[Value::Number(2.0), Value::Number(3.0)])
-            .expect("eval");
+        let args = [Value::Number(2.0), Value::Number(3.0)];
+        let out = eval(&add_fn(), &args, Duration::from_secs(2)).expect("eval");
         assert_eq!(out, Value::Number(5.0));
     }
 
