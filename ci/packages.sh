@@ -64,9 +64,16 @@ bin)
 		  - { src: $src/README.md, dst: /usr/share/doc/improv/README.md }
 		# improv bundles DuckDB's C++ and links libstdc++.so.6. It needs at most
 		# GLIBCXX_3.4.25 (ci/glibc-floor.sh), which is GCC 8's.
+		# improv-gui opens the X11 and OpenGL libraries at run time, so no
+		# tool sees them. Recommended, not required: apt and dnf install them,
+		# and a server without a display can leave them out.
 		overrides:
-		  deb: { depends: [ "libc6 (>= $libc)", "libstdc++6 (>= 8)" ] }
-		  rpm: { depends: [ "glibc >= $libc", "libstdc++" ] }
+		  deb:
+		    depends: [ "libc6 (>= $libc)", "libstdc++6 (>= 8)" ]
+		    recommends: [ libxkbcommon-x11-0, libgl1, libegl1, libxcursor1, libxi6 ]
+		  rpm:
+		    depends: [ "glibc >= $libc", "libstdc++" ]
+		    recommends: [ libxkbcommon-x11, mesa-libGL, mesa-libEGL, mesa-dri-drivers, libXcursor, libXi ]
 	EOF
 	;;
 pg)

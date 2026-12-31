@@ -13,6 +13,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   and in DuckDB's `improv_calc`. On a bound table this also refused some
   edits as conflicts that were not. `serde_json` now reads doubles exactly
   (`float_roundtrip`).
+- **`improv-gui` from the `.deb` or `.rpm` starts on a minimal system.** The
+  packages did not name the X11 and OpenGL libraries it opens at run time, so
+  without a full desktop it stopped with `libXcursor.so.1: cannot open shared
+  object file`. They now recommend them, and `apt` and `dnf` install them.
 - **The release archives and Linux packages no longer carry `improv-cosmic`'s
   man page and completions.** The program itself is not in them; it is built
   from source.

@@ -101,7 +101,8 @@ cargo build --release      # target/release/{improv,improv-tui,improv-gui,improv
 ```
 
 The GUI needs the usual Wayland/X11/OpenGL runtime libraries
-(`libxkbcommon-x11-0 libgl1 libegl1` on Debian/Ubuntu). With
+(`libxkbcommon-x11-0 libgl1 libegl1 libxcursor1 libxi6` on Debian/Ubuntu;
+the `.deb` and `.rpm` recommend them, so `apt` and `dnf` install them). With
 [Nix](https://nixos.org), `nix develop` provides the toolchain, those
 libraries and the dev tools. External functions need `python3` and, on
 Linux, `bubblewrap` for the sandbox.

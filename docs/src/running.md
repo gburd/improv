@@ -20,7 +20,7 @@ not start. (0.12.0's own Linux artifacts need glibc 2.39, and pg_improv
 
 | Package | Install |
 | --- | --- |
-| `improv_X.Y.Z-1_amd64.deb`, `improv-X.Y.Z-1.x86_64.rpm` | `sudo apt install ./improv_*.deb` or `sudo dnf install ./improv-*.rpm`: the four binaries in `/usr/bin`, man pages, bash/zsh/fish completions |
+| `improv_X.Y.Z-1_amd64.deb`, `improv-X.Y.Z-1.x86_64.rpm` | `sudo apt install ./improv_*.deb` or `sudo dnf install ./improv-*.rpm`: the four binaries in `/usr/bin`, man pages, bash/zsh/fish completions. They recommend the X11 and OpenGL libraries `improv-gui` needs; on a server, `apt install --no-install-recommends` or `dnf install --setopt=install_weak_deps=False` leaves those out |
 | `postgresql-N-improv_X.Y.Z-1_amd64.deb` | pg_improv for PostgreSQL N (15–18) from apt.postgresql.org, in its paths |
 | `postgresqlN-improv-X.Y.Z-1.x86_64.rpm` | the same for yum.postgresql.org's `postgresqlN-server` (`/usr/pgsql-N`) |
 | `improv-X.Y.Z-x64.msi`, `improv-X.Y.Z-arm64.msi` | the Windows installer, for x64 and Arm PCs; see [Windows](#windows) |
@@ -77,7 +77,7 @@ cargo build --workspace --release
 
 # Or plain Debian/Ubuntu (what the EC2 dev box used):
 sudo apt-get install -y build-essential pkg-config libssl-dev libsqlite3-dev \
-  libxkbcommon-x11-0 libgl1 libegl1 libgl1-mesa-dri python3 bubblewrap
+  libxkbcommon-x11-0 libgl1 libegl1 libgl1-mesa-dri libxcursor1 libxi6 python3 bubblewrap
 curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.97.0   # MSRV; any newer stable works
 cargo build --workspace --release
 ```

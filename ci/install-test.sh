@@ -16,8 +16,11 @@
 # on debian:13 and rockylinux:9 (PGDG ships it for EL9+ only).
 #
 # improv: --version, a model built and evaluated with the CLI, improv-tui
-# --version, improv-server --help, improv-gui --version (it parses its
-# arguments before it needs a display). pg_improv: initdb, start, CREATE
+# --version, improv-server --help, improv-gui --version, and improv-gui with
+# the model on an X server, still running after 10 seconds: it exits at once
+# when a library it opens at run time is missing. The X server (Xvfb) runs in
+# a container of its own, because installing it beside the package would
+# bring some of those libraries. pg_improv: initdb, start, CREATE
 # EXTENSION, a model over a table, recalc, its result read back. Both
 # formats carry the same pg_improv .so (built on EL8, or EL9 for PG 19, by
 # ci/pg_improv-dist.sh), so this also proves it loads into Debian's and
@@ -46,6 +49,9 @@ if [ "${1:-}" = --check ]; then
 		test "$(improv-tui --version)" = "improv-tui $ver"
 		improv-server --help >/dev/null
 		test "$(improv-gui --version)" = "improv-gui $ver"
+		rc=0
+		DISPLAY=:7 LIBGL_ALWAYS_SOFTWARE=1 timeout 10 improv-gui "$m" >"$d/gui.log" 2>&1 || rc=$?
+		[ $rc = 124 ] || { echo "improv-gui exited ($rc): $(cat "$d/gui.log")" >&2; exit 1; }
 		echo "ok: improv $ver on $os, $(ldd --version | head -1)"
 		;;
 	pg)
@@ -96,19 +102,30 @@ image() {
 	*) echo "docker.io/library/$1" ;;
 	esac
 }
-apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq --no-install-recommends'
+apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq'
 check="bash /ci/install-test.sh --check"
+x11=$(mktemp -d) xvfb=""
+trap '[ -z "$xvfb" ] || podman rm -f "$xvfb" >/dev/null; find "$x11" -delete' EXIT
+case " ${tests[*]}" in
+*" deb:"* | *" rpm:"*)
+	xvfb=$(podman run -d -v "$x11:/tmp/.X11-unix" docker.io/library/debian:13 \
+		bash -c "$apt --no-install-recommends xvfb >/dev/null && exec Xvfb :7 -screen 0 1280x800x24 -ac")
+	for _ in $(seq 120); do [ -S "$x11/X7" ] && break; sleep 1; done
+	[ -S "$x11/X7" ] || { podman logs "$xvfb" >&2; echo "install-test: Xvfb did not start" >&2; exit 1; }
+	;;
+esac
 fail=0
 for t in "${tests[@]}"; do
 	kind=${t%%:*} rest=${t#*:}
 	case $kind in
+	# With their recommended packages, as apt and dnf install them.
 	deb) img=$rest script="$apt /pkg/improv_${ver}-1_amd64.deb >/dev/null; $check improv $ver" ;;
 	rpm) img=$rest script="dnf -q -y install /pkg/improv-${ver}-1.x86_64.rpm >/dev/null; $check improv $ver" ;;
 	pg-deb)
 		pg=${rest##*:} img=${rest%:*}
-		script="$apt postgresql-common ca-certificates gnupg >/dev/null
+		script="$apt --no-install-recommends postgresql-common ca-certificates gnupg >/dev/null
 			/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
-			$apt postgresql-$pg /pkg/postgresql-${pg}-improv_${ver}-1_amd64.deb >/dev/null
+			$apt --no-install-recommends postgresql-$pg /pkg/postgresql-${pg}-improv_${ver}-1_amd64.deb >/dev/null
 			su postgres -s /bin/bash -c '$check pg $ver /usr/lib/postgresql/$pg/bin'"
 		;;
 	pg-rpm)
@@ -122,7 +139,7 @@ for t in "${tests[@]}"; do
 	*) echo "install-test: unknown test $t" >&2; exit 2 ;;
 	esac
 	echo "== $t"
-	podman run --rm -v "$pkg:/pkg:ro" -v "$ci:/ci:ro" "$(image "$img")" bash -c "set -euo pipefail; $script" ||
+	podman run --rm -v "$pkg:/pkg:ro" -v "$ci:/ci:ro" -v "$x11:/tmp/.X11-unix" "$(image "$img")" bash -c "set -euo pipefail; $script" ||
 		{ echo "FAIL: $t"; fail=1; }
 done
 exit $fail
