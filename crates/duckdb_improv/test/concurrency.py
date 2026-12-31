@@ -11,6 +11,7 @@ test's own comment.
 
 Usage: python3 test/concurrency.py build/release/improv.duckdb_extension
 (needs the duckdb Python package: 1.5.6, or a 2.0 dev build)."""
+import collections
 import os
 import sys
 import tempfile
@@ -80,6 +81,40 @@ other.execute("CREATE TABLE f AS SELECT 0 AS k, 222 AS v")
 one = MODEL.format(m=1)
 check("second database", other.execute("SELECT value FROM improv('f', ?)", [one]).fetchall(), [(222.0,)])
 check("first database", len(con.execute("SELECT value FROM improv('f', ?)", [one]).fetchall()), 7)
+
+# All of improv()'s reads see one version of the table. A writer keeps a = b,
+# and keeps adding items, so a Diff other than 0 mixes two versions and an
+# item in one read but not in another is an error.
+con.execute("CREATE TABLE w AS SELECT i AS k, 0::DOUBLE AS a, 0::DOUBLE AS b FROM range(2000) t(i)")
+done, commits = threading.Event(), 0
+
+
+def write():
+    global commits
+    cur = con.cursor()
+    while not done.is_set():
+        n = commits + 1
+        cur.execute(f"BEGIN; UPDATE w SET a = {n}, b = {n}; INSERT INTO w VALUES ({2000 + n}, {n}, {n}); COMMIT")
+        commits = n
+
+
+writer = threading.Thread(target=write)
+writer.start()
+seen = collections.Counter()
+for _ in range(50):
+    try:
+        wrong = con.execute("""SELECT count(*) FROM improv('w', 'category K = k
+input A = a
+input B = b
+Diff = A - B') WHERE value <> 0""").fetchone()[0]
+        seen["mixed versions" if wrong else "one version"] += 1
+    except duckdb.Error as e:
+        seen[str(e)[:60]] += 1
+done.set()
+writer.join()
+check("improv() while another session writes", dict(seen), {"one version": 50})
+if commits < 10:
+    errors.append(f"the writer committed only {commits} times")
 
 print("\n".join(errors) or f"concurrency OK: {THREADS} threads x {ROUNDS} rounds (duckdb {duckdb.__version__})")
 sys.exit(1 if errors else 0)

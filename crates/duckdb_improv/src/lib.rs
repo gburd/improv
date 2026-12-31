@@ -381,7 +381,10 @@ struct ModelBind {
 /// chunk's rows from them, so no row is materialized beyond its chunk.
 fn evaluate(pool: &Pool, source: &str, model: &str) -> Result<(dm::Spec, dm::Cells), BoxErr> {
     let spec = dm::parse_spec(model)?;
-    let c = pool.lease();
+    let lease = pool.lease();
+    // One transaction, so every read below sees the same version of the
+    // source. Dropping it rolls back.
+    let c = lease.unchecked_transaction()?;
     let columns = query(&c, &dm::describe_sql(source), |r| {
         Ok(dm::Column {
             name: r.get(0)?,
@@ -411,6 +414,7 @@ fn evaluate(pool: &Pool, source: &str, model: &str) -> Result<(dm::Spec, dm::Cel
         })?);
     }
     drop(c);
+    drop(lease);
     let cells = dm::cells(&spec, &bound, &items, facts)?;
     Ok((spec, cells))
 }

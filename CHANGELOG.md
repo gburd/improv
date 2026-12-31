@@ -421,6 +421,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   DuckDB CLI, two `:memory:` databases), `improv()` in the second one read
   the first one's tables: another table's numbers, or "table does not
   exist".  Each database now has its own connections.
+- **DuckDB: `improv()` reads one version of its source.** It reads the
+  columns, each category's items and each input with separate queries, and
+  while another session was writing, those could see different versions of
+  the table: revenue from the old price and the new quantity, or a query
+  that failed with "index out of bounds" for an item just inserted.  They
+  now run in one transaction.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
