@@ -1562,8 +1562,12 @@ impl ImprovMobileEngine {
             format: None,
         });
 
-        // Verify acyclicity and rebuild differential dataflow engine
-        if let Err(e) = state.rebuild_engine() {
+        // The formulas that read it take its new shape; then build the engine.
+        let shaped = improv_engine::compiler::reshape(&mut state.model, measure_id);
+        if let Err(e) = shaped
+            .map_err(ImprovFfiError::Message)
+            .and_then(|()| state.rebuild_engine())
+        {
             state.model = previous_model;
             let _ = state.rebuild_engine();
             return Err(e);
@@ -3063,6 +3067,26 @@ mod tests {
             .unwrap();
         assert_eq!(entry.id, before);
         assert_eq!(entry.measure_name, "Margin");
+    }
+
+    #[test]
+    fn readers_of_a_redefined_formula_take_its_new_shape() {
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
+        // Margin reads Revenue and COGS, which vary by three categories.
+        for f in ["COGS = 1", "Revenue = 5"] {
+            eng.upsert_formula(f.to_string()).unwrap();
+        }
+        let texts = || -> Vec<(String, String)> {
+            let cells = eng.get_viewport(0, 24, 0, 3).cells;
+            (cells.into_iter().map(|c| (c.measure_name, c.formatted))).collect()
+        };
+        let shown = texts();
+        let mut margin = shown.iter().filter(|c| c.0 == "Margin");
+        assert!(margin.all(|c| c.1 == "4"), "{shown:?}");
+        // One that would break it is refused, and changes nothing.
+        let refused = eng.upsert_formula("Revenue = Price > 1".to_string());
+        assert!(refused.unwrap_err().to_string().starts_with("Margin: "));
+        assert_eq!(texts(), shown);
     }
 
     // ---- EngineState internals ----

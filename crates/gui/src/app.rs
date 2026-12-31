@@ -12,7 +12,6 @@
 //! changes — a formula edit or a new derived measure. Plain cell-value edits go
 //! through `engine.set` incrementally.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::{mpsc, Arc};
@@ -21,6 +20,7 @@ use improv_core_model::{
     parser, CanvasRect, CategoryId, Expr, Filter, ItemId, MatrixPlacement, Measure, MeasureId,
     MeasureKind, Model, Name, NumberFormat, ParseError, Value, ValueType, View, ViewId,
 };
+use improv_engine::compiler::reshape;
 use improv_engine::session::{Engine, Snapshot};
 use improv_engine::{encode_coord, CellValue, CoordKey};
 use improv_nl_formula::{describe_formula, parse_nl_formula, NlContext};
@@ -2857,7 +2857,7 @@ impl ImprovApp {
                 // Copy the model and let go of it first, so an edit meanwhile
                 // need not copy it on the UI thread; free the old engine
                 // here, not there.
-                let owned = engine_model(&model).into_owned();
+                let owned = Model::clone(&model);
                 drop(model);
                 drop(old);
                 let _ = tx.send(try_build_engine(&owned));
@@ -3116,7 +3116,12 @@ impl ImprovApp {
         // build (cycle, type/dimension error), which would otherwise leave the
         // app with a saved-but-broken model and a dead engine.
         let mut candidate = structure_of(self.model_mut());
-        redefine(&mut candidate, measure, formula)
+        candidate
+            .measures
+            .get_mut(&measure)
+            .ok_or_else(|| format!("no measure with id {}", measure.0))?
+            .kind = MeasureKind::Derived(formula);
+        reshape(&mut candidate, measure)
             .and_then(|()| self.publish_structure(candidate))
             .inspect_err(|e| {
                 self.formula_error = formula_fault(&self.model, text, e);
@@ -3131,7 +3136,7 @@ impl ImprovApp {
         self.model
             .measures
             .get(&measure)
-            .is_some_and(|m| !formula_disabled(m))
+            .is_some_and(|m| !m.formula_disabled())
     }
 
     /// Enable or disable `measure`'s formula — the reference's per-formula
@@ -3154,7 +3159,7 @@ impl ImprovApp {
         // Nothing to toggle: an input measure has no formula, and a formula
         // already in the requested state needs no rebuild (and must not become
         // a spurious undo point).
-        if !m.is_derived() || !formula_disabled(m) == enabled {
+        if !m.is_derived() || !m.formula_disabled() == enabled {
             return Ok(());
         }
         let mut candidate = structure_of(self.model_mut());
@@ -3165,6 +3170,10 @@ impl ImprovApp {
         // Preserve the user's own description text across the toggle.
         let (_, user) = split_marker(m.description.as_deref());
         m.description = join_marker(!enabled, user);
+        if enabled {
+            // What it reads may have changed while it was off.
+            reshape(&mut candidate, measure)?;
+        }
         self.publish_structure(candidate)
     }
 
@@ -3198,7 +3207,7 @@ impl ImprovApp {
                     measure: id,
                     target: m.name.0.clone(),
                     text,
-                    enabled: !formula_disabled(m),
+                    enabled: !m.formula_disabled(),
                     error: self.formula_row_error(id, f),
                 })
             })
@@ -4659,10 +4668,9 @@ fn build_engine(model: &Model) -> (Option<Engine>, Snapshot) {
 /// A user-written description is preserved verbatim after the marker; see
 /// [`split_marker`] / [`join_marker`].
 ///
-/// The engine honors it via [`engine_model`], which flattens disabled measures
-/// to `Input` in the model handed to `Engine::new`, so `derived_build_order`
-/// stops traversing them and every dependent recomputes *without* them — which
-/// is exactly what clearing the checkmark means.
+/// The engine applies it ([`Measure::formula_disabled`]): such a measure
+/// computes nothing, and every dependent recomputes *without* it, which is what
+/// clearing the checkmark means.
 ///
 /// ponytail: a reserved prefix in `description` is a sidecar in a user-visible
 /// field (the CLI prints descriptions), and it is what a GUI-only change can
@@ -4670,8 +4678,8 @@ fn build_engine(model: &Model) -> (Option<Engine>, Snapshot) {
 /// `:measure/enabled` store attribute (serde/schema default true, so existing
 /// databases keep loading) as soon as `core_model`/`storage_mentat` can be
 /// touched in the same change; [`split_marker`], [`join_marker`] and
-/// [`formula_disabled`] are the only three places that would move.
-const DISABLED_MARKER: &str = "[improv:formula-disabled]";
+/// [`Measure::formula_disabled`] are the only three places that would move.
+const DISABLED_MARKER: &str = improv_core_model::FORMULA_DISABLED;
 
 /// Separator between the marker and the user's own description text.
 ///
@@ -4710,123 +4718,11 @@ fn join_marker(disabled: bool, user: Option<&str>) -> Option<String> {
     }
 }
 
-/// Whether `m`'s formula is disabled (see [`DISABLED_MARKER`]). Always false
-/// for an input measure, which has no formula to disable.
-fn formula_disabled(m: &Measure) -> bool {
-    m.is_derived() && split_marker(m.description.as_deref()).0
-}
-
-/// `model` as the ENGINE must see it: every measure whose formula is disabled
-/// flattened to `MeasureKind::Input`, keeping its (still-stored) formula out of
-/// the dataflow entirely.
-///
-/// This is the single point that makes disabling real rather than cosmetic. A
-/// flattened measure leaves `derived_build_order`, so it computes nothing (its
-/// cells go blank) *and* every dependent recomputes against its absence instead
-/// of through it.
-///
-/// Borrows when nothing is disabled — the overwhelmingly common case — so the
-/// projection costs nothing on models that never touch the feature.
-fn engine_model(model: &Model) -> Cow<'_, Model> {
-    if !model.measures.values().any(formula_disabled) {
-        return Cow::Borrowed(model);
-    }
-    let mut out = model.clone();
-    for m in out.measures.values_mut() {
-        if formula_disabled(m) {
-            m.kind = MeasureKind::Input;
-        }
-    }
-    Cow::Owned(out)
-}
-
-/// Build a live engine over every *enabled* derived measure in `model`,
-/// propagating a build failure (cycle, type/dimension error) instead of
-/// swallowing it. A measure whose formula is disabled ([`DISABLED_MARKER`]) is
-/// excluded, via [`engine_model`].
-///
-/// `Ok(None)` (no engine, successfully) when nothing is left to compute — a
-/// model with no derived measures, or one whose formulas are all disabled.
 /// Whether `model`'s formulas build an engine, checked over its structure
 /// alone: the full build's compile, cycle and FIXPOINT checks, in
 /// milliseconds where the cells take seconds (H3).
 fn check_engine(model: &mut Model) -> Result<(), String> {
     try_build_engine(&structure_of(model)).map(drop)
-}
-
-/// Make `formula` the definition of `measure`, with the type and categories it
-/// computes, and reshape the formulas that read it.
-fn redefine(
-    model: &mut Model,
-    measure: MeasureId,
-    formula: improv_core_model::Formula,
-) -> Result<(), String> {
-    let m = model
-        .measures
-        .get_mut(&measure)
-        .ok_or_else(|| format!("no measure with id {}", measure.0))?;
-    m.kind = MeasureKind::Derived(formula);
-    reshape(model, measure).map_err(|e| e.to_string())?;
-    reshape_dependents(model, measure)
-}
-
-/// Give derived measure `id` the type and categories its formula computes.
-/// The same categories keep their order (the default axes). Whether it
-/// changed. A disabled formula that does not compile keeps its shape: the
-/// engine leaves it out, so it stops no other edit.
-fn reshape(
-    model: &mut Model,
-    id: MeasureId,
-) -> Result<bool, improv_engine::compiler::CompileError> {
-    let Some(m) = model.measures.get(&id) else {
-        return Ok(false);
-    };
-    let MeasureKind::Derived(f) = &m.kind else {
-        return Ok(false);
-    };
-    let (value_type, cats) = match improv_engine::compiler::derived_shape(model, id, &m.name.0, f) {
-        Err(_) if formula_disabled(m) => return Ok(false),
-        shape => shape?,
-    };
-    let Some(m) = model.measures.get_mut(&id) else {
-        return Ok(false);
-    };
-    let same = cats.len() == m.categories.len() && cats.iter().all(|c| m.categories.contains(c));
-    let changed = !same || m.value_type != value_type;
-    if !same {
-        m.categories = cats;
-    }
-    m.value_type = value_type;
-    Ok(changed)
-}
-
-/// Give each formula that reads `changed` (directly or not) the type and
-/// categories it now has, as [`ImprovApp::add_derived_measure`] gave them,
-/// after `changed` got others. A formula that no longer compiles is the
-/// error, named.
-fn reshape_dependents(model: &mut Model, changed: MeasureId) -> Result<(), String> {
-    let mut ids: Vec<MeasureId> = model
-        .measures
-        .values()
-        .filter(|m| m.is_derived() && m.id != changed)
-        .filter(|m| model.measure_dependency_closure(&[m.id]).contains(&changed))
-        .map(|m| m.id)
-        .collect();
-    ids.sort_by_key(|m| m.0);
-    // A formula reads the shapes of others: as many passes as formulas settle it.
-    for _ in 0..=ids.len() {
-        let mut moved = false;
-        for &id in &ids {
-            moved |= reshape(model, id).map_err(|e| {
-                let name = model.measures.get(&id).map_or("", |m| &m.name.0);
-                format!("{name}: {e}")
-            })?;
-        }
-        if !moved {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// `model` without its input cells: what a structural change edits, and
@@ -4916,18 +4812,23 @@ fn drop_off_thread<T: Send + 'static>(x: T) {
         .spawn(move || drop(x));
 }
 
+/// Build a live engine over every *enabled* derived measure in `model`,
+/// propagating a build failure (cycle, type/dimension error) instead of
+/// swallowing it.
+///
+/// `Ok(None)` (no engine, successfully) when nothing is left to compute: a
+/// model with no derived measures, or one whose formulas are all disabled.
 fn try_build_engine(model: &Model) -> Result<(Option<Engine>, Snapshot), String> {
-    let model = engine_model(model);
     let derived: Vec<MeasureId> = model
         .measures
         .values()
-        .filter(|m| m.is_derived())
+        .filter(|m| m.is_derived() && !m.formula_disabled())
         .map(|m| m.id)
         .collect();
     if derived.is_empty() {
         return Ok((None, Snapshot::default()));
     }
-    let (e, snap) = Engine::new(&model, &derived).map_err(|e| e.to_string())?;
+    let (e, snap) = Engine::new(model, &derived).map_err(|e| e.to_string())?;
     Ok((Some(e), snap))
 }
 
@@ -5689,7 +5590,7 @@ impl ImprovApp {
         if let Some(m) = c.measures.get_mut(&id) {
             m.categories = cats;
         }
-        reshape_dependents(&mut c, id)?;
+        reshape(&mut c, id)?;
         self.publish(c)?;
         self.after_history_restore();
         Ok(match dropped {
@@ -18974,7 +18875,7 @@ mod tests {
         let at = egui::pos2(num.left() - 12.0 - 12.0 - 8.0, num.center().y);
         desk.click(&mut app, at);
         assert_eq!(app.status, "formula Revenue disabled");
-        assert!(formula_disabled(&app.model.measures[&MeasureId(102)]));
+        assert!(app.model.measures[&MeasureId(102)].formula_disabled());
         desk.time += 1.0;
         desk.click(&mut app, at);
         assert_eq!(app.status, "formula Revenue enabled");

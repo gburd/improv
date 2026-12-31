@@ -512,7 +512,7 @@ fn cmd_add_derived(db: &str, id: u32, name: &str, formula_text: &str) -> Result<
     // aggregation drops the categories it reduces).
     let (value_type, cats) = improv_engine::compiler::derived_shape(&model, id, name, &formula)
         .map_err(|e| e.to_string())?;
-    model.add_measure(Measure {
+    let derived = Measure {
         id,
         name: Name(name.to_string()),
         value_type,
@@ -520,7 +520,8 @@ fn cmd_add_derived(db: &str, id: u32, name: &str, formula_text: &str) -> Result<
         kind: MeasureKind::Derived(formula),
         description: None,
         format: None,
-    });
+    };
+    add_shaped(&mut model, derived)?;
     check_acyclic(&model)?;
     save_structure(&mut store, &model)?;
     println!("added derived measure {} '{name}'", id.0);
@@ -557,7 +558,7 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
             let (value_type, cats) =
                 improv_engine::compiler::derived_shape(&model, id, &ft.target.0, &ft.formula)
                     .map_err(|e| e.to_string())?;
-            model.add_measure(Measure {
+            let derived = Measure {
                 id,
                 name: ft.target.clone(),
                 value_type,
@@ -565,7 +566,8 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
                 kind: MeasureKind::Derived(ft.formula),
                 description: None,
                 format: None,
-            });
+            };
+            add_shaped(&mut model, derived)?;
             format!("defined derived measure {} '{}'", id.0, ft.target.0)
         }
         Definition::Call { target, func, args } => {
@@ -645,6 +647,20 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
     save_structure(&mut store, &model)?;
     println!("{done}");
     Ok(())
+}
+
+/// Add derived measure `m`, or replace it, and give the formulas that read it
+/// the shapes they now have. Refuse one that breaks a formula that worked.
+fn add_shaped(model: &mut Model, m: Measure) -> Result<(), String> {
+    let id = m.id;
+    let broken = broken_formulas(model);
+    model.add_measure(m);
+    // A loop is `check_acyclic`'s to name, a broken formula the next line's.
+    let _ = improv_engine::compiler::reshape(model, id);
+    match newly_broken(model, &broken) {
+        Some((id, why)) => Err(format!("{}: {why}", model.measures[&id].name)),
+        None => Ok(()),
+    }
 }
 
 /// Refuse to save formulas that depend on each other in a loop: the engine
@@ -1252,9 +1268,10 @@ fn cmd_eval(db: &str, measure: &str, scenario: Option<&str>) -> Result<(), Strin
     let name = m.name.to_string();
 
     let out = improv_engine::dataflow::evaluate(&model, &[mid]).map_err(|e| e.to_string())?;
-    let cells = out
-        .get(&mid)
-        .ok_or_else(|| "engine produced no result for this measure".to_string())?;
+    let cells = out.get(&mid).ok_or_else(|| match m.formula_disabled() {
+        true => format!("the formula of {name} is switched off, so it has no cells"),
+        false => "engine produced no result for this measure".to_string(),
+    })?;
 
     // Render each coordinate key (Vec<(cat_id, item_id)>) with readable names,
     // and each value via CellValue's Display (number / bool / text / #ERR).
@@ -1306,10 +1323,9 @@ fn import(db: &str, run: impl Fn(&mut Model) -> Result<usize, String>) -> Result
     let mut model = store.load_model().map_err(|e| e.to_string())?;
     // An import may give a measure another type or other categories. A formula
     // that did not build before is no reason to refuse one: it may mend it.
-    let broken: Vec<MeasureId> = broken_formulas(&model).iter().map(|b| b.0).collect();
+    let broken = broken_formulas(&model);
     let n = run(&mut model)?;
-    if let Some((id, why)) = (broken_formulas(&model).into_iter()).find(|b| !broken.contains(&b.0))
-    {
+    if let Some((id, why)) = newly_broken(&model, &broken) {
         let name = &model.measures[&id].name;
         return Err(format!(
             "nothing imported: it would break the formula of {name}: {why}"
@@ -1331,6 +1347,12 @@ fn broken_formulas(model: &Model) -> Vec<(MeasureId, String)> {
             MeasureKind::Input => None,
         })
         .collect()
+}
+
+/// The first formula that does not compile and is not in `before`, and why.
+fn newly_broken(model: &Model, before: &[(MeasureId, String)]) -> Option<(MeasureId, String)> {
+    let known = |id| before.iter().any(|b| b.0 == id);
+    (broken_formulas(model).into_iter()).find(|b| !known(b.0))
 }
 
 fn cmd_import_sql(a: args::ImportSql) -> Result<(), String> {

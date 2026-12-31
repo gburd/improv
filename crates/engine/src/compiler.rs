@@ -312,7 +312,7 @@ pub fn derived_shape(
         }
     }
     let cats = Dim::of(cats).categories;
-    let mut provisional = model.clone();
+    let mut provisional = model.measures.clone();
     let existing = model.measures.get(&target).map(|m| m.value_type);
     for vt in existing.into_iter().chain([
         ValueType::Number,
@@ -320,7 +320,7 @@ pub fn derived_shape(
         ValueType::Boolean,
         ValueType::DateTime,
     ]) {
-        provisional.measures.insert(
+        provisional.insert(
             target,
             Measure {
                 id: target,
@@ -332,7 +332,10 @@ pub fn derived_shape(
                 format: None,
             },
         );
-        let pctx = CompileContext::for_model(&provisional);
+        let pctx = CompileContext {
+            measures: &provisional,
+            ..CompileContext::for_model(model)
+        };
         match compile_recurrence(&pctx, target, &formula.expr) {
             Ok(_) => return Ok((vt, cats)),
             Err(CompileError::TypeMismatch(_)) => continue,
@@ -342,6 +345,71 @@ pub fn derived_shape(
     Err(CompileError::TypeMismatch(format!(
         "{name}'s formula has no consistent type"
     )))
+}
+
+/// Give derived measure `changed` the type and categories its formula
+/// computes ([`derived_shape`]), and then each formula that reads it, directly
+/// or not. Call it after a measure's formula changed, or an input measure's
+/// categories: a measure with another shape than its formula's shows blank.
+/// Categories that stay the same keep their order (the default axes).
+///
+/// A formula that is switched off keeps its shape, so one that no longer
+/// compiles stops no edit; call this when it is switched on. The error says
+/// why `changed` does not compile, or names the first reader that does not (the
+/// others still get their shapes) or the cycle.
+pub fn reshape(
+    model: &mut improv_core_model::Model,
+    changed: MeasureId,
+) -> std::result::Result<(), String> {
+    if let Err(e) = reshape_one(model, changed) {
+        if !model.measures[&changed].formula_disabled() {
+            return Err(e.to_string());
+        }
+    }
+    let all: Vec<MeasureId> = model.measures.keys().copied().collect();
+    let order: Vec<(MeasureId, Vec<MeasureId>)> = crate::dataflow::derived_build_order(model, &all)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(id, f)| (id, f.referenced_measures()))
+        .collect();
+    // The caller may have given `changed` its shape already, so its readers
+    // are looked at whether or not it moved here.
+    let mut moved = std::collections::HashSet::from([changed]);
+    let mut broken = None;
+    for (id, reads) in order {
+        if id == changed || !reads.iter().any(|m| moved.contains(m)) {
+            continue;
+        }
+        match reshape_one(model, id) {
+            Ok(true) => {
+                moved.insert(id);
+            }
+            Ok(false) => {}
+            Err(e) => {
+                broken.get_or_insert_with(|| format!("{}: {e}", model.measures[&id].name));
+            }
+        }
+    }
+    broken.map_or(Ok(()), Err)
+}
+
+/// Give derived measure `id` its formula's shape; whether it had another.
+fn reshape_one(model: &mut improv_core_model::Model, id: MeasureId) -> Result<bool> {
+    let shape = match model.measures.get(&id).map(|m| (m, &m.kind)) {
+        Some((m, improv_core_model::MeasureKind::Derived(f))) => {
+            derived_shape(model, id, &m.name.0, f)?
+        }
+        _ => return Ok(false),
+    };
+    let (value_type, cats) = shape;
+    let m = model.measures.get_mut(&id).expect("read above");
+    let same = cats.len() == m.categories.len() && cats.iter().all(|c| m.categories.contains(c));
+    let moved = !same || m.value_type != value_type;
+    if !same {
+        m.categories = cats;
+    }
+    m.value_type = value_type;
+    Ok(moved)
 }
 
 /// `SCAN(init, x OVER T, body)` / `REDUCE`: the fold is a recurrence along
@@ -2641,5 +2709,90 @@ mod tests {
             }
             other => panic!("expected MapBinary, got {other:?}"),
         }
+    }
+
+    /// A formula's new shape reaches every formula that reads it, however far
+    /// and in one pass, and stops where nothing changes. A reader of two
+    /// measures sees both new shapes at once.
+    #[test]
+    fn reshape_reaches_every_reader() {
+        let mut m = improv_core_model::Model::new();
+        for (c, name) in [(TIME, "Time"), (PRODUCT, "Product")] {
+            m.add_category(c, name);
+            m.add_item(ItemId(c.0 * 10), c, format!("{name}1"));
+        }
+        m.add_measure(num_measure(QTY, "Quantity", vec![TIME, PRODUCT]));
+        let define = |m: &mut improv_core_model::Model, id: u32, text: &str| {
+            let name = text.split(" = ").next().unwrap();
+            let f = improv_core_model::parse_formula(m, text).unwrap();
+            let id = MeasureId(id);
+            let had = m.measures.get(&id).cloned();
+            let (value_type, categories) = match had {
+                Some(old) => (old.value_type, old.categories),
+                None => derived_shape(m, id, name, &f.formula).unwrap(),
+            };
+            m.add_measure(Measure {
+                value_type,
+                kind: MeasureKind::Derived(f.formula),
+                ..num_measure(id, name, categories)
+            });
+        };
+        // The readers have lower ids than what they read.
+        define(&mut m, 210, "Base = Quantity * 2");
+        define(&mut m, 209, "Same = Quantity + 1");
+        define(&mut m, 208, "Far = Base + 1");
+        define(&mut m, 207, "Both = COALESCE(Base, Far)");
+        define(&mut m, 206, "Down = SUM(Same OVER Time)");
+        let shape = |m: &improv_core_model::Model, id: u32| {
+            let m = &m.measures[&MeasureId(id)];
+            (m.value_type, m.categories.clone())
+        };
+        let (number, both) = (ValueType::Number, vec![TIME, PRODUCT]);
+        assert_eq!(shape(&m, 207), (number, both.clone()));
+
+        define(&mut m, 210, "Base = SUM(Quantity OVER Time)");
+        assert_eq!(shape(&m, 210), (number, both.clone()), "not yet");
+        reshape(&mut m, MeasureId(210)).unwrap();
+        for id in [210, 208, 207] {
+            assert_eq!(shape(&m, id), (number, vec![PRODUCT]), "{id}");
+        }
+        assert_eq!(shape(&m, 209), (number, both.clone()));
+        assert_eq!(shape(&m, 206), (number, vec![PRODUCT]));
+
+        // Another type: `Both` compiles only once both of its arguments have it.
+        define(&mut m, 208, "Far = Base");
+        reshape(&mut m, MeasureId(208)).unwrap();
+        define(&mut m, 210, "Base = Quantity > 60");
+        reshape(&mut m, MeasureId(210)).unwrap();
+        for id in [210, 208, 207] {
+            assert_eq!(shape(&m, id), (ValueType::Boolean, both.clone()), "{id}");
+        }
+
+        // A reader that breaks is named, and switched off it is in nobody's way.
+        define(&mut m, 208, "Far = Base + 1");
+        let e = reshape(&mut m, MeasureId(208)).unwrap_err();
+        assert!(e.contains("Add requires Number"), "{e}");
+        define(&mut m, 210, "Base = Quantity");
+        reshape(&mut m, MeasureId(210)).unwrap();
+        define(&mut m, 210, "Base = Quantity > 60");
+        let e = reshape(&mut m, MeasureId(210)).unwrap_err();
+        assert!(e.starts_with("Far: "), "{e}");
+        let far = m.measures.get_mut(&MeasureId(208)).unwrap();
+        far.description = Some(improv_core_model::FORMULA_DISABLED.into());
+        define(&mut m, 207, "Both = Base");
+        reshape(&mut m, MeasureId(207)).unwrap();
+        reshape(&mut m, MeasureId(210)).unwrap();
+
+        // An input's new categories.
+        m.measures.get_mut(&QTY).unwrap().categories = vec![PRODUCT];
+        reshape(&mut m, QTY).unwrap();
+        assert_eq!(shape(&m, 210), (ValueType::Boolean, vec![PRODUCT]));
+        assert_eq!(shape(&m, 209), (number, vec![PRODUCT]));
+
+        // A cycle is an error, not a loop.
+        define(&mut m, 209, "Same = Quantity > 1");
+        let f = improv_core_model::parse_formula(&m, "Quantity = Same").unwrap();
+        m.measures.get_mut(&QTY).unwrap().kind = MeasureKind::Derived(f.formula);
+        assert!(reshape(&mut m, QTY).unwrap_err().contains("Quantity"));
     }
 }

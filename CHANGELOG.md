@@ -182,9 +182,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   to `SUM(Quantity OVER Time)`, or to a formula that computes true and
   false, kept the measure's old categories and type, so its cells were
   computed but every one of them showed empty, and the model was saved that
-  way. The measure now takes the shape its formula has, as in the TUI and
-  the server, and so do the formulas that read it; a change that would break
-  one of those is refused with the reason. A measure saved blank by an
+  way. The same happened one step on, to the formulas that read the edited
+  one, in every program: the GUIs, the TUI, the CLI's `define` and
+  `add-derived`, the server and the Android app. The measure and its readers
+  now take the shapes their formulas have, and a change that would break a
+  reader is refused with its name and the reason. A measure saved blank by an
   earlier version shows again once its formula is entered again (press Enter
   on it).
 - **Double-clicking a formatted cell no longer changes its value.** In

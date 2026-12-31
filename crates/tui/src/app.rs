@@ -1369,17 +1369,10 @@ impl App {
             .measures
             .get_mut(&id)
             .ok_or("the measure no longer exists")?;
-        let (value_type, categories) =
-            improv_engine::compiler::derived_shape(&self.model, id, &m.name.0, &formula)
-                .map_err(|e| e.to_string())?;
-        // The same categories keep their order (the default axes).
-        let reshaped = m.categories.len() != categories.len()
-            || !categories.iter().all(|c| m.categories.contains(c));
-        if reshaped {
-            m.categories = categories;
-        }
-        m.value_type = value_type;
+        let before = m.categories.clone();
         m.kind = MeasureKind::Derived(formula);
+        self.reshape(&mut candidate, id)?;
+        let reshaped = candidate.measures[&id].categories != before;
         self.commit_model(candidate, Some(id))?;
         if reshaped {
             self.relayout(Some(id));
@@ -1387,6 +1380,18 @@ impl App {
             self.reselect();
         }
         Ok(())
+    }
+
+    /// Give `id` and the formulas that read it the shapes they have in
+    /// `candidate`. In a model that already had a broken formula, one that
+    /// does not compile is left to [`Self::commit_model`], which knows whether
+    /// it was broken before.
+    fn reshape(&self, candidate: &mut Model, id: MeasureId) -> Result<(), String> {
+        let shaped = improv_engine::compiler::reshape(candidate, id);
+        if self.broken.is_some() {
+            return Ok(());
+        }
+        shaped
     }
 
     /// Commit the `define>` line, as `improv define` takes it. A parse error
@@ -1465,6 +1470,7 @@ impl App {
                     description: None,
                     format: None,
                 });
+                self.reshape(&mut model, id)?;
                 (Some(id), msg)
             }
             Definition::Lambda(lt) => {
@@ -3062,6 +3068,37 @@ pub(crate) mod tests {
         app.begin_edit();
         assert!(app.edit.is_some());
         assert!(!app.editing_formula());
+    }
+
+    /// The formulas that read an edited one take its new categories with it,
+    /// from either edit line; one that would break refuses the edit by name.
+    #[test]
+    fn readers_of_an_edited_formula_take_its_new_shape() {
+        let mut app = App::new(revenue_model());
+        let define = |app: &mut App, text: &str| {
+            let id = app.model.measure_by_name(text.split(' ').next().unwrap());
+            let (id, input) = id.map_or((MeasureId(103), None), |m| (m.id, Some(m.is_input())));
+            let def = parser::parse_definition(&app.model, text).unwrap();
+            app.define(def, id, input)
+        };
+        define(&mut app, "Twice = Revenue * 2").unwrap();
+        assert_eq!(app.grid.display_at(0, 0), "2000");
+        view(&mut app, MeasureId(102));
+        app.begin_edit();
+        app.edit = Some("SUM(Quantity OVER Time)".into());
+        app.commit_edit();
+        assert_eq!(app.status, None);
+        let product = vec![CategoryId(2)];
+        assert_eq!(app.model.measures[&MeasureId(103)].categories, product);
+        view(&mut app, MeasureId(103));
+        assert_eq!(app.grid.display_at(0, 0), "440");
+
+        define(&mut app, "Revenue = Price * Quantity").unwrap();
+        view(&mut app, MeasureId(103));
+        assert_eq!(app.grid.display_at(0, 0), "2000");
+        let e = define(&mut app, "Revenue = Quantity > 60").unwrap_err();
+        assert!(e.starts_with("Twice: "), "{e}");
+        assert_eq!(app.grid.display_at(0, 0), "2000", "nothing changed");
     }
 
     #[test]

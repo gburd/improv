@@ -2274,6 +2274,27 @@ fn a_formula_may_not_take_another_measures_id() {
     stdout_has(&ok(&["eval", &db, "102"]), "= 140");
 }
 
+/// The formulas that read a redefined one take its new categories: they used
+/// to evaluate to nothing. One that would break is named, and nothing changes.
+#[test]
+fn readers_of_a_redefined_formula_take_its_new_shape() {
+    use improv_core_model::{CategoryId, MeasureId};
+    let (_dir, db) = model("readers");
+    ok(&["add-derived", &db, "103", "Twice", "Revenue * 2"]);
+    ok(&["define", &db, "102", "Revenue = SUM(Quantity OVER Time)"]);
+    assert_eq!(
+        load(&db).measures[&MeasureId(103)].categories,
+        [CategoryId(2)]
+    );
+    stdout_has(&ok(&["eval", &db, "103"]), "Twice[Product=WidgetA] = ");
+    let before = load(&db).measures;
+    fails_with(
+        &["add-derived", &db, "102", "Revenue", "Quantity > 1"],
+        "Twice: ",
+    );
+    assert_eq!(load(&db).measures, before);
+}
+
 /// One measure whose source is broken costs `refresh-all` that measure
 /// only: the others are refreshed and saved, and it exits 1.
 #[test]

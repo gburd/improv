@@ -69,52 +69,8 @@ pub fn with_formula(model: &Model, measure: MeasureId, f: Formula) -> Result<Mod
         .get_mut(&measure)
         .ok_or_else(|| format!("no measure {}", measure.0))?;
     m.kind = MeasureKind::Derived(f);
-    reshape(&mut s, measure).map_err(|e| e.to_string())?;
-    let mut readers: Vec<MeasureId> = s
-        .measures
-        .values()
-        .filter(|m| m.is_derived() && m.id != measure)
-        .filter(|m| s.measure_dependency_closure(&[m.id]).contains(&measure))
-        .map(|m| m.id)
-        .collect();
-    readers.sort_by_key(|m| m.0);
-    // A formula reads the shapes of others: as many passes as formulas settle it.
-    for _ in 0..=readers.len() {
-        let mut moved = false;
-        for &id in &readers {
-            moved |= reshape(&mut s, id).map_err(|e| format!("{}: {e}", s.measures[&id].name.0))?;
-        }
-        if !moved {
-            break;
-        }
-    }
+    improv_engine::compiler::reshape(&mut s, measure)?;
     Ok(s)
-}
-
-/// Give derived measure `id` the type and categories its formula computes.
-/// The same categories keep their order (the default axes). Whether it
-/// changed. (As `reshape` in `crates/gui` does.)
-fn reshape(
-    model: &mut Model,
-    id: MeasureId,
-) -> Result<bool, improv_engine::compiler::CompileError> {
-    let Some((name, f)) = model.measures.get(&id).and_then(|m| match &m.kind {
-        MeasureKind::Derived(f) => Some((&m.name.0, f)),
-        MeasureKind::Input => None,
-    }) else {
-        return Ok(false);
-    };
-    let (value_type, cats) = improv_engine::compiler::derived_shape(model, id, name, f)?;
-    let Some(m) = model.measures.get_mut(&id) else {
-        return Ok(false);
-    };
-    let same = cats.len() == m.categories.len() && cats.iter().all(|c| m.categories.contains(c));
-    let changed = !same || m.value_type != value_type;
-    if !same {
-        m.categories = cats;
-    }
-    m.value_type = value_type;
-    Ok(changed)
 }
 
 /// Everything in `model` but its input cells (a field `Model` gains goes
