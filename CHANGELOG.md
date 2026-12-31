@@ -261,6 +261,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **`improv stream` and `improv scenario` refuse a computed measure's
   cell**, as `improv set` does. They took the value, reported success, and
   stored it where the formula hides it.
+- **Item names with a comma or a space can be named** in the CLI's `--at`
+  (`--at 'Customer=Smith, J'`) and in an `improv stream` line (`Price 15
+  Region=North America`). Both were refused.
 - **One broken source no longer stops the other refreshes.** `improv
   refresh-all` saved only after the last measure, so one failing query threw
   away every refresh it had reported as done, and `serve-refresh` ended for

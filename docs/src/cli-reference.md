@@ -151,7 +151,7 @@ Usage: improv refresh-ext <db> <measure>
 
 Set an input cell.
 
-The value is parsed by the measure's type: a number, true or false, or verbatim text. --at maps category names to item names; omit it for a scalar cell. Pairs may be comma-joined (--at Time=Q1,Product=A), space-separated (--at Time=Q1 Product=A) or in repeated flags; they are merged, and a category may appear only once.
+The value is parsed by the measure's type: a number, true or false, or verbatim text. --at maps category names to item names; omit it for a scalar cell. Pairs may be comma-joined (--at Time=Q1,Product=A), space-separated (--at Time=Q1 Product=A) or in repeated flags; they are merged, and a category may appear only once. An item's name may hold a comma or spaces: quote the pair (--at 'Customer=Smith, J').
 
 ```text
 Usage: improv set [OPTIONS] <db> <measure> <value>
@@ -398,7 +398,7 @@ Usage: improv export-csv [OPTIONS] <db> <target.csv> <measure>
 
 Apply input edits from stdin and print the cells they change.
 
-One edit per line, MEASURE VALUE \[Cat=Item,...] (the measure by id or name; no coordinate for a scalar measure). Each applies to a live incremental engine, and every changed cell of a target measure prints as MEASURE Cat=Item,... = VALUE. A line that cannot be applied is reported on stderr and skipped. The edits are saved about once a second while the feed runs, and when it ends: at end of input, on Ctrl-C, or when the reader of its output closes. Another program's save in between is kept, and the edits are made again over it. Example: printf 'Price 12 Product=WidgetA\n' | improv stream m.db Revenue
+One edit per line, MEASURE VALUE \[Cat=Item,...] (the measure by id or name; no coordinate for a scalar measure; an item's name may hold spaces or a comma, and takes no quotes). Each applies to a live incremental engine, and every changed cell of a target measure prints as MEASURE Cat=Item,... = VALUE. A line that cannot be applied is reported on stderr and skipped. The edits are saved about once a second while the feed runs, and when it ends: at end of input, on Ctrl-C, or when the reader of its output closes. Another program's save in between is kept, and the edits are made again over it. Example: printf 'Price 12 Product=WidgetA\n' | improv stream m.db Revenue
 
 ```text
 Usage: improv stream <db> <target-measure>...

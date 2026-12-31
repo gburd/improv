@@ -307,22 +307,25 @@ impl Feed {
 /// The input cell a `<measure> <value> [Cat=Item,...]` line sets, and its
 /// value. The measure is an id or a name; a scalar one has no coordinate.
 fn parse_line(model: &Model, line: &str) -> Result<(CellId, Value), String> {
-    let mut parts = line.split_whitespace();
-    let measure = parts.next().ok_or("empty line")?;
-    let value = parts.next().ok_or("missing <value>")?;
-    let at = parts.next();
-    if parts.next().is_some() {
-        return Err("too many fields (expected: <measure> <value> [Cat=Item,...])".into());
+    // The rest of the line is the coordinate: an item's name may hold spaces.
+    let field = |s: &str| -> (String, String) {
+        let (first, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+        (first.into(), rest.trim_start().into())
+    };
+    let (measure, rest) = field(line);
+    let (value, at) = field(&rest);
+    if value.is_empty() {
+        return Err("missing <value>".into());
     }
 
-    let id = resolve_measure(model, measure)?;
-    let value = parse_value(value, settable(model, id)?)?;
+    let id = resolve_measure(model, &measure)?;
+    let value = parse_value(&value, settable(model, id)?)?;
     if value.as_number().is_none() {
         return Err("stream currently supports Number-valued input cells only".into());
     }
-    let at = match at {
-        Some(spec) => resolve_coord(model, id, &parse_pairs(spec)?)?,
-        None => Coordinate::new(),
+    let at = match at.as_str() {
+        "" => Coordinate::new(),
+        pairs => resolve_coord(model, id, &parse_pairs(pairs)?)?,
     };
     Ok(((id, at), value))
 }

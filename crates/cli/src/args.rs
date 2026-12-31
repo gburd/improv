@@ -167,7 +167,8 @@ pub enum Cmd {
     /// verbatim text. --at maps category names to item names; omit it for a
     /// scalar cell. Pairs may be comma-joined (--at Time=Q1,Product=A),
     /// space-separated (--at Time=Q1 Product=A) or in repeated flags; they are
-    /// merged, and a category may appear only once.
+    /// merged, and a category may appear only once. An item's name may hold a
+    /// comma or spaces: quote the pair (--at 'Customer=Smith, J').
     Set {
         #[arg(allow_hyphen_values = true, value_name = "db", help = DB)]
         db: String,
@@ -370,7 +371,8 @@ pub enum Cmd {
     /// Apply input edits from stdin and print the cells they change.
     ///
     /// One edit per line, MEASURE VALUE [Cat=Item,...] (the measure by id or
-    /// name; no coordinate for a scalar measure). Each applies to a live
+    /// name; no coordinate for a scalar measure; an item's name may hold
+    /// spaces or a comma, and takes no quotes). Each applies to a live
     /// incremental engine, and every changed cell of a target measure prints
     /// as MEASURE Cat=Item,... = VALUE. A line that cannot be applied is
     /// reported on stderr and skipped. The edits are saved about once a second

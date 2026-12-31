@@ -1495,13 +1495,22 @@ fn parse_at_flag(rest: &[String]) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// The pairs of `Cat=Item,Cat=Item,...`. An item's name may hold a comma: a
+/// part with no `=` goes on with the item before it.
 fn parse_pairs(spec: &str) -> Result<Vec<(String, String)>, String> {
-    let mut out = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for part in spec.split(',') {
-        let (cat, item) = part
-            .split_once('=')
-            .ok_or_else(|| format!("--at pair must be Cat=Item, got '{part}'"))?;
-        out.push((cat.trim().to_string(), item.trim().to_string()));
+        match (part.split_once('='), out.last_mut()) {
+            (Some((cat, item)), _) => out.push((cat.trim().into(), item.into())),
+            (None, Some((_, item))) => {
+                item.push(',');
+                item.push_str(part);
+            }
+            (None, None) => return Err(format!("--at pair must be Cat=Item, got '{part}'")),
+        }
+    }
+    for (_, item) in &mut out {
+        *item = item.trim().into();
     }
     Ok(out)
 }
@@ -1527,7 +1536,17 @@ fn resolve_coord(
             .items
             .values()
             .find(|i| i.category == cat.id && i.name.0 == *item_name)
-            .ok_or_else(|| format!("no item named '{item_name}' in category '{cat_name}'"))?;
+            .ok_or_else(|| {
+                let why = format!("no item named '{item_name}' in category '{cat_name}'");
+                match item_name.split_once(',') {
+                    // More likely a pair without its category than a name.
+                    Some((_, rest)) => {
+                        let rest = rest.trim();
+                        format!("{why}: --at pair must be Cat=Item, got '{rest}'")
+                    }
+                    None => why,
+                }
+            })?;
         coord = coord.with(cat.id, item.id);
     }
 

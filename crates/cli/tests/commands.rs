@@ -2292,3 +2292,29 @@ fn refresh_all_keeps_what_worked() {
     assert_eq!(stored(&db, 402, &[(7, x)]), Some(1.0), "its old cells stay");
     assert_eq!(stored(&db, 403, &[(7, x)]), Some(9.0));
 }
+
+/// An item name may hold a comma or spaces, in `--at` and in a stream line.
+#[test]
+fn items_with_commas_and_spaces_can_be_named() {
+    let (_dir, db) = model("names");
+    ok(&["add-item", &db, "22", "2", "Smith, J"]);
+    ok(&["add-item", &db, "23", "2", "North America"]);
+    ok(&["set", &db, "Price", "3", "--at", "Product=Smith, J"]);
+    assert_eq!(stored(&db, 100, &[(2, 22)]), Some(3.0));
+    ok(&[
+        "set",
+        &db,
+        "Quantity",
+        "4",
+        "--at",
+        "Product=Smith, J,Time=Q1",
+    ]);
+    assert_eq!(stored(&db, 101, &[(1, 10), (2, 22)]), Some(4.0));
+    let o = improv_stdin(
+        &["stream", &db, "Revenue"],
+        b"Price 15  Product=North America\nQuantity 2 Time=Q1, Product=Smith, J\n",
+    );
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+    assert_eq!(stored(&db, 100, &[(2, 23)]), Some(15.0));
+    assert_eq!(stored(&db, 101, &[(1, 10), (2, 22)]), Some(2.0));
+}
