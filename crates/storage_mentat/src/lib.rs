@@ -675,6 +675,11 @@ impl ModelStore {
                 c.items.push(id);
             }
         }
+        // A query returns its rows in no order, and the item order is what
+        // PREV, LAST and NPV walk: by id, as the other stores load it.
+        for c in model.categories.values_mut() {
+            c.items.sort_unstable();
+        }
         Ok(())
     }
 
@@ -1466,12 +1471,29 @@ mod tests {
             Some(&Value::Number(99.0))
         );
 
-        // Full-model equality, modulo `measure.categories` / `category.items`
-        // vector order (cardinality-many refs come back from the store in
-        // query order, not necessarily insertion order): normalize those
-        // before comparing so the assertion isn't flaky while still checking
-        // every field of every entity.
-        assert_eq!(sort_vecs(loaded), sort_vecs(original));
+        // Every field of every entity, the order of the items and of each
+        // measure's categories included.
+        assert_eq!(loaded, original);
+    }
+
+    /// PREV, LAST and NPV walk a category's items in the order it lists
+    /// them, so a load must return that order. Past a few dozen items the
+    /// query's row order is not it.
+    #[test]
+    fn two_hundred_items_load_in_order() {
+        let path = temp_store_path("item-order");
+        let mut m = sample_model();
+        for i in 0..200 {
+            m.add_item(ItemId(1000 + i), CategoryId(1), format!("day {i}"));
+        }
+        ModelStore::open(&path)
+            .and_then(|mut s| s.save_model(&m))
+            .expect("save");
+        let mut store = ModelStore::open(&path).expect("reopen");
+        assert_eq!(store.load_model().expect("load"), m);
+        let partial = store.load_partial(&[MeasureId(100)]).expect("partial");
+        assert_eq!(partial, m, "a partial load too");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A three-category model whose measure lists its categories out of id
@@ -1927,7 +1949,7 @@ mod tests {
         // The store must be exactly M1 -- none of M2's changes, including the
         // ones from steps that ran before the failing `cells` step, survived.
         let after = store.load_model().expect("load after failed save");
-        assert_eq!(sort_vecs(after), sort_vecs(m1));
+        assert_eq!(after, m1);
     }
 
     /// Sort the order-insensitive `Vec` fields (`measure.categories`,
@@ -2282,7 +2304,7 @@ mod tests {
                     let la = ModelStore::open(&pa).unwrap().load_model().unwrap();
                     let lb = ModelStore::open(&pb).unwrap().load_model().unwrap();
                     assert_eq!(la, lb, "seed {seed} round {round}");
-                    assert_eq!(sort_vecs(la), sort_vecs(m.clone()));
+                    assert_eq!(la, m);
                     assert_eq!(cell_datom_counts(&a), cell_datom_counts(&b));
                 }
             }
@@ -2303,7 +2325,7 @@ mod tests {
         let many = vec![(MeasureId(100), at); SEEK_SAVE_LIMIT + 1];
         s.save_changes(&m, &many, false).expect("bulk");
         let back = ModelStore::open(&path).unwrap().load_model().unwrap();
-        assert_eq!(sort_vecs(back), sort_vecs(m));
+        assert_eq!(back, m);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2361,16 +2383,6 @@ mod tests {
         let stored = ModelStore::open(&path).unwrap().load_model().unwrap();
         assert_eq!(stored.input(MeasureId(100), &at), Some(&Value::Number(8.0)));
         let _ = std::fs::remove_file(&path);
-    }
-
-    fn sort_vecs(mut m: Model) -> Model {
-        for c in m.categories.values_mut() {
-            c.items.sort();
-        }
-        for measure in m.measures.values_mut() {
-            measure.categories.sort();
-        }
-        m
     }
 
     #[test]

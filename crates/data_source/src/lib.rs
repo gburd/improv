@@ -113,8 +113,10 @@ impl ItemInterner {
         id
     }
 
-    /// Register every interned item into `model`'s `items`/`categories` maps.
-    /// Call once, after all rows are interned.
+    /// Register every interned item into `model`'s `items`/`categories` maps,
+    /// each category listing its items by id: the order they were first seen,
+    /// and the order every store loads them in. Call once, after all rows are
+    /// interned.
     pub fn register(&self, model: &mut Model) {
         for (cat, items) in &self.map {
             // The category's list as a set, built once: a `Vec::contains`
@@ -135,6 +137,10 @@ impl ItemInterner {
                         c.items.push(*id);
                     }
                 }
+            }
+            // `items` is a hash map; PREV and LAST walk the listed order.
+            if let Some(c) = model.categories.get_mut(cat) {
+                c.items.sort_unstable();
             }
         }
     }
@@ -187,13 +193,22 @@ mod tests {
         let orphan = interner.intern(gone, "x");
         interner.register(&mut model);
         interner.register(&mut model); // a second register adds nothing
-        let mut listed = model.categories[&cat].items.clone();
-        assert_eq!(listed[0], ItemId(1), "the existing item keeps its place");
-        listed.sort();
-        assert_eq!(listed, [ItemId(1), a, b]);
+        assert_eq!(model.categories[&cat].items, [ItemId(1), a, b]);
         // No category: the item is recorded, no category appears.
         assert_eq!(model.items[&orphan].category, gone);
         assert!(!model.categories.contains_key(&gone));
+    }
+
+    #[test]
+    fn register_lists_new_items_in_the_order_they_were_seen() {
+        let mut model = Model::new();
+        model.add_category(CategoryId(1), "Day");
+        let mut interner = ItemInterner::seeded_from(&model, 1);
+        let ids: Vec<ItemId> = (0..200)
+            .map(|i| interner.intern(CategoryId(1), &format!("d{i}")))
+            .collect();
+        interner.register(&mut model);
+        assert_eq!(model.categories[&CategoryId(1)].items, ids);
     }
 
     #[test]

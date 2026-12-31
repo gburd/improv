@@ -197,7 +197,8 @@ writer's changes are picked up.
 
 `load_model` runs Datalog queries and rebuilds the `Model`:
 
-- categories, then items (each relinked to its category);
+- categories, then items (each relinked to its category, which lists them by
+  id: the order `PREV`, `LAST` and `NPV` walk);
 - measures: one query for the required fields, then per measure one query each
   for the formula (derived measures only), description, categories, category
   order, number format, and SQL source. A format this release cannot read
