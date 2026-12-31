@@ -45,6 +45,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   formula into fixed numbers, with no way back. An import that breaks a
   formula reading the measure now changes nothing; it used to report an
   error and blank every computed cell.
+- **Android: a constant formula shows its value.** `Budget = 5` was accepted
+  and left every cell of Budget empty. It also turned the input measure into
+  a formula with no way back; a formula named after an input measure is now
+  refused, as in the TUI. A formula such an edit already left blank shows
+  its value once you enter it again.
 - **Android: `NaN` and `Infinity` are refused as cell values**, typed or
   imported. No store can hold them, so one stopped later saves.
 

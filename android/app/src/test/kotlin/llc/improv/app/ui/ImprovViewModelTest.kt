@@ -58,6 +58,8 @@ class ImprovViewModelTest {
         val entry = vm.libraryState.value.workbooks.single()
         assertEquals("Plan 2027", entry.displayName)
         assertTrue(entry.summary.contains("categories"))
+        // Budget takes values, not a formula, so no formula is suggested for it.
+        assertEquals("", vm.uiState.value.formulaInput)
     }
 
     @Test

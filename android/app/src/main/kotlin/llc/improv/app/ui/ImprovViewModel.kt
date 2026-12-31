@@ -373,9 +373,9 @@ class ImprovViewModel(
         }
     }
 
-    /** A starter formula hint from the model's last measure, or empty for a bare model. */
+    /** A starter formula hint from the model's last computed measure, or empty when it has none. */
     private fun deriveFormulaHint(measures: List<MeasureSummary>): String {
-        val name = measures.lastOrNull()?.name ?: return ""
+        val name = measures.lastOrNull { it.isDerived }?.name ?: return ""
         return "$name = "
     }
 

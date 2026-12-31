@@ -1517,21 +1517,23 @@ impl ImprovMobileEngine {
             )));
         }
 
-        let measure_id = state
-            .model
-            .measure_by_name(&target_name)
-            .map(|m| m.id)
-            .unwrap_or_else(|| {
-                let next_id = state
-                    .model
-                    .measures
-                    .keys()
-                    .map(|m| m.0)
-                    .max()
-                    .unwrap_or(100)
-                    + 1;
-                MeasureId(next_id)
-            });
+        let existing = state.model.measure_by_name(&target_name);
+        if existing.is_some_and(Measure::is_input) {
+            return Err(ImprovFfiError::Message(format!(
+                "'{target_name}' is an input measure; give the formula a name of its own"
+            )));
+        }
+        let measure_id = existing.map(|m| m.id).unwrap_or_else(|| {
+            let next_id = state
+                .model
+                .measures
+                .keys()
+                .map(|m| m.0)
+                .max()
+                .unwrap_or(100)
+                + 1;
+            MeasureId(next_id)
+        });
 
         let provisional = state.model.with_provisional(measure_id, &target_name);
         let canonical_rhs = Locale::en().canonicalize(&rhs_text);
@@ -1544,20 +1546,13 @@ impl ImprovMobileEngine {
                     .map_err(|nl_err| ImprovFfiError::Message(format!("{dsl_err} (NL: {nl_err})")))
             })?;
 
-        let (value_type, mut cats) = improv_engine::compiler::derived_shape(
+        let (value_type, cats) = improv_engine::compiler::derived_shape(
             &state.model,
             measure_id,
             &target_name,
             &formula,
         )
         .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
-
-        // If a scalar formula has no categories, inherit existing categories if redefining.
-        if cats.is_empty() {
-            if let Some(existing) = state.model.measures.get(&measure_id) {
-                cats = existing.categories.clone();
-            }
-        }
 
         let previous_model = state.model.clone();
         state.model.add_measure(Measure {
@@ -3211,15 +3206,20 @@ mod tests {
     }
 
     #[test]
-    fn scalar_formula_then_redefine_inherits_categories() {
+    fn a_constant_formula_shows_its_value_and_never_replaces_an_input() {
         let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
-        // A scalar formula has no categories.
-        let s = eng.upsert_formula("Const = 2 + 3".to_string()).unwrap();
-        assert_eq!(s.measure_name, "Const");
-        // Redefining the same measure with another scalar exercises the
-        // "inherit existing categories when the new shape is scalar" branch.
-        let s2 = eng.upsert_formula("Const = 10 - 1".to_string()).unwrap();
-        assert_eq!(s2.id, s.id);
+        // Margin varies by three categories; a constant varies by none.
+        eng.upsert_formula("Margin = 5".to_string()).unwrap();
+        let shown = eng.get_viewport(0, 24, 0, 3).cells;
+        let mut margin = shown.iter().filter(|c| c.measure_name == "Margin");
+        assert!(margin.all(|c| c.formatted == "5"));
+
+        let refused = eng.upsert_formula("Price = 5".to_string()).unwrap_err();
+        assert!(
+            refused.to_string().contains("is an input measure"),
+            "{refused}"
+        );
+        assert_eq!(eng.get_viewport(0, 1, 0, 1).cells[0].numeric_value, 1299.0);
     }
 
     #[test]
