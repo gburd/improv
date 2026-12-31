@@ -403,6 +403,22 @@ Run = PREV(Run, K, 1, 0) + V');
 3.0
 6.0
 
+# --- inputs -----------------------------------------------------------------------------
+
+# `count` and `count_distinct` are numbers, whatever they count.
+query TR
+SELECT measure, value FROM improv('FROM (VALUES (1, DATE ''2024-01-01'', uuid()), (1, DATE ''2024-01-01'', NULL)) t(k, d, u)', 'category K = k
+input Days = d count
+input Distinct = d count_distinct
+input Ids = u count
+A = Days
+B = Distinct
+C = Ids');
+----
+A	2.0
+B	1.0
+C	1.0
+
 # --- a category's items ---------------------------------------------------------------
 
 # In the column's own order, whatever default_order says.

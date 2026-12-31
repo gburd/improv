@@ -461,6 +461,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   30 days) failed that way; each is now an item.  Where an item is still not
   in the list (`b` and `B` in a `NOCASE` column, a source that gives other
   rows each time), the error names the item and the line of the model.
+- **DuckDB: `count` counts any column.** `input Orders = order_date count`
+  failed with "cannot bind a measure to a column of type DATE", and so did
+  enums, UUIDs, and the other types that cannot be an input themselves.  The
+  guide now lists `count_distinct` too.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

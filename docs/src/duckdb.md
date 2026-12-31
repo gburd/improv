@@ -170,7 +170,7 @@ or `--` are ignored, and keywords are case-insensitive.
 
 ```text
 category <Name> = <column>
-input    <Name> = <column> [sum | avg | min | max | count]
+input    <Name> = <column> [sum | avg | min | max | count | count_distinct]
 <Name> = <formula>
 ```
 
@@ -182,7 +182,8 @@ input    <Name> = <column> [sum | avg | min | max | count]
   source rows on the same coordinate are an error unless the line names an
   aggregation, which then combines them (`qty sum` above adds 2025's two
   WidgetA rows). Numeric columns of any type are numbers, `BOOLEAN` is a
-  boolean and `VARCHAR` is text; `count` counts any type.
+  boolean and `VARCHAR` is text. `count` counts the values of a column of any
+  type, and `count_distinct` the different ones.
 - **`Name = formula`** is a derived measure: any formula over the inputs,
   the derived measures above it, and itself through `PREV` (a running
   total is `Balance = PREV(Balance, Time, 1, 0) + Deposits`). Aggregations

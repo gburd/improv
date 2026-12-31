@@ -16,7 +16,7 @@
 //!
 //! ```text
 //! category <Name> = <column>
-//! input    <Name> = <column> [sum|avg|min|max|count]
+//! input    <Name> = <column> [sum|avg|min|max|count|count_distinct]
 //! <Name> = <formula>
 //! ```
 //!
@@ -83,7 +83,7 @@ pub struct InputSpec {
     pub name: String,
     /// The source column its values come from.
     pub column: String,
-    /// `sum | avg | min | max | count`: rows on one coordinate are combined
+    /// `sum | avg | min | max | count | count_distinct`: rows on one coordinate are combined
     /// with it (without one, two such rows are an error).
     pub agg: Option<String>,
     /// Its line in the spec.
@@ -111,8 +111,8 @@ pub struct Spec {
     pub derived: Vec<DerivedSpec>,
 }
 
-const USAGE: &str =
-    "expected `category Name = column`, `input Name = column [sum|avg|min|max|count]` or `Name = formula`";
+const USAGE: &str = "expected `category Name = column`, \
+     `input Name = column [sum|avg|min|max|count|count_distinct]` or `Name = formula`";
 
 /// Result columns besides the categories; a category may not take one.
 const RESERVED: [&str; 3] = ["measure", "value", "value_text"];
@@ -254,7 +254,8 @@ fn pg_type(ty: &str) -> &str {
 
 /// Resolve the spec's columns against the source (DuckDB names are
 /// case-insensitive) and type its inputs: numbers, booleans and text; `sum`
-/// and `avg` need a number, `count` is a number.
+/// and `avg` need a number, `count` and `count_distinct` are numbers over a
+/// column of any type.
 pub fn bind(spec: &Spec, columns: &[Column]) -> Result<Bound> {
     let find = |line: usize, want: &str| {
         columns
@@ -281,8 +282,11 @@ pub fn bind(spec: &Spec, columns: &[Column]) -> Result<Bound> {
         .iter()
         .map(|i| {
             let col = find(i.line, &i.column)?;
-            let vt = pm::bound_value_type(pg_type(&col.ty), &col.ty, i.agg.as_deref())
-                .map_err(|e| at(i.line, format!("{}: {e}", i.name)))?;
+            let vt = match i.agg.as_deref() {
+                Some("count" | "count_distinct") => ValueType::Number,
+                agg => pm::bound_value_type(pg_type(&col.ty), &col.ty, agg)
+                    .map_err(|e| at(i.line, format!("{}: {e}", i.name)))?,
+            };
             Ok((col.name.clone(), vt))
         })
         .collect::<Result<_>>()?;

@@ -184,6 +184,11 @@ fn binding_errors() {
         e.to_string().contains("model line 2: X:") && e.to_string().contains("BLOB"),
         "{e}"
     );
+    for agg in ["count", "count_distinct"] {
+        let s = parse_spec(&format!("category T = t\ninput X = x {agg}\nW = X")).unwrap();
+        let b = bind(&s, &[col("t", "INTEGER"), col("x", "BLOB")]).unwrap();
+        assert_eq!(b.inputs, [("x".to_string(), ValueType::Number)]);
+    }
     let s = parse_spec("category T = t\ninput X = x sum\nW = X").unwrap();
     let e = bind(&s, &[col("t", "INTEGER"), col("x", "VARCHAR")]).unwrap_err();
     assert!(e.to_string().contains("needs a number column"), "{e}");

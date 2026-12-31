@@ -60,7 +60,7 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
 
   ```text
   category <Name> = <column>
-  input    <Name> = <column> [sum|avg|min|max|count]
+  input    <Name> = <column> [sum|avg|min|max|count|count_distinct]
   <Name> = <formula>
   ```
 
@@ -70,7 +70,7 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
   an aggregation, two rows on one coordinate are an error. A row with a
   NULL category value is skipped; a NULL input value is no cell. Inputs may
   be numeric (any integer, decimal or float type), `BOOLEAN` or `VARCHAR`;
-  `count` reads any type. A column name with spaces is `"double quoted"`.
+  `count` and `count_distinct` read any type. A column name with spaces is `"double quoted"`.
   Errors name the line: `improv: model line 3: definition: parse error …`.
 
 ## Building
