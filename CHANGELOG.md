@@ -102,6 +102,8 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **A full disk is reported as one for a DuckDB model.** A save that could
   not be written said that another writer had changed the model and to
   reload, which would have thrown the work away.
+- **A CSV export that fails leaves the old file alone.** The file was emptied
+  before the formula was evaluated.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,

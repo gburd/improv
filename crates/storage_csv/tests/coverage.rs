@@ -71,6 +71,16 @@ fn file_round_trip_through_paths() {
         std::fs::read_to_string(&dst).unwrap(),
         "Time,V\n2025,1.5\n2026,2\n"
     );
+    // An export that fails leaves the file of the last good one: here a
+    // formula that reads itself, and a measure that is not there.
+    let itself = Expr::Ref(MeasureId(102), DimensionSpec::default());
+    let kind = MeasureKind::Derived(Formula::new(itself));
+    model.add_measure(measure(102, ValueType::Number, kind));
+    let before = std::fs::read_to_string(&dst).unwrap();
+    for id in [102, 999] {
+        assert!(export_measure_csv(&model, MeasureId(id), &dst, b',').is_err());
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), before);
+    }
     // A missing file is an I/O error, not a panic.
     let missing = spec(dir.join("nope.csv"), ValueType::Number, ColumnRef::Index(1));
     assert!(import_csv(&mut model, &missing)

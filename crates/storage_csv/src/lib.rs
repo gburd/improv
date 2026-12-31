@@ -263,16 +263,20 @@ fn resolve_col(headers: Option<&csv::StringRecord>, col: &ColumnRef) -> Result<u
 /// category (item name) plus a value column, header row first. An **input**
 /// measure exports its stored cells; a **derived** measure is evaluated by the
 /// engine and exports its computed cells (IMPROV.txt:113 — export the computed
-/// view). Returns the number of rows written. See [`export_measure_csv_to`]
-/// for the writer-based (testable) version.
+/// view). Returns the number of rows written. An export that fails leaves an
+/// existing file as it was. See [`export_measure_csv_to`] for the
+/// writer-based (testable) version.
 pub fn export_measure_csv(
     model: &Model,
     measure: MeasureId,
     path: &Path,
     delimiter: u8,
 ) -> Result<usize> {
-    let file = std::fs::File::create(path)?;
-    export_measure_csv_to(model, measure, file, delimiter)
+    // In memory first: an export that fails must leave the old file alone.
+    let mut out = Vec::new();
+    let rows = export_measure_csv_to(model, measure, &mut out, delimiter)?;
+    std::fs::write(path, out)?;
+    Ok(rows)
 }
 
 /// Export options for [`export_measure_csv_with`].

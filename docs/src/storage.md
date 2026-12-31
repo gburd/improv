@@ -245,6 +245,11 @@ the TUI and the Android app, and every `refresh-sql`) share one rule,
 - A measure computed by a formula is never replaced by an import.
 - An import that fails changes nothing.
 
+## Exporting rows
+
+`export-csv` writes a measure's cells, computed ones included, once all of
+them are known: an export that fails leaves an existing file as it was.
+
 ## The Postgres store
 
 `improv_store::Store` is the one store type the GUI, TUI, CLI and server use.
