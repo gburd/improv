@@ -516,6 +516,7 @@ impl ModelStore {
     /// moves their version on. Returns the new version.
     pub fn save_policies(&mut self, policies: Option<(&str, &str)>) -> Result<i64> {
         let mut ip = self.store.begin_transaction()?;
+        let current = self.loaded_tx == Some(high_water(&ip)?);
         let stored = rel_on(
             &ip,
             "[:find ?e ?v :where [?e :policy/singleton 1] [?e :policy/version ?v]]",
@@ -549,8 +550,9 @@ impl ModelStore {
         };
         let new_tx = high_water(&ip)?;
         ip.commit()?;
-        // Our own write: a save from this handle's load stays unconflicted.
-        if self.loaded_tx.is_some() {
+        // Our own write: a save from this handle's load stays unconflicted,
+        // unless another writer had already moved the store past that load.
+        if current {
             self.loaded_tx = Some(new_tx);
         }
         Ok(version)
@@ -2432,6 +2434,26 @@ mod tests {
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             assert!(mixed.is_empty(), "{} of 300: {mixed:?}", mixed.len());
         });
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Setting policies does not hide a save another writer made since this
+    /// handle loaded: its own save is still a conflict.
+    #[test]
+    fn setting_policies_keeps_a_stale_handle_stale() {
+        let path = temp_store_path("policies-stale");
+        let mut a = ModelStore::open(&path).expect("a");
+        a.save_model(&edit_model()).expect("seed");
+        let stale = a.load_model().expect("a loads");
+        let mut b = ModelStore::open(&path).expect("b");
+        let mut theirs = b.load_model().expect("b loads");
+        theirs.add_item(ItemId(99), CategoryId(1), "theirs");
+        b.save_model(&theirs).expect("b saves");
+        a.save_policies(Some(("permit (principal, action, resource);", "")))
+            .expect("policies");
+        let e = a.save_model(&stale).expect_err("a is stale");
+        assert!(matches!(e, StoreError::Conflict(_)), "{e:?}");
+        assert_eq!(b.reload_model().expect("reload"), theirs);
         let _ = std::fs::remove_file(&path);
     }
 
