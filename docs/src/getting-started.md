@@ -57,11 +57,13 @@ by the binary, are:
 | `show` | `<db> <measure>` |
 | `eval` | `<db> <measure> [--scenario <name>]` |
 | `save-view` | `<db> <view-id> <name> <measure> [--rows Cat,Cat] [--cols Cat,...]` |
+| `format` | `<db> <measure> general` or `<db> <measure> <decimals> [grouped]` |
 | `export` | `<db>` (JSON) |
 | `stream` | `<db> <target-measure> ...` (edits on stdin, changed cells on stdout) |
 | `import-csv`, `export-csv` | see `man improv` |
 | `import-sql`, `refresh-sql`, `export-sql` | see `man improv` |
 | `register-ext`, `refresh-ext`, `refresh-all`, `serve-refresh` | external functions; see `man improv` |
+| `policy` | `<validate\|set\|show\|clear\|check\|template\|lint> <db> ...`; see [Access Policies](./policies.md) |
 | `help` | (also `--help`, `-h`) |
 | `--version` | (also `-V`) |
 

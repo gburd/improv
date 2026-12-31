@@ -33,6 +33,17 @@ written; the owner sees why a cell is hidden, and the audit log.*
 
 ## A first policy
 
+The examples use this small model:
+
+```sh
+improv init sales.db
+improv add-category sales.db 1 Time;    improv add-item sales.db 10 1 2025
+improv add-category sales.db 2 Product; improv add-item sales.db 20 2 Widget
+improv add-item sales.db 21 2 Falcon
+improv add-measure sales.db 100 Price number input Time Product
+improv add-measure sales.db 101 Quantity number input Time Product
+```
+
 Start from a template. `improv policy template` prints policy text that you
 can store as it is or edit first:
 
@@ -64,9 +75,9 @@ test a policy set:
 ```text
 $ improv policy check sales.db --user ann ReadCell --measure Quantity --at Time=2025 Product=Falcon
 deny: ann ReadCell cell measure Quantity (101)[Time=2025, Product=Falcon]
-  allow ViewModel the model by viewer:group:staff
-  allow ReadMeasure measure Quantity (101) by viewer:group:staff
-  allow ReadItem item 2025 (10) by viewer:group:staff
+  allow ViewModel the model by viewer:group:staff, viewer:user:ann
+  allow ReadMeasure measure Quantity (101) by viewer:group:staff, viewer:user:ann
+  allow ReadItem item 2025 (10) by viewer:group:staff, viewer:user:ann
   deny  ReadItem item Falcon (21) by analyst:user:ann
 ```
 

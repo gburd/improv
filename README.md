@@ -4,7 +4,7 @@ A **multidimensional spreadsheet** in Rust, in the line of Lotus Improv and
 Quantrix. You model in named **categories**, **items** and **measures**
 instead of cell addresses, write formulas over dimensions (with the
 spreadsheet functions people know, Excel's names: `IF`, `ROUND`, `NPV`,
-`STDEV`, `TEXT` and some 330 more, plus running totals and `PREV`), and
+`STDEV`, `TEXT`, 681 in all, with running totals and `PREV`), and
 every derived value recomputes **incrementally** through a
 differential-dataflow graph. The
 same model opens in a NeXTSTEP-style desktop GUI, the same GUI in a web

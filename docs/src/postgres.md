@@ -267,7 +267,7 @@ body and 0.24 µs for `bonus` above. See
 
 ## Upgrades and backups
 
-pg_improv supports Postgres 15–18. To upgrade, install the new release,
+pg_improv supports Postgres 15–19. To upgrade, install the new release,
 restart Postgres, then run `ALTER EXTENSION pg_improv UPDATE`. `pg_dump`
 keeps the models and their results. A restored database's worker makes a
 new replication slot and catches up with one recompute. Updating to 0.11.0

@@ -17,8 +17,7 @@ transaction. The desktop apps open a Postgres-hosted model directly:
 
 Supports Postgres **15, 16, 17, 18 and 19**. Three ways to get it:
 
-- **Binary:** each release ([GitHub](https://github.com/gburd/improv/releases),
-  [Codeberg](https://codeberg.org/gregburd/improv/releases))
+- **Binary:** each release [on GitHub](https://github.com/gburd/improv/releases)
   has `pg_improv-<version>-pg<N>-x86_64-linux.tar.gz`. Unpack it over `/`
   (it holds the `.so`, the control file, and the install and update scripts
   under the paths `pg_config` reports).
@@ -31,7 +30,7 @@ Supports Postgres **15, 16, 17, 18 and 19**. Three ways to get it:
 cd crates/pg_improv
 cargo pgrx install --release --pg-config $(which pg_config)    # PG 17 (default)
 cargo pgrx install --release --no-default-features --features pg19 \
-  --pg-config /usr/lib/postgresql/18/bin/pg_config              # another major
+  --pg-config /usr/lib/postgresql/19/bin/pg_config              # another major
 cargo pgrx test pg17                                             # the extension's tests
 ```
 

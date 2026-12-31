@@ -148,7 +148,7 @@ is rustc **1.97** (`rust-version` in the workspace; CI has a 1.97 job).
 - **GitHub** (`.github/workflows/`): `ci.yml` (fmt, clippy `-D warnings`,
   typos, cargo-deny, matrix build+test on Linux/macOS/Windows ×
   default/all-features via nextest, MSRV, rustdoc+mdBook build, the
-  coverage gate, the GUI screenshot golden, `pg_improv` on PG 15–18 via
+  coverage gate, the GUI screenshot golden, `pg_improv` on PG 15–19 via
   `ci/pg_improv.sh`, and `test-duckdb` via `ci/duckdb_improv.sh`); `docs.yml` (guide + API on every push to main,
   deployed to GitHub Pages, https://gburd.github.io/improv/); `release.yml`
   (on a `v*` tag: qualify on five targets (Windows x64 and native arm64
@@ -157,7 +157,7 @@ is rustc **1.97** (`rust-version` in the workspace; CI has a 1.97 job).
   `msi-test` (`ci/windows-msi-test.ps1`, dry runs too),
   pg_improv packages per PG major, every Linux artifact built in
   manylinux_2_28 (`ci/manylinux.sh`; glibc ≤ 2.28, GLIBCXX ≤ 3.4.25,
-  checked by `ci/glibc-floor.sh`), the `.deb`/`.rpm` install-tested on
+  checked by `ci/glibc-floor.sh`; pg_improv for PG 19 in manylinux_2_34), the `.deb`/`.rpm` install-tested on
   eight distributions (`ci/install-test.sh`), the GitHub Release from the CHANGELOG
   section, the PGXN upload via `pgxn.yml`, the DuckDB extension
   (`build-duckdb-ext`, linux_amd64, attached to the Release), the DuckDB

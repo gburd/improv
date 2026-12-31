@@ -20,7 +20,7 @@ RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps
 mdbook build docs               # the guide (mdbook, mdbook-mermaid, mdbook-linkcheck)
 ```
 
-The Postgres extension, from `crates/pg_improv` (needs `cargo-pgrx` 0.19.3 and
+The Postgres extension, from `crates/pg_improv` (needs `cargo-pgrx` 0.19.4 and
 Postgres 17):
 
 ```sh
@@ -150,8 +150,8 @@ item are checked. It then compares the first frame with
 it). It needs the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`
 at `Cargo.lock`'s version, Chromium (`CHROMIUM=…`) and python3 with
 `websocket-client`. The golden was taken with nixpkgs' Chromium 156;
-CI's `web-e2e` job uses Debian's, so it runs the sessions with
-`WEB_GOLDEN=0` and uploads the screenshots.
+CI's `web-e2e` job uses Debian's, which draws it identically, compares
+the golden too, and uploads the screenshots.
 
 ## Docs
 
@@ -169,8 +169,8 @@ headless X server. Re-record them when the UI they show changes.
 
 The guide and API docs publish from `main`: GitHub Pages through
 `.github/workflows/docs.yml`, and Codeberg Pages through
-`.forgejo/workflows/pages.yml`, which pushes the built site to the `pages`
-branch (it needs a `PAGES_PUSH_TOKEN` secret).
+`.forgejo/workflows/pages.yml`, which publishes it with the
+`actions/git-pages` action and the job's own token (no secret).
 
 ## Releasing
 
@@ -211,7 +211,9 @@ branch (it needs a `PAGES_PUSH_TOKEN` secret).
 
 Every Linux artifact is built in the manylinux_2_28 container (AlmaLinux
 8), so it needs at most glibc 2.28 and GLIBCXX_3.4.25: RHEL 8 and every
-later distribution. The same steps run locally with podman:
+later distribution. The exception is pg_improv for PG 19, which PGDG ships
+for EL9 and later only: it is built in manylinux_2_34 and needs glibc 2.34.
+The same steps run locally with podman:
 
 ```sh
 ci/manylinux.sh cargo build --locked --release --target x86_64-unknown-linux-gnu \

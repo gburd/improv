@@ -9,7 +9,8 @@ guide](./getting-started.md) walks through modeling itself.
 From 0.12, each GitHub Release also carries packages (x86_64 Linux,
 except the Windows installers and the formula). Every Linux artifact (the tarball, the packages,
 pg_improv and the DuckDB extension) is built on EL8 (manylinux_2_28) and
-needs glibc 2.28 or newer; `improv` also needs GCC 8's libstdc++ or newer
+needs glibc 2.28 or newer, except pg_improv for PostgreSQL 19, which is
+built on EL9 and needs 2.34; `improv` also needs GCC 8's libstdc++ or newer
 (`libstdc++.so.6`). Each release installs and runs the packages on
 Debian 12 and 13, Ubuntu 22.04 and 24.04, Rocky Linux 8 and 9, AlmaLinux
 10 and Fedora, and pg_improv under PGDG's PostgreSQL on Debian 12, Ubuntu
@@ -21,7 +22,7 @@ not start. (0.12.0's own Linux artifacts need glibc 2.39, and pg_improv
 | Package | Install |
 | --- | --- |
 | `improv_X.Y.Z-1_amd64.deb`, `improv-X.Y.Z-1.x86_64.rpm` | `sudo apt install ./improv_*.deb` or `sudo dnf install ./improv-*.rpm`: the four binaries in `/usr/bin`, man pages, bash/zsh/fish completions. They recommend the X11 and OpenGL libraries `improv-gui` needs; on a server, `apt install --no-install-recommends` or `dnf install --setopt=install_weak_deps=False` leaves those out |
-| `postgresql-N-improv_X.Y.Z-1_amd64.deb` | pg_improv for PostgreSQL N (15–18) from apt.postgresql.org, in its paths |
+| `postgresql-N-improv_X.Y.Z-1_amd64.deb` | pg_improv for PostgreSQL N (15–19) from apt.postgresql.org, in its paths |
 | `postgresqlN-improv-X.Y.Z-1.x86_64.rpm` | the same for yum.postgresql.org's `postgresqlN-server` (`/usr/pgsql-N`) |
 | `improv-X.Y.Z-x64.msi`, `improv-X.Y.Z-arm64.msi` | the Windows installer, for x64 and Arm PCs; see [Windows](#windows) |
 | `improv.rb` | a Homebrew formula for macOS (arm64 and Intel). Homebrew installs only from a tap: `brew tap-new --no-git local/improv`, `cp improv.rb "$(brew --repository local/improv)/Formula/"`, `brew install local/improv/improv` |
@@ -180,8 +181,9 @@ out as `man/man1`, `man/man5` and `man/man7`, so with its `man/` on
 | Page | What |
 | --- | --- |
 | `improv(1)` | the CLI: every command, formulas in brief, examples, environment |
-| `improv-<command>(1)` | one page per command, git-style: `improv-init`, `improv-add-category`, `improv-add-item`, `improv-add-measure`, `improv-add-derived`, `improv-define`, `improv-register-ext`, `improv-refresh-ext`, `improv-set`, `improv-list`, `improv-save-view`, `improv-show`, `improv-eval`, `improv-scenario`, `improv-export`, `improv-import-sql`, `improv-refresh-sql`, `improv-refresh-all`, `improv-serve-refresh`, `improv-export-sql`, `improv-import-csv`, `improv-export-csv`, `improv-stream` |
+| `improv-<command>(1)` | one page per command, git-style: `improv-init`, `improv-add-category`, `improv-add-item`, `improv-add-measure`, `improv-add-derived`, `improv-define`, `improv-register-ext`, `improv-refresh-ext`, `improv-set`, `improv-list`, `improv-save-view`, `improv-format`, `improv-show`, `improv-eval`, `improv-scenario`, `improv-export`, `improv-import-sql`, `improv-refresh-sql`, `improv-refresh-all`, `improv-serve-refresh`, `improv-export-sql`, `improv-import-csv`, `improv-export-csv`, `improv-stream`, `improv-policy` |
 | `improv-gui(1)`, `improv-tui(1)`, `improv-server(1)` | the desktop, terminal and HTTP front ends |
+| `improv-cosmic(1)` | the COSMIC desktop front end (only in `docs/man/`: the archives do not carry the program) |
 | `improv-files(5)` | the model file, the CSV import format, the DuckDB model text |
 | `improv-formulas(7)` | the formula language, in brief |
 | `improv-functions(7)` | every built-in function |
@@ -284,7 +286,7 @@ carry code or SQL.
 ## Tests
 
 ```sh
-cargo test --workspace                          # ~1,200 tests
+cargo test --workspace                          # over 1,600 tests
 cargo test --workspace --release -- --ignored   # stress: 5M cells verified; the 10M case needs ~7 GB
 ```
 

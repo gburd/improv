@@ -32,11 +32,10 @@ for commands and CI.
 All must be error- **and** warning-free (`RUSTFLAGS=-Dwarnings` in CI):
 
 1. `cargo fmt --all -- --check` (config in `rustfmt.toml`)
-2. `cargo clippy --all-targets --all-features -- -D warnings` (config in
-   `clippy.toml`; CI lints only Improv crates `-p improv_*`, since the vendored
-   Mentat dependency emits its own upstream warnings)
+2. `cargo clippy --locked --workspace --all-targets --all-features -- -D
+   warnings` (config in `clippy.toml`)
 3. `cargo test --workspace` (prefer `cargo nextest run` for the fast suite)
-4. `cargo deny check` (licenses, advisories, bans — `deny.toml`)
+4. `ci/deny.sh` (cargo-deny over all five lockfiles — `deny.toml`)
 5. `typos` (spell-check code + docs)
 6. `cargo doc --workspace --no-deps` builds without warnings
 
