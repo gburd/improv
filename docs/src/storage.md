@@ -313,9 +313,15 @@ handle keeps a snapshot of what it loaded.
 returns `Conflict` if `tx` moved since this handle loaded. Then it writes the
 **diff against the snapshot**:
 
-- categories, items, measures and views are upserted; only rows the snapshot
-  held but the model dropped are deleted, so rows another client added
-  survive;
+- rows the snapshot held but the model dropped are deleted first, so their
+  names are free; rows another client added survive;
+- categories, measures and views are upserted;
+- items that changed are deleted and inserted again. An item under an id or a
+  name that another client's load minted meanwhile is a `Conflict`: minting
+  does not move `tx`, so only the row itself shows it;
+- renaming an item whose name a bound table still holds is refused
+  (`Integrity`): change the column, then reload. Otherwise the next load
+  would mint the old name again and give it every cell;
 - bound cells that were added, changed or removed are written to the fact
   table with a guarded `UPDATE … WHERE <dims> AND value IS NOT DISTINCT FROM
   <loaded value>`. A removed cell sets the value column to NULL and keeps the

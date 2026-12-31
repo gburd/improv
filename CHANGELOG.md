@@ -63,6 +63,18 @@ this project follows [Semantic Versioning](https://semver.org/).
   worker does. A category fed by a `date` column names its items
   `2026-01-02` for everyone; a role with another `DateStyle` may see items
   under the old spelling left over, without cells.
+- **Renaming an item that comes from a Postgres table is refused.** The save
+  changed the name in the model only, so the next load showed the renamed
+  item empty beside a new one, under the old name, with all its cells. The
+  message now names the column to change. Items no bound table names can
+  still be renamed.
+- **A new item in a Postgres model cannot replace someone else's.** Loading a
+  model adds items for new values in its bound tables without counting as a
+  change to the model, so two people could end up using one item id, and the
+  second save renamed the first one's item, together with its cells, views
+  and policies. That save is now a conflict: reload and add the item again.
+- **One save to a Postgres model can delete an item and give its name to a
+  new one, or swap two items' names.** It failed on `item_name_uniq`.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,

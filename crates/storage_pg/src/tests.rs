@@ -1351,6 +1351,91 @@ fn rows_added_by_another_client_survive_a_save() {
         .unwrap();
 }
 
+/// Renaming an item that a bound table names is refused, as renaming its
+/// category is: the next load would read the table's name as another item
+/// holding every cell. An item no table names can be renamed.
+#[test]
+fn an_item_of_a_bound_table_is_renamed_in_the_table() {
+    let Some(url) = live("rename_item") else {
+        return;
+    };
+    let table = format!("rename_item_{}", std::process::id());
+    let mut s = bound_model(&url, &table);
+    let m = s.load_model().unwrap();
+    let mut renamed = m.clone();
+    renamed.items.get_mut(&ItemId(20)).unwrap().name = Name("Gizmo".into());
+    let e = s.save_model(&renamed).unwrap_err().to_string();
+    assert!(
+        e.contains("cannot rename item \"Widget\" to \"Gizmo\"") && e.contains("product"),
+        "{e}"
+    );
+    assert_eq!(s.load_model().unwrap(), m, "nothing was written");
+
+    let mut m = m;
+    m.add_item(ItemId(500), P, "Loose");
+    s.save_model(&m).unwrap();
+    m.items.get_mut(&ItemId(500)).unwrap().name = Name("Spare".into());
+    s.save_model(&m).unwrap();
+    assert_eq!(s.load_model().unwrap(), m);
+    client()
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .unwrap();
+}
+
+/// A load mints items for a bound table's new values without moving the
+/// model's version. An item this client added under such an id, or name,
+/// is a conflict: it must not take over the other's row.
+#[test]
+fn a_new_item_never_takes_over_an_id_another_client_minted() {
+    let Some(url) = live("mint_clash") else {
+        return;
+    };
+    let table = format!("mint_clash_{}", std::process::id());
+    let mut s = bound_model(&url, &table);
+    let m = s.load_model().unwrap();
+    client()
+        .batch_execute(&format!("INSERT INTO {table} VALUES ('Q1', 'East', 7, 7)"))
+        .unwrap();
+    let theirs = PgModelStore::open(&url).unwrap().load_model().unwrap();
+    let east = theirs.items.values().find(|i| i.name.0 == "East").unwrap();
+    for (id, name) in [(east.id, "West"), (ItemId(900), "East")] {
+        let mut mine = m.clone();
+        mine.add_item(id, P, name);
+        let e = s.save_model(&mine).unwrap_err();
+        assert!(matches!(e, StoreError::Conflict(_)), "{id:?} {name}: {e}");
+    }
+    assert_eq!(s.load_model().unwrap(), theirs, "East is still East");
+    client()
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .unwrap();
+}
+
+/// One save can give a deleted item's name to a new item, and swap two
+/// names, although `item_name_uniq` allows a name once per category.
+#[test]
+fn item_names_can_be_freed_and_swapped_in_one_save() {
+    let Some(url) = live("item_names") else {
+        return;
+    };
+    let mut s = PgModelStore::open(&url).unwrap();
+    let mut m = sample();
+    s.save_model(&m).unwrap();
+    s.load_model().unwrap();
+    m.items.remove(&ItemId(13));
+    m.categories.get_mut(&T).unwrap().items.pop();
+    m.inputs.retain(|(_, at), _| at.get(T) != Some(ItemId(13)));
+    m.add_item(ItemId(40), T, "Q4");
+    m.items.get_mut(&ItemId(20)).unwrap().name = Name("Gadget".into());
+    m.items.get_mut(&ItemId(21)).unwrap().name = Name("Widget".into());
+    s.save_model(&m).unwrap();
+    assert_eq!(s.load_model().unwrap(), m);
+
+    // Two items of one name are this model's own mistake, not a conflict.
+    m.add_item(ItemId(41), T, "Q1");
+    let e = s.save_model(&m).unwrap_err();
+    assert!(e.to_string().contains("item_name_uniq"), "{e}");
+}
+
 /// Without a snapshot a save writes every bound cell, unchecked (the
 /// pre-G2 behaviour); a guard matching several rows is a conflict.
 #[test]

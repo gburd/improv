@@ -638,6 +638,115 @@ fn delete_dropped(
     Ok(())
 }
 
+/// Delete the measures, items and categories the model dropped, and the
+/// bindings of measures that are gone. Before anything is written, so an
+/// item can take a dropped one's name; children before parents, should the
+/// catalog grow foreign keys.
+fn delete_dropped_structure(
+    tx: &mut impl GenericClient,
+    mid: i64,
+    model: &Model,
+    base: Option<&PgSnapshot>,
+) -> Result<()> {
+    let measures: Vec<i64> = model.measures.keys().map(|i| i64::from(i.0)).collect();
+    let items: Vec<i64> = model.items.keys().map(|i| i64::from(i.0)).collect();
+    let categories: Vec<i64> = model.categories.keys().map(|i| i64::from(i.0)).collect();
+    for (table, keep) in [
+        ("measure", &measures),
+        ("item", &items),
+        ("category", &categories),
+    ] {
+        delete_dropped(tx, mid, table, keep, base.map(|s| &s.ids[table]))?;
+    }
+    // A measure's binding goes with it: a new measure given its id would
+    // read the old one's table.
+    tx.execute(
+        "DELETE FROM improv.binding b WHERE b.model_id = $1 AND NOT EXISTS \
+         (SELECT 1 FROM improv.measure m WHERE m.model_id = $1 AND m.id = b.measure_id)",
+        &[&mid],
+    )?;
+    Ok(())
+}
+
+/// Write the model's items, touching only the rows that differ: those are
+/// deleted, then inserted, so two items can swap names.
+///
+/// With a snapshot, an id it does not hold is only ever inserted: a load
+/// mints items for new values of a bound table without moving the model's
+/// version, so another client may have given the id (or the name) to an
+/// item since. That is a [`StoreError::Conflict`]; overwriting the row
+/// would hand that item's cells, views and policies to this one.
+///
+/// A renamed item whose old name a table in `bound` still holds is refused:
+/// the next load would read that name as another item, with all the cells.
+fn write_items(
+    tx: &mut impl GenericClient,
+    mid: i64,
+    model: &Model,
+    base: Option<&PgSnapshot>,
+    bound: &[Binding],
+) -> Result<()> {
+    const ITEMS: &str = "unnest($2::int8[], $3::int8[], $4::text[]) n(id, category_id, name)";
+    let (mut ids, mut cats, mut names) = (Vec::new(), Vec::new(), Vec::new());
+    for i in model.items.values() {
+        ids.push(i64::from(i.id.0));
+        cats.push(i64::from(i.category.0));
+        names.push(i.name.0.as_str());
+    }
+    let ours: Option<Vec<i64>> = base.map(|s| s.ids["item"].iter().copied().collect());
+    for r in tx.query(
+        &format!(
+            "DELETE FROM improv.item i USING {ITEMS} WHERE i.model_id = $1 AND i.id = n.id \
+             AND (i.category_id, i.name) IS DISTINCT FROM (n.category_id, n.name) \
+             AND ($5::int8[] IS NULL OR i.id = ANY($5)) \
+             RETURNING i.id, i.category_id, i.name"
+        ),
+        &[&mid, &ids, &cats, &names, &ours],
+    )? {
+        let (id, cat) = (ItemId(id32(r.get(0))?), CategoryId(id32(r.get(1))?));
+        let old: &str = r.get(2);
+        if model.items[&id].category != cat {
+            continue;
+        }
+        for b in bound {
+            let Some((_, col)) = b.dims.iter().find(|(c, _)| *c == cat) else {
+                continue;
+            };
+            let sql = format!(
+                "SELECT EXISTS (SELECT 1 FROM {} t WHERE t.{}::text = $1)",
+                b.table,
+                ident(col)
+            );
+            if tx.query_one(&sql, &[&old])?.get(0) {
+                return Err(StoreError::Integrity(format!(
+                    "cannot rename item {old:?} to {:?}: it comes from column {col} of table {}. \
+                     Change it there, then reload",
+                    model.items[&id].name.0, b.table
+                )));
+            }
+        }
+    }
+    tx.execute(
+        &format!(
+            "INSERT INTO improv.item(model_id, id, category_id, name) \
+             SELECT $1, n.* FROM {ITEMS} WHERE NOT EXISTS (SELECT 1 FROM improv.item i \
+             WHERE i.model_id = $1 AND (i.id, i.category_id, i.name) = (n.id, n.category_id, n.name))"
+        ),
+        &[&mid, &ids, &cats, &names],
+    )
+    .map_err(|e| {
+        let taken = e.code() == Some(&postgres::error::SqlState::UNIQUE_VIOLATION);
+        // Two items of one name in this model clash with no one else's.
+        let distinct: HashSet<_> = cats.iter().zip(&names).collect();
+        if taken && base.is_some() && distinct.len() == names.len() {
+            StoreError::Conflict(CONFLICT_MSG.into())
+        } else {
+            e.into()
+        }
+    })?;
+    Ok(())
+}
+
 /// Write binding `b`'s input cells to its fact table: values only, never DDL
 /// or a row delete (a row may hold other measures).
 ///
@@ -1485,6 +1594,11 @@ impl PgModelStore {
         }
         let base = self.loaded.as_ref();
         if structure {
+            delete_dropped_structure(&mut tx, mid, model, base)?;
+        }
+        // After the deletes: a dropped measure's binding is no longer one.
+        let bound = bindings(&mut tx, model, mid)?;
+        if structure {
             let (ids, names): (Vec<i64>, Vec<&str>) = model
                 .categories
                 .values()
@@ -1496,24 +1610,7 @@ impl PgModelStore {
              ON CONFLICT (model_id, id) DO UPDATE SET name = EXCLUDED.name",
                 &[&mid, &ids, &names],
             )?;
-            let cat_ids = ids;
-
-            let mut ids = Vec::new();
-            let mut cats = Vec::new();
-            let mut names = Vec::new();
-            for i in model.items.values() {
-                ids.push(i64::from(i.id.0));
-                cats.push(i64::from(i.category.0));
-                names.push(i.name.0.as_str());
-            }
-            tx.execute(
-                "INSERT INTO improv.item(model_id, id, category_id, name) \
-             SELECT $1, * FROM unnest($2::int8[], $3::int8[], $4::text[]) \
-             ON CONFLICT (model_id, id) \
-             DO UPDATE SET category_id = EXCLUDED.category_id, name = EXCLUDED.name",
-                &[&mid, &ids, &cats, &names],
-            )?;
-            let item_ids = ids;
+            write_items(&mut tx, mid, model, base, &bound)?;
 
             if !self.has_format && model.measures.values().any(|m| m.format.is_some()) {
                 return Err(StoreError::Pg(NO_FORMAT_COLUMN.into()));
@@ -1537,7 +1634,6 @@ impl PgModelStore {
              formula = EXCLUDED.formula, description = EXCLUDED.description, \
              categories = EXCLUDED.categories{set}",
             ))?;
-            let mut measure_ids = Vec::new();
             for m in model.measures.values() {
                 let format = m.format.as_ref().map(serde_json::to_string).transpose()?;
                 let (kind, formula) = match &m.kind {
@@ -1561,23 +1657,7 @@ impl PgModelStore {
                     &format,
                 ];
                 tx.execute(&upsert, &params[..8 + usize::from(self.has_format)])?;
-                measure_ids.push(id);
             }
-            // Children before parents, should the catalog grow foreign keys.
-            for (table, keep) in [
-                ("measure", &measure_ids),
-                ("item", &item_ids),
-                ("category", &cat_ids),
-            ] {
-                delete_dropped(&mut tx, mid, table, keep, base.map(|s| &s.ids[table]))?;
-            }
-            // A measure's binding goes with it: a new measure given its id
-            // would read the old one's table.
-            tx.execute(
-                "DELETE FROM improv.binding b WHERE b.model_id = $1 AND NOT EXISTS \
-                 (SELECT 1 FROM improv.measure m WHERE m.model_id = $1 AND m.id = b.measure_id)",
-                &[&mid],
-            )?;
 
             let (mut ids, mut names, mut layouts) = (Vec::new(), Vec::new(), Vec::new());
             for v in model.views.values() {
@@ -1631,7 +1711,6 @@ impl PgModelStore {
         }
 
         // Bound cells: values only, never DDL (see `write_bound`).
-        let bound = bindings(&mut tx, model, mid)?;
         let bound_set: HashSet<MeasureId> = bound.iter().map(|b| b.measure).collect();
         let only: Option<BTreeSet<&(MeasureId, Coordinate)>> = only.map(|c| c.iter().collect());
         let full_cells = if let Some(keys) = &only {
