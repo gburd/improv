@@ -46,8 +46,8 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
 - **source** is a table or view name, or a query (`SELECT`, `WITH`, `FROM`,
   `VALUES`, or parenthesized). It is read at bind time through one of the
   extension's own connections (a pool per database, cloned from the loading
-  connection in the entrypoint, `IMPROV_DUCKDB_POOL`, default one per core
-  up to 8), in one transaction, with the caller's settings that change what
+  connection in the entrypoint, `IMPROV_DUCKDB_POOL`, default one per core,
+  2 to 8), in one transaction, with the caller's settings that change what
   a query returns (`SESSION_SETTINGS` in `src/lib.rs`: the schema, the time
   zone, ...). It therefore sees committed data, not the calling
   transaction's uncommitted writes, and not the caller's `TEMP` tables or

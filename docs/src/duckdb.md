@@ -224,8 +224,9 @@ improv: model line 7: definition: parse error at 9: unknown measure: Revnue
 ### Notes
 
 - The source is read through the extension's own connections to the same
-  database (a small pool, `IMPROV_DUCKDB_POOL`, default one per core up to
-  8; they [keep the database open](#a-database-stays-open-after-load-improv)),
+  database (a small pool, `IMPROV_DUCKDB_POOL`, default one per core, at least
+  2 and at most 8; they
+  [keep the database open](#a-database-stays-open-after-load-improv)),
   all of it in one transaction. It means what it means in your session:
   the schema `USE` chose, the time zone and calendar, `file_search_path`,
   `integer_division` and `ieee_floating_point_ops` apply.
@@ -234,6 +235,11 @@ improv: model line 7: definition: parse error at 9: unknown measure: Revnue
   name is an error, or, if a regular table has the same name, that table is
   read. And `getvariable('x')` is NULL. Copy what you need into a regular
   table first, and write a variable's value into the source text.
+- A source can use `improv()` itself, for example a view over a model. Each
+  level takes one connection of the pool while it runs. When all of them are
+  held by calls that wait for one more, a call fails and names
+  `IMPROV_DUCKDB_POOL`: set that environment variable to the number of such
+  queries you run at once times their levels, before `LOAD improv`.
 - On DuckDB 1.5.6 a prepared query (`PREPARE`) keeps the result it was
   prepared with when it has no parameters, whatever happens to the data. Add
   `WHERE now() IS NOT NULL`, which makes DuckDB plan it again each time it

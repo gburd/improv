@@ -452,6 +452,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   fix.  `IMPROV_DUCKDB_POOL=0`, which was ignored, now opens no connections,
   so the file closes as usual for anyone who uses `improv_calc` and not
   `improv()`.  The guide describes the rest, with `CHECKPOINT` before a copy.
+- **DuckDB: a model over another model no longer hangs.** A source that uses
+  `improv()` itself (a view over a model) needs a second connection while it
+  holds the first.  On one core there was only one, and with as many callers
+  as connections each could hold one and wait for another; both waited
+  forever.  There are now at least two connections, a call inside another one
+  goes first, and when no connection can come back the call fails and names
+  `IMPROV_DUCKDB_POOL`, the setting to raise.
 - **DuckDB: table names like `from_erp`, and comments in a source.** On
   DuckDB 1.5.6 a source named `from_...`, `with_...` or `values_...` was
   taken for a query and failed with a syntax error.  On every version a

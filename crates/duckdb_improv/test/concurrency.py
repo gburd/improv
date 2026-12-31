@@ -118,6 +118,53 @@ check("improv() while another session writes", dict(seen), {"one version": 50})
 if commits < 10:
     errors.append(f"the writer committed only {commits} times")
 
+# improv() over a view that uses improv(): the outer call holds a connection
+# while the inner one needs another. With 2 connections and more callers than
+# that, a call works or says what to change; it never waits for good (the
+# job's time limit is the check). A pool of 1 has none for the inner call.
+VIEW = "CREATE VIEW stacked AS SELECT \"K\", value FROM improv('f', 'category K = k\ninput V = v\nW = V')"
+OVER = "SELECT value FROM improv('stacked', 'category K = K\ninput V = value\nX = V * 2')"
+FULL = "set the environment variable IMPROV_DUCKDB_POOL to a larger number"
+
+
+def stacked(pool, threads, rounds):
+    os.environ["IMPROV_DUCKDB_POOL"] = str(pool)
+    db = connect(f"stacked{pool}.duckdb")
+    db.execute("CREATE TABLE f AS SELECT 1 AS k, 21 AS v")
+    seen = collections.Counter()
+    try:
+        db.execute(VIEW)
+    except duckdb.Error as e:
+        return {str(e): 1}
+
+    def call():
+        cur = db.cursor()
+        for _ in range(rounds):
+            try:
+                got = str(cur.execute(OVER).fetchall())
+            except duckdb.Error as e:
+                got = FULL if FULL in str(e) else str(e)
+            with lock:
+                seen[got] += 1
+
+    callers = [threading.Thread(target=call, daemon=True) for _ in range(threads)]
+    for t in callers:
+        t.start()
+    for t in callers:
+        t.join(timeout=60)
+        if t.is_alive():
+            seen["waits for good"] += 1
+            break
+    return seen
+
+
+check("a stacked model, one connection", dict(stacked(1, 1, 1)), {FULL: 1})
+check("a stacked model, one caller", dict(stacked(2, 1, 5)), {"[(42.0,)]": 5})
+seen = stacked(3, 8, 40)
+if set(seen) - {"[(42.0,)]", FULL} or not seen["[(42.0,)]"]:
+    errors.append(f"stacked models, 8 callers: {dict(seen)}")
+print("stacked models, 8 callers, 3 connections:", dict(seen))
+
 # Without its connections the extension does not keep a closed file open, and
 # improv_calc does not need them.
 os.environ["IMPROV_DUCKDB_POOL"] = "0"
@@ -135,4 +182,5 @@ r = subprocess.run([sys.executable, "-c", reopen, os.path.join(TMP, "off.duckdb"
 check("another process opens the closed file", r.stderr[-300:], "")
 
 print("\n".join(errors) or f"concurrency OK: {THREADS} threads x {ROUNDS} rounds (duckdb {duckdb.__version__})")
-sys.exit(1 if errors else 0)
+sys.stdout.flush()
+os._exit(1 if errors else 0)  # not waiting for a caller that hangs

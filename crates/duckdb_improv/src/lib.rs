@@ -9,17 +9,18 @@
 //! The logic lives in `improv_duckdb_model`; this crate moves values across
 //! the C API. `improv(...)` reads its source with SQL at bind time, on a pool
 //! of connections cloned from the one DuckDB hands the entrypoint
-//! (`IMPROV_DUCKDB_POOL`, default one per core up to 8). Each database that
+//! (`IMPROV_DUCKDB_POOL`, default one per core, 2 to 8). Each database that
 //! loads the extension has its own pool.
 //!
 //! EXTENSION-ONLY: the `loadable-extension` feature replaces the DuckDB C API
 //! with the function pointers DuckDB passes in; a normal client
 //! `Connection::open` here panics with "API not initialized".
 
+use std::cell::Cell;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::ops::Deref;
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use duckdb::core::{DataChunkHandle, Inserter, LogicalTypeHandle, LogicalTypeId};
 use duckdb::ffi::{self, duckdb_string_t};
@@ -47,16 +48,30 @@ type BoxErr = Box<dyn Error>;
 /// pool of 0 avoids that, for a user who does not need `improv(...)`.
 struct Pool {
     size: usize,
-    free: Mutex<Vec<Connection>>,
+    state: Mutex<PoolState>,
     returned: Condvar,
 }
 
-/// Connections to open: `IMPROV_DUCKDB_POOL`, else one per core up to 8.
+struct PoolState {
+    free: Vec<Connection>,
+    /// Leases held by threads that are waiting for one more.
+    blocked: usize,
+}
+
+thread_local! {
+    /// The leases this thread holds. DuckDB binds a query on the thread that
+    /// runs it, so an `improv(...)` in the source of another one (a view, a
+    /// subquery) is called on that one's thread, while it holds its lease.
+    static HELD: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Connections to open: `IMPROV_DUCKDB_POOL`, else one per core, at least the
+/// two that a model over another model needs and at most 8.
 fn pool_size() -> usize {
     std::env::var("IMPROV_DUCKDB_POOL")
         .ok()
         .and_then(|v| v.trim().parse().ok())
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)))
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)))
 }
 
 /// A leased connection; dropping it returns the connection to its pool.
@@ -76,13 +91,9 @@ impl Deref for Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        let mut free = self
-            .pool
-            .free
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        free.extend(self.conn.take());
-        self.pool.returned.notify_one();
+        self.pool.lock().free.extend(self.conn.take());
+        HELD.set(HELD.get() - 1);
+        self.pool.returned.notify_all();
     }
 }
 
@@ -93,12 +104,18 @@ impl Pool {
         let free = (0..size).map(|_| con.try_clone()).collect::<Result<_>>()?;
         Ok(Pool {
             size,
-            free: Mutex::new(free),
+            state: Mutex::new(PoolState { free, blocked: 0 }),
             returned: Condvar::new(),
         })
     }
 
-    /// A free connection, waiting for one if all are leased.
+    fn lock(&self) -> MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A free connection, waiting for one if all are leased. When every lease
+    /// is held by a thread that waits here too, none can come back, so that
+    /// is an error.
     fn lease(&self) -> Result<Lease<'_>, BoxErr> {
         if self.size == 0 {
             return Err(
@@ -107,18 +124,34 @@ impl Pool {
                     .into(),
             );
         }
-        let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = HELD.get();
+        let mut state = self.lock();
         loop {
-            if let Some(c) = free.pop() {
+            // A call inside another one goes first: only when it is done do
+            // the connections it holds come back.
+            let mine = held > 0 || state.blocked == 0;
+            if let Some(c) = mine.then(|| state.free.pop()).flatten() {
+                HELD.set(held + 1);
                 return Ok(Lease {
                     pool: self,
                     conn: Some(c),
                 });
             }
-            free = self
+            if state.blocked + held == self.size {
+                return Err(format!(
+                    "improv: a source that uses improv() itself needs one more connection for \
+                     each level, and all {} are held by calls that wait for one; set the \
+                     environment variable IMPROV_DUCKDB_POOL to a larger number before LOAD improv",
+                    self.size
+                )
+                .into());
+            }
+            state.blocked += held;
+            state = self
                 .returned
-                .wait(free)
+                .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
+            state.blocked -= held;
         }
     }
 }
