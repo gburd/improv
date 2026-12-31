@@ -855,6 +855,15 @@ impl App {
                 return;
             }
         };
+        // Nobody changed the text: send nothing. The value may have more digits
+        // than the 15 the editor shows. (With a change on its way the cell
+        // may hold another value by now: send it.)
+        let held = sheet::value(&self.model, &self.snapshot, measure, &k)
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        if self.pending == 0 && text == held {
+            return;
+        }
         let ty = self.model.measures[&measure].value_type;
         match crate::entry::parse(&self.model, &self.locale, ty, &text) {
             Ok(value) => {
@@ -908,6 +917,33 @@ impl App {
             .get(&m)
             .map(|x| x.name.0.clone())
             .unwrap_or_default()
+    }
+}
+
+/// Whether `m` is the user turning from the cell being edited to something
+/// else. What was typed is stored first: it belongs to the cell on screen
+/// now, and the message may show another measure, page or layout.
+fn leaves_the_cell(m: &Message) -> bool {
+    use sheet::Event;
+    match m {
+        Message::Sheet(Event::Clicked(_) | Event::Activated(_) | Event::Extended(_))
+        | Message::ShowMeasure(_)
+        | Message::EditFormula(_)
+        | Message::Grab(_)
+        | Message::Page(..)
+        | Message::Transpose
+        | Message::OpenView(_)
+        | Message::SaveView
+        | Message::ToggleChart
+        | Message::Open
+        | Message::SaveAs
+        | Message::Dropped(_)
+        | Message::Undo
+        | Message::Redo
+        | Message::Print => true,
+        #[cfg(windows)]
+        Message::DroppedCells(..) => true,
+        _ => false,
     }
 }
 
@@ -1017,6 +1053,13 @@ impl cosmic::Application for App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if self.editing.is_some() && leaves_the_cell(&message) {
+            self.commit_edit();
+            // Refused: the editor keeps the text, and nothing moves under it.
+            if self.editing.is_some() {
+                return Task::none();
+            }
+        }
         match message {
             Message::Service(u) => {
                 let opened = matches!(u, Update::Opened(..));
@@ -1043,9 +1086,6 @@ impl cosmic::Application for App {
             }
             Message::Sheet(sheet::Event::Scrolled(to)) => self.origin = to,
             Message::Sheet(sheet::Event::Clicked(c)) => {
-                if self.editing.is_some() {
-                    self.commit_edit();
-                }
                 self.cursor = c;
                 self.anchor = None;
             }
@@ -1728,6 +1768,51 @@ mod tests {
         );
         let q = sheet::value(&app.model, &app.snapshot, MeasureId(100), &k);
         assert_eq!(q, Some(improv_engine::CellValue::num(75.0)));
+    }
+
+    /// What is typed in a cell is stored there when the user turns to another
+    /// measure, layout, formula or cell without pressing Enter. A refused
+    /// text keeps its editor, and nothing moves under it.
+    #[test]
+    fn turning_elsewhere_stores_the_text_where_it_was_typed() {
+        let q = MeasureId(100);
+        let cell = |t, p| -> improv_engine::CoordKey { [(1, t), (2, p)].into_iter().collect() };
+        for leave in [
+            Message::ShowMeasure(1),
+            Message::Transpose,
+            Message::EditFormula(0),
+            Message::Grab(CategoryId(1)),
+            Message::ToggleChart,
+            Message::Sheet(sheet::Event::Clicked(Cell { row: 1, col: 1 })),
+        ] {
+            let (mut app, mut rx) = live(revenue_model());
+            app.cursor = Cell { row: 0, col: 1 };
+            typed(&mut app, "7");
+            send(&mut app, leave.clone());
+            assert!(app.editing.is_none(), "{leave:?}");
+            assert_eq!(app.pending, 1, "{leave:?} stored nothing");
+            let u = next(&mut rx);
+            let Update::Edited(cells, ..) = &u else {
+                panic!("{leave:?}: {u:?}")
+            };
+            assert_eq!(
+                (cells[0].measure, &cells[0].at),
+                (q, &cell(10, 21)),
+                "{leave:?}"
+            );
+            app.apply(u);
+        }
+        let (mut app, _rx) = live(revenue_model());
+        typed(&mut app, "x");
+        send(&mut app, Message::ShowMeasure(1));
+        assert_eq!(app.editing, Some((Cell::default(), "x".into())));
+        assert_eq!(app.layout.as_ref().map(|l| l.measure), Some(q));
+        assert!(app.status.contains("not a number"), "{}", app.status);
+        // Opened and left as it was: nothing to store.
+        let _ = cosmic::Application::on_escape(&mut app);
+        let _ = app.begin_edit(None);
+        send(&mut app, Message::ShowMeasure(1));
+        assert_eq!((app.pending, app.editing.is_none()), (0, true));
     }
 
     #[test]

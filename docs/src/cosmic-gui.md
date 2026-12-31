@@ -53,7 +53,9 @@ with no GPU backend. Without an argument the model is in memory only.
   move; Ctrl+Home and Ctrl+End go to the first and last cell; Shift extends
   a range.
 - **Editing.** Type on a cell, or press Enter or F2, or double-click it, to
-  edit it; Enter commits and moves down, Escape cancels, Delete clears. The
+  edit it; Enter commits and moves down, Escape cancels, Delete clears.
+  Turning to anything else (another cell, another measure, a tile, Swap)
+  commits what you typed to the cell you typed it in. The
   text is read by the measure's value type, as everywhere in Improv: `42` in
   a Text measure is text, and text that is not a number in a Number measure
   is refused with the reason. Derived cells are computed, not entered.

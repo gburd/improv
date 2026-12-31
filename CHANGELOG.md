@@ -171,6 +171,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   text the cell refuses stays in the editor, as before. An editor opened and
   left unchanged stores nothing, so a value with more than 15 digits keeps
   them all.
+- **`improv-cosmic` no longer writes a cell's text into another measure.**
+  With a cell being edited, picking another measure, page or view, pivoting
+  or pressing Swap left the editor open over the new grid, and Enter then
+  wrote the text into whatever cell was under it. The text is now stored in
+  the cell it was typed in before the grid changes. A text the cell refuses
+  keeps the editor and the grid as they are.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
