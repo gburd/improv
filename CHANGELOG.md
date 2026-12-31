@@ -655,6 +655,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   `Price = 0.1` could change from true to false. The worker now reads what a
   load reads, in `sum`, `avg`, `min` and `max` too.
 
+- **pg_improv: `improv.cells` and `improv.what_if` work on a standby.** Both
+  failed there with `cannot assign TransactionIds during recovery`, although
+  they write nothing. On a primary they no longer use up a transaction id.
+
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that

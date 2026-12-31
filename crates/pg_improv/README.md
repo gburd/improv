@@ -617,10 +617,10 @@ and `count_distinct` equals `count(DISTINCT …)`.
 
 ### Standbys and failover
 
-The result tables are ordinary tables, so a physical standby has them, and
+The result tables are ordinary tables, so a physical standby has them.
 `improv.status` works there (`lag_bytes` is measured from the replay
-position). No sync worker runs on a hot standby: it starts once recovery
-ends. A logical slot does not survive a promotion unless it is a failover
+position), and so do `improv.cells`, `items`, `measures` and `what_if`. No
+sync worker runs on a hot standby: it starts once recovery ends. A logical slot does not survive a promotion unless it is a failover
 slot (PG 17+), so there are two cases.
 
 - **PG 15 and 16, or no slot sync.** After a promotion the worker on the new

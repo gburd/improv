@@ -308,12 +308,15 @@ fn evaluate(m: &Model, targets: &[MeasureId]) -> Res<Cells> {
     }
 }
 
-/// Whether relation `table` exists.
+/// Whether relation `table` exists.  Read-only SPI, as `improv.cells` and
+/// `improv.what_if` run on a standby, where nothing may assign an xid.
 pub(crate) fn exists(table: &str) -> Res<bool> {
-    Ok(
-        Spi::get_one_with_args::<bool>("SELECT to_regclass($1) IS NOT NULL", &[table.into()])?
-            == Some(true),
-    )
+    let found = Spi::connect(|c| {
+        c.select("SELECT to_regclass($1) IS NOT NULL", None, &[table.into()])?
+            .first()
+            .get_one::<bool>()
+    })?;
+    Ok(found == Some(true))
 }
 
 /// Recompute `plan.targets` and write their changed result rows (only rows
@@ -800,10 +803,15 @@ fn what_if_rows(model: &str, edits: &JsonB) -> Res<Vec<WhatIfRow>> {
     // nothing, or a misleading delta, back.
     let owner = super::owner::owner_of(mid)?;
     if let Some(o) = owner {
-        let (role, may) = Spi::get_two_with_args::<String, bool>(
-            "SELECT r::text, improv.may_act_as(r) FROM (SELECT $1::regrole AS r) s",
-            &[o.into()],
-        )?;
+        let (role, may) = Spi::connect(|c| {
+            c.select(
+                "SELECT r::text, improv.may_act_as(r) FROM (SELECT $1::regrole AS r) s",
+                None,
+                &[o.into()],
+            )?
+            .first()
+            .get_two::<String, bool>()
+        })?;
         if may != Some(true) {
             return Err(format!(
                 "permission denied for improv model {name:?}: what_if needs to act as its \

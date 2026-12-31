@@ -35,12 +35,18 @@ use super::Res;
 /// 0.11.0 added the column, when a model acts as its caller (as before).
 pub(crate) fn owner_of(mid: i64) -> Res<Option<pg_sys::Oid>> {
     // Through to_jsonb, so a catalog without the column reads NULL.
-    let (owner, exists) = Spi::get_two_with_args::<pg_sys::Oid, bool>(
-        "SELECT o, EXISTS (SELECT 1 FROM pg_roles WHERE oid = o) \
-         FROM (SELECT (to_jsonb(m) ->> 'owner')::regrole::oid AS o \
-               FROM improv.model m WHERE m.id = $1) s",
-        &[mid.into()],
-    )?;
+    // (Read-only SPI: `get_two` assigns an xid, which a standby refuses.)
+    let (owner, exists) = Spi::connect(|c| {
+        c.select(
+            "SELECT o, EXISTS (SELECT 1 FROM pg_roles WHERE oid = o) \
+             FROM (SELECT (to_jsonb(m) ->> 'owner')::regrole::oid AS o \
+                   FROM improv.model m WHERE m.id = $1) s",
+            None,
+            &[mid.into()],
+        )?
+        .first()
+        .get_two::<pg_sys::Oid, bool>()
+    })?;
     match (owner, exists) {
         (Some(o), Some(false)) => Err(format!(
             "the owner of improv model {mid} (role oid {}) no longer exists: give the model \

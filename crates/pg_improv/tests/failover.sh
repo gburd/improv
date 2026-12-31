@@ -3,7 +3,8 @@
 # under a steady writer, and a streaming standby (pg_basebackup -R) follows
 # it. Checks that:
 #   - the result tables replicate as ordinary tables;
-#   - no sync worker runs on the hot standby, and improv.status works there;
+#   - no sync worker runs on the hot standby, and improv.status, the filtered
+#     reads (improv.cells, ...) and improv.what_if work there;
 #   - after the primary stops and the standby is promoted, the worker starts
 #     on the new primary, every model's results equal a fresh recalc and the
 #     SQL aggregates, and the models keep following writes.
@@ -130,6 +131,12 @@ run() {
 		"no sync worker on the hot standby"
 	eq "$(qb "SELECT sync_mode || ' ' || (lag_bytes IS NULL OR lag_bytes >= 0) FROM improv.status('fa')")" \
 		"logical true" "improv.status on the standby"
+	# the filtered reads and what_if write nothing, so they work there too
+	for r in "cells('fb','Price')" "cells('fb','Revenue')" "items('fb')" "measures('fb')" \
+		"what_if('fb','[{\"measure\":\"Price\",\"coord\":{\"Product\":\"Gadget\"},\"value\":21}]')"; do
+		eq "$(qb "SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM improv.$r x")" \
+			"$(qa "SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM improv.$r x")" "improv.${r%%(*} on the standby"
+	done
 	if [ "$mode" = failover ]; then
 		wait_for qb "SELECT synced AND NOT temporary FROM pg_replication_slots WHERE slot_name = 'improv_db'" t \
 			"improv_db synced to the standby"
