@@ -566,14 +566,18 @@ pub extern "C-unwind" fn improv_worker_main(_arg: pg_sys::Datum) {
     // SAFETY: reading a GUC variable on the backend thread.
     let gather = unsafe { pg_sys::max_parallel_workers_per_gather };
     improv_engine::dataflow::set_max_workers(usize::try_from(gather).unwrap_or(0) + 1);
-    // The slot sends values as text in this session's style; `live` reads
-    // dates as ISO and a zoneless `timestamp` as UTC, as the docs promise.
+    // The slot sends values as text in this session's style: the one every
+    // load reads them in. `live` reads dates as ISO and a zoneless
+    // `timestamp` as UTC, as the docs promise.
     // No JIT: once autovacuum has analyzed a catalog of ~1,000 models, the
     // per-poll queries pass jit_above_cost and were compiled on every
     // poll, 2.5x the idle worker's CPU (0.11 to 0.27 of a core).
     BackgroundWorker::transaction(|| {
-        Spi::run("SET TimeZone = 'UTC'; SET DateStyle = 'ISO'; SET jit = off")
-            .expect("set the session style")
+        for (name, value) in super::owner::STYLE {
+            let (name, value) = (name.to_string_lossy(), value.to_string_lossy());
+            Spi::run(&format!("SET {name} = '{value}'")).expect("set the session style");
+        }
+        Spi::run("SET jit = off").expect("turn JIT off")
     });
     log!("pg_improv sync worker started on database {db:?}");
     let mut swept = Instant::now();

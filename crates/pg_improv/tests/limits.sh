@@ -177,10 +177,7 @@ for s in "create_model('d')" "bind_category('d','K','big','k')" \
 	"bind_measure('d','V','big','v')" "define('d','W = V * 1')"; do
 	q "SELECT improv.$s" >/dev/null
 done
-# Build d's result from the base now: a fresh logical model builds its live
-# state on its first decoded change, and nothing writes to big after the
-# recreate, so force the initial load with a recalc.
-q "SELECT improv.recalc('d')" >/dev/null
+# The worker fills a new model by itself: no write to big and no recalc.
 wait_for "$DW" 150001 "d rebuilt from the base at full size" 90
 wait_for "SELECT fold_bytes = 0 AND engine_bytes > 150000 * 200 FROM improv.status('d')" t \
 	"status shows d's engine memory (150k cells)"
@@ -191,7 +188,6 @@ for s in "create_model('agg')" "bind_category('agg','K','ev','k')" \
 	"bind_measure('agg','V','ev','v', agg => 'count_distinct')" "define('agg','W = V * 1')"; do
 	q "SELECT improv.$s" >/dev/null
 done
-q "SELECT improv.recalc('agg')" >/dev/null
 wait_for "SELECT count(*) FROM improv_agg.w" 50000 "agg in sync"
 wait_for "SELECT fold_bytes > 50000 * 500 FROM improv.status('agg')" t "status shows agg's fold state (50k coordinates)" 120
 echo "   status: $(q "SELECT 'd: ' || pg_size_pretty(d.engine_bytes) || ' engine; agg: ' || pg_size_pretty(a.fold_bytes) || ' fold + ' || pg_size_pretty(a.engine_bytes) || ' engine' FROM improv.status('d') d, improv.status('agg') a")"

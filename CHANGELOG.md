@@ -591,6 +591,18 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **A change made while a client connects to `/v1/changes` is announced.** It
   could be missed until the next change.
 
+- **pg_improv: results no longer depend on the writer's date and time
+  settings.** In `trigger` and `commit` modes, and in `improv.recalc`, a
+  model read its tables under the settings of whoever wrote. A session with
+  another `DateStyle`, `TimeZone` or `extra_float_digits` then named the same
+  `date`, `timestamptz` or `float8` dimension value differently: its write
+  added a second item and left the old result row, so totals counted the row
+  twice, and a `date` measure could move by a day. Every read now uses ISO
+  dates, UTC and full precision, as the sync worker always did. If writers
+  with other settings have used a `trigger` or `commit` model, run
+  `improv.recalc('<model>')` once after the update to remove the rows under
+  the old names.
+
 - **pg_improv: `TRUNCATE ... CASCADE` reaches a `commit`-mode model.** The
   recompute at COMMIT was skipped after a `TRUNCATE` with `CASCADE`, whether
   it named a bound table or reached one through a foreign key, so the

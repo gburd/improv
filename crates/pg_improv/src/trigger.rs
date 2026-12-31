@@ -1339,6 +1339,65 @@ mod tests {
         assert_eq!(count("improv_plan.revenue"), 0);
     }
 
+    /// A model's items and dates do not depend on the writer's DateStyle,
+    /// TimeZone or extra_float_digits: in trigger mode, and in commit mode
+    /// with and without row capture, a write under other settings updates
+    /// the rows a first load made instead of adding rows named otherwise.
+    #[pg_test]
+    fn a_writers_settings_do_not_name_items() {
+        for (mode, capture) in [
+            ("trigger", "relations"),
+            ("commit", "relations"),
+            ("commit", "rows"),
+        ] {
+            let m = format!("st_{mode}_{capture}");
+            Spi::run(&format!(
+                "SET TimeZone = 'UTC'; SET DateStyle = 'ISO'; SET extra_float_digits = 1;
+                 SET improv.commit_capture = '{capture}';
+                 CREATE TABLE {m} (day date, at timestamptz, x float8, v float8, due date);
+                 INSERT INTO {m} VALUES
+                   ('2026-07-01', '2026-07-01 12:00+00', 0.30000000000000004, 10, '2026-07-01'),
+                   ('2026-07-02', '2026-07-02 12:00+00', 2, 20, '2026-08-01');
+                 SELECT improv.create_model('{m}');
+                 SELECT improv.set_sync_mode('{m}', 'manual');
+                 SELECT improv.bind_category('{m}', 'Day', '{m}', 'day');
+                 SELECT improv.bind_category('{m}', 'At', '{m}', 'at');
+                 SELECT improv.bind_category('{m}', 'X', '{m}', 'x');
+                 SELECT improv.bind_measure('{m}', 'V', '{m}', 'v');
+                 SELECT improv.bind_measure('{m}', 'Due', '{m}', 'due');
+                 SELECT improv.define('{m}', 'W = V * 1');
+                 SELECT improv.define('{m}', 'Mon = MONTH(Due)');
+                 SELECT improv.set_sync_mode('{m}', '{mode}');
+                 SET TimeZone = 'Europe/Berlin'; SET DateStyle = 'German';
+                 SET extra_float_digits = 0;
+                 UPDATE {m} SET v = v + 1 WHERE v = 10;"
+            ))
+            .unwrap();
+            if mode == "commit" {
+                commit();
+            }
+            let all = |t: &str| {
+                text(&format!(
+                    "SELECT string_agg(concat_ws('|', day, at, x, value), ' ' ORDER BY day) \
+                     FROM improv_{m}.{t}"
+                ))
+            };
+            let want = |a: &str, b: &str| {
+                format!(
+                    "2026-07-01|2026-07-01 12:00:00+00|0.30000000000000004|{a} \
+                     2026-07-02|2026-07-02 12:00:00+00|2|{b}"
+                )
+            };
+            assert_eq!(all("w"), want("11", "20"), "{mode}, {capture}");
+            assert_eq!(all("mon"), want("7", "8"), "{mode}, {capture}");
+            assert_eq!(
+                text("SELECT current_setting('DateStyle') || ' ' || current_setting('TimeZone')"),
+                "German, DMY Europe/Berlin",
+                "the writer keeps its settings"
+            );
+        }
+    }
+
     /// B2: with `improv.commit_capture = 'rows'`, COMMIT recomputes only
     /// the captured coordinates (the results equal a full recompute's), and
     /// falls back to a full recompute when a write got past the capture or

@@ -21,7 +21,8 @@
 //! pinned to `pg_catalog, pg_temp`, so no schema can shadow a name the
 //! generated SQL uses, and `row_security` is pinned on, since with
 //! it off (as pg_dump and pg_restore set it) a policy that applies to the
-//! owner makes its reads fail instead of filtering them. All of it is
+//! owner makes its reads fail instead of filtering them. [`STYLE`] is
+//! pinned too, so a value has one text whoever writes it. All of it is
 //! restored afterwards, on error too.
 
 use pgrx::prelude::*;
@@ -72,8 +73,20 @@ pub(crate) fn as_catalog<R>(f: impl FnOnce() -> Res<R>) -> Res<R> {
     as_role(Some(pg_sys::BOOTSTRAP_SUPERUSERID.into()), f)
 }
 
+/// The settings a value's text depends on.  An item is named by the text of
+/// its column (`day::text`), and a `date` or `timestamp` measure is read in
+/// the session's time zone, so every session that reads a bound table must
+/// use the same ones: the sync worker sets these for its whole session.
+pub(crate) const STYLE: [(&std::ffi::CStr, &std::ffi::CStr); 5] = [
+    (c"TimeZone", c"UTC"),
+    (c"DateStyle", c"ISO"),
+    (c"IntervalStyle", c"postgres"),
+    (c"extra_float_digits", c"1"),
+    (c"bytea_output", c"hex"),
+];
+
 /// Run `f` as `role` (as the current role when `None`), restricted, with
-/// `search_path = pg_catalog, pg_temp` and `row_security = on`.
+/// `search_path = pg_catalog, pg_temp`, `row_security = on` and [`STYLE`].
 pub(crate) fn as_role<R>(role: Option<pg_sys::Oid>, f: impl FnOnce() -> Res<R>) -> Res<R> {
     let Some(role) = role else { return f() };
     let (mut saved, mut ctx) = (pg_sys::InvalidOid, 0);
@@ -83,10 +96,11 @@ pub(crate) fn as_role<R>(role: Option<pg_sys::Oid>, f: impl FnOnce() -> Res<R>) 
     let nest = unsafe {
         pg_sys::GetUserIdAndSecContext(&mut saved, &mut ctx);
         let nest = pg_sys::NewGUCNestLevel();
-        for (name, value) in [
+        let settings = [
             (c"search_path", c"pg_catalog, pg_temp"),
             (c"row_security", c"on"),
-        ] {
+        ];
+        for (name, value) in settings.into_iter().chain(STYLE) {
             pg_sys::set_config_option(
                 name.as_ptr(),
                 value.as_ptr(),

@@ -191,7 +191,16 @@ A measure's type comes from its column: numbers (`int*`, `float*`,
 measure has the type of its formula, so `improv.define('plan', 'Pricey =
 Price > 15')` makes `improv_plan.pricey` a `boolean` column. Result tables'
 `value` columns are `double precision`, `boolean`, `text` or `timestamptz`.
-Other column types are refused by `bind_measure`. A derived measure with
+Other column types are refused by `bind_measure`.
+
+An item is named by the text of its column's value, always with ISO dates,
+in UTC, and with every digit of a float, whatever the `DateStyle`,
+`TimeZone` and `extra_float_digits` of the session that writes the row or
+calls `improv.recalc`. A `timestamptz` dimension is therefore labelled in
+UTC (`2026-07-01 12:00:00+00`), and a `date` measure is midnight UTC of its
+day.
+
+A derived measure with
 no dimensions (`MaxVol = MAX(Vol OVER Person)` over a measure of Person
 alone) gets a one-row result table with just the `value` column; it has no
 row while the formula has no cell.
