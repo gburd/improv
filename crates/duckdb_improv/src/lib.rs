@@ -545,6 +545,7 @@ impl VTab for ImprovModel {
         }
         bind.add_result_column("value", double());
         bind.add_result_column("value_text", varchar());
+        bind.set_cardinality(cells.len() as u64, true);
         Ok(ModelBind {
             ncats: spec.categories.len(),
             cells,

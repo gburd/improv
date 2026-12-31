@@ -521,6 +521,22 @@ Share	3	0.5	0.5
 Total	NULL	6.0	6
 Two	NULL	2.0	2
 
+# --- the planner --------------------------------------------------------------------------
+
+# DuckDB plans a join on the number of rows: the 5 of `sales` are hashed (the
+# second child of the join), not the model's 5000.
+query I
+SELECT count(*) FROM improv('FROM range(5000) t(k)', 'category K = k
+W = POSITION(K)') m JOIN sales ON m."K" = sales.year::VARCHAR;
+----
+5
+
+query II
+EXPLAIN SELECT count(*) FROM improv('FROM range(5000) t(k)', 'category K = k
+W = POSITION(K)') m JOIN sales ON m."K" = sales.year::VARCHAR;
+----
+physical_plan	<REGEX>:.*IMPROV.*5,?000 rows.*
+
 # --- a category's items ---------------------------------------------------------------
 
 # In the column's own order, whatever default_order says.

@@ -455,6 +455,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   NULL, and DuckDB 2.0 dropped rows from a join that 1.5.6 kept.  Both
   functions now return NULL when either argument is NULL.  **Results change**
   for a formula that needs no inputs and is given NULL: leave `inputs` out.
+- **DuckDB: `improv()` tells the planner how many rows it returns.** DuckDB
+  assumed about one, so a join with a small table was built around the
+  model's rows instead of the small table's.
 - **DuckDB: a way to let the file go.** After `LOAD improv` a database stays
   open until the process ends: a notebook that closes its file and connects
   to it again waits forever, and a copy of the database file alone misses
