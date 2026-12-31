@@ -6,6 +6,21 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **Decimals load back exactly.** A number with 16 or 17 digits could change
+  in its last digit when it was read from JSON: about one in ten on a
+  Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,
+  and in DuckDB's `improv_calc`. On a bound table this also refused some
+  edits as conflicts that were not. `serde_json` now reads doubles exactly
+  (`float_roundtrip`).
+
+### Security
+- **Dependency updates** for the advisories published since 0.15.0:
+  serde_json 1.0.158 (RUSTSEC-2026-0649, -0650, -0659), zbus 5.19.2
+  (RUSTSEC-2026-0724, -0740) and zvariant 5.15.2 (RUSTSEC-2026-0741), in
+  every lockfile; url 2.5.9 in pg_improv's too. The yanked wasmi,
+  owned_ttf_parser, serde and pin-project-lite releases are replaced.
+
 ## [0.15.0] - 2026-11-23
 
 ### Added

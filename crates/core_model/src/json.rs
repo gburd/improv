@@ -152,4 +152,26 @@ mod tests {
         assert!(from_str::<u32>("1 2").is_err());
         assert!(from_str::<u32>("[").is_err());
     }
+
+    /// Every double reads back as itself (serde_json's `float_roundtrip`).
+    #[test]
+    fn doubles_survive_a_round_trip() {
+        // The first two changed in their last digit without the feature.
+        let mut bad = Vec::new();
+        let mut bits = 0x9e37_79b9_7f4a_7c15_u64;
+        let fixed = [9.413004193968255e-07, f64::MAX, f64::MIN_POSITIVE, 0.1];
+        let random = (0..4_000).map(|_| {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            f64::from_bits(bits)
+        });
+        for v in fixed.into_iter().chain(random).filter(|v| v.is_finite()) {
+            let back: f64 = from_str(&to_string(&v).unwrap()).unwrap();
+            if back.to_bits() != v.to_bits() {
+                bad.push(v);
+            }
+        }
+        assert!(bad.is_empty(), "{} changed: {:?}", bad.len(), &bad[..1]);
+    }
 }

@@ -43,7 +43,9 @@ repository = "https://github.com/gburd/improv"
 # Core deps shared across crates. Pinned; bump deliberately.
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# float_roundtrip: without it the reader can be off by one in a double's last
+# digit, so a saved value would not load back as itself.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 # A formula 256 levels deep: its recursion grows the stack where a thread's is
 # nearly used (stacker), and its JSON reads past serde_json's 128-level limit
 # (serde_stacker). MIT OR Apache-2.0.
