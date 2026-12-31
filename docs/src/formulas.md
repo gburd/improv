@@ -360,10 +360,12 @@ Final   = REDUCE(0, Deposits OVER Time, LAMBDA(acc, d, acc * 1.01 + d))
   parentheses, as `Square` does.
 - `MAP(x, …, LAMBDA(p, …, body))` applies the body cell by cell.
 - `SCAN(init, x OVER T, LAMBDA(acc, v, body))` folds along `T` in item
-  order: each item's result is the body with `acc` the previous item's
-  result (`init` before the first) and `v` the item's value. `REDUCE`
-  keeps only the last. Both are recurrences underneath, so they update
-  incrementally.
+  order: each item's result is the body with `acc` the last result so far
+  (`init` before the first) and `v` the item's value. `REDUCE` keeps only
+  the last. An item where `x` has no cell is skipped, as in an aggregation:
+  it has no result, and `acc` carries across it, so `REDUCE(0, x OVER T,
+  LAMBDA(acc, v, acc + v))` is `SUM(x OVER T)`. Both are recurrences
+  underneath, so they update incrementally.
 
 More forms of the same kind:
 
@@ -506,6 +508,22 @@ incrementally: an edit re-runs the chain it is in. Rules:
 - the measures it reads together range over all of its categories (they
   supply its cells);
 - other cycles between measures are still errors.
+
+At each item the formula has a cell by the rules it has anywhere else. A
+missing cell matters only where the formula needs it: `+ IF(Paid, In - Out,
+In)` needs `Out` only where `Paid` is true, and the default of `PREV` is read
+only where there is no earlier value. An item where the formula has no cell
+breaks the chain, and the next item starts from the default again:
+
+```text
+Deposits:  Jan 10, Feb no cell, Mar 5
+PREV(Balance, Time, 1, 0) + Deposits                gives  10, no cell, 5
+PREV(Balance, Time, 1, 0) + COALESCE(Deposits, 0 * Rate)   gives  10, 10, 15
+Latest = COALESCE(Count, PREV(Latest, Time))        carries the last Count on
+```
+
+(`Rate` is any measure with a cell in every period.) To pass over the gaps
+instead, use `SCAN`.
 
 Every evaluation still terminates: a scan is as long as the category.
 

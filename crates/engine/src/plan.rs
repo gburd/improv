@@ -55,13 +55,16 @@ pub enum PlanNodeKind {
     /// A recurrence along `cat`: per group of the other categories, items in
     /// `order`, each cell is `body` evaluated (by the scalar evaluator) with
     /// `refs` at its coordinate and each slot's placeholder bound to this
-    /// measure's own value `back` items earlier (or the slot's default).
+    /// measure's own value `back` items earlier (or the slot's default). With
+    /// `fold`, items without a cell of the first of `refs` are passed over,
+    /// and "earlier" is the last value there is, however far back.
     Recurrence {
         body: improv_core_model::Expr,
         refs: Vec<(MeasureId, PlanNode)>,
         slots: Vec<(MeasureId, i64, Option<improv_core_model::Expr>)>,
         cat: CategoryId,
         order: Vec<ItemId>,
+        fold: bool,
     },
     /// An outer union: at each coordinate of the domain, the first of `args`
     /// with a cell there. The domain is every item combination of `grid`

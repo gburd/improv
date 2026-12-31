@@ -345,8 +345,9 @@ pub fn derived_shape(
 }
 
 /// `SCAN(init, x OVER T, body)` / `REDUCE`: the fold is a recurrence along
-/// T (the accumulator is the previous item's value, `init` before the
-/// first; the value is `x` at this item), and REDUCE keeps its last value.
+/// the items of T where x has a cell (the accumulator is the value at the
+/// last of them, `init` before the first; the value is `x` at this item), and
+/// REDUCE keeps its last value.
 /// Only as the whole formula: define the fold as its own measure.
 fn compile_fold(ctx: &CompileContext, last: bool, args: &[Expr]) -> Result<PlanNode> {
     let (init, x, body) = match args {
@@ -404,9 +405,11 @@ fn compile_fold(ctx: &CompileContext, last: bool, args: &[Expr]) -> Result<PlanN
     }
     let mut ids: Vec<MeasureId> = body.referenced_measures();
     ids.extend(init.referenced_measures());
-    ids.retain(|i| *i != acc);
+    ids.retain(|i| *i != acc && *i != xid);
     ids.sort();
     ids.dedup();
+    // The folded measure first, also when the body ignores its value.
+    ids.insert(0, xid);
     let own = Dim::of(m.categories.clone());
     let mut refs = Vec::new();
     for id in ids {
@@ -430,6 +433,7 @@ fn compile_fold(ctx: &CompileContext, last: bool, args: &[Expr]) -> Result<PlanN
             slots: vec![(acc, 1, Some(init.clone()))],
             cat,
             order: ctx.items_of(cat),
+            fold: true,
         },
         ty: ty.clone(),
     };
@@ -472,7 +476,6 @@ const SLOT_BASE: u32 = u32::MAX - 1024;
 /// function), and its references must together range over the measure's
 /// categories (they supply the cells).
 fn compile_recurrence(ctx: &CompileContext, target: MeasureId, expr: &Expr) -> Result<PlanNode> {
-    use improv_core_model::Value;
     let m = ctx
         .measures
         .get(&target)
@@ -605,7 +608,6 @@ fn compile_recurrence(ctx: &CompileContext, target: MeasureId, expr: &Expr) -> R
             "the measures it reads must together range over all of its categories",
         ));
     }
-    let _ = Value::Number(0.0);
     Ok(PlanNode {
         kind: PlanNodeKind::Recurrence {
             body,
@@ -613,6 +615,7 @@ fn compile_recurrence(ctx: &CompileContext, target: MeasureId, expr: &Expr) -> R
             slots,
             cat,
             order: ctx.items_of(cat),
+            fold: false,
         },
         ty: TypeInfo {
             value_type: m.value_type,

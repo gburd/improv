@@ -49,7 +49,34 @@ pub fn eval(
     env: &HashMap<MeasureId, CellValue>,
 ) -> Result<Option<CellValue>, ScalarError> {
     check(expr)?;
-    Ok(eval_checked(expr, env))
+    Ok(eval_at(expr, env, false).map(|(v, _)| v))
+}
+
+/// A set of a measure's categories, a bit each; [`OWN`] is one more.
+pub(crate) type Cats = u64;
+
+/// In a [`Cats`]: a value of the measure being computed itself, from an
+/// earlier item (see `recurrence`), which has all of its categories.
+pub(crate) const OWN: Cats = 1 << 63;
+
+/// The cells [`eval_at`] reads at one coordinate.
+pub(crate) trait Cells {
+    /// Measure `m`'s value here, and the categories its cell has. With
+    /// `probe`, an earlier value that does not exist reads as an error: the
+    /// caller asks where a formula has cells, not what they hold.
+    fn get(&self, m: MeasureId, probe: bool) -> Option<(CellValue, Cats)>;
+    /// The categories `e` ranges over.
+    fn dims(&self, e: &Expr) -> Cats;
+}
+
+/// A scalar formula has no categories.
+impl Cells for HashMap<MeasureId, CellValue> {
+    fn get(&self, m: MeasureId, _probe: bool) -> Option<(CellValue, Cats)> {
+        self.get(&m).map(|v| (v.clone(), 0))
+    }
+    fn dims(&self, _: &Expr) -> Cats {
+        0
+    }
 }
 
 /// Reject what a scalar evaluation cannot do, before evaluating anything, so
@@ -98,45 +125,83 @@ fn check_here(expr: &Expr) -> Result<(), ScalarError> {
     }
 }
 
-fn eval_checked(expr: &Expr, env: &HashMap<MeasureId, CellValue>) -> Option<CellValue> {
+/// A checked `expr` at one coordinate: its value and the categories it has
+/// there, or `None` where it has no cell. `IF` and `COALESCE` have the cells
+/// the dataflow gives them (`PlanNodeKind::If`, `PlanNodeKind::Coalesce`), so
+/// a formula has the same cells inside a recurrence as outside one.
+pub(crate) fn eval_at(expr: &Expr, cells: &dyn Cells, probe: bool) -> Option<(CellValue, Cats)> {
     // On the caller's thread (a Postgres backend, a DuckDB worker).
-    improv_core_model::grow_stack(|| eval_here(expr, env))
+    improv_core_model::grow_stack(|| eval_here(expr, cells, probe))
 }
 
-fn eval_here(expr: &Expr, env: &HashMap<MeasureId, CellValue>) -> Option<CellValue> {
+fn eval_here(expr: &Expr, cells: &dyn Cells, probe: bool) -> Option<(CellValue, Cats)> {
+    let eval = |e: &Expr| eval_at(e, cells, probe);
     match expr {
-        Expr::Literal(v) => CellValue::from_model_value(v),
+        Expr::Literal(v) => CellValue::from_model_value(v).map(|v| (v, 0)),
         Expr::Category(_) => None,
-        Expr::Ref(m, _) => env.get(m).cloned(),
-        Expr::UnaryOp(op, a) => Some(apply_unary(*op, &eval_checked(a, env)?)),
+        Expr::Ref(m, _) => cells.get(*m, probe),
+        Expr::UnaryOp(op, a) => eval(a).map(|(v, c)| (apply_unary(*op, &v), c)),
         Expr::BinaryOp(op, a, b) => {
-            let (a, b) = (eval_checked(a, env)?, eval_checked(b, env)?);
-            Some(apply_binary(*op, &a, &b))
+            let ((a, ac), (b, bc)) = (eval(a)?, eval(b)?);
+            Some((apply_binary(*op, &a, &b), ac | bc))
         }
         Expr::Call(func, args) if func.0 == lazy::IF => {
-            // Lazy: only the selected branch is evaluated (an error in the
+            // Lazy: the value is the selected branch's (an error in the
             // other never surfaces); no else-branch means no value.
-            match eval_checked(&args[0], env)? {
-                CellValue::Bool(true) => eval_checked(&args[1], env),
-                CellValue::Bool(false) => eval_checked(args.get(2)?, env),
-                other => Some(other),
-            }
+            let (test, on) = eval(&args[0])?;
+            let ((v, c), others) = match test {
+                CellValue::Bool(true) => (eval(&args[1])?, &args[2..]),
+                CellValue::Bool(false) => (eval(args.get(2)?)?, &args[1..2]),
+                CellValue::Err(_) => ((test, 0), &args[1..]),
+                // Not a truth value (an XLOOKUP's if_not_found of another
+                // type): it selects no branch.
+                _ => return None,
+            };
+            // What the test and that branch lack, the other's cell has.
+            landed(expr, cells, on | c, others, on).map(|cats| (v, cats))
         }
-        // COALESCE: the first argument with a value.
+        // COALESCE: the first argument with a value, where one over all of
+        // the result's categories has a cell.
         Expr::Call(func, args) if func.0 == lazy::COALESCE => {
-            args.iter().find_map(|a| eval_checked(a, env))
+            let (i, (v, c)) = args
+                .iter()
+                .enumerate()
+                .find_map(|(i, a)| Some((i, eval(a)?)))?;
+            // A probe has just asked the arguments before it. Asking them
+            // again would double the work at each level of nesting.
+            let others = if probe { &args[i + 1..] } else { args };
+            landed(expr, cells, c, others, 0).map(|cats| (v, cats))
         }
         Expr::Call(func, args) if functions::by_id(*func).is_some_and(|d| d.kind == Kind::Lazy) => {
-            eval_checked(&desugar_lazy(*func, args).ok()?, env)
+            eval(&desugar_lazy(*func, args).ok()?)
         }
         Expr::Call(func, args) => {
-            let vals = args
-                .iter()
-                .map(|a| eval_checked(a, env))
-                .collect::<Option<Vec<CellValue>>>()?;
-            Some(crate::builtins::eval(*func, &vals))
+            let mut cats = 0;
+            let mut vals = Vec::with_capacity(args.len());
+            for a in args {
+                let (v, c) = eval(a)?;
+                vals.push(v);
+                cats |= c;
+            }
+            Some((crate::builtins::eval(*func, &vals), cats))
         }
     }
+}
+
+/// The categories of a value of the conditional `expr` that has `cats` of
+/// them: all, if it has them, or if one of `others`, with `on`, has the rest
+/// at this coordinate. `None` where none does: there is no cell to land on.
+fn landed(expr: &Expr, cells: &dyn Cells, cats: Cats, others: &[Expr], on: Cats) -> Option<Cats> {
+    let want = cells.dims(expr);
+    let whole = |c: Cats| c & want == want || c & OWN != 0;
+    if whole(cats) {
+        return Some(cats | want);
+    }
+    others
+        .iter()
+        .filter_map(|o| eval_at(o, cells, true))
+        .any(|(_, c)| whole(on | c))
+        .then_some(cats | want)
 }
 
 #[cfg(test)]

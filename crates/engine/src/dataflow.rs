@@ -20,6 +20,7 @@
 use crate::builtins::{self, err};
 use crate::compiler::{compile_formula, CompileContext};
 use crate::plan::{completes, PlanNode, PlanNodeKind};
+use crate::recurrence;
 use crate::reduce::{self, order, two_level, Rows};
 use crate::{encode_coord, CellValue, CoordKey};
 use differential_dataflow::input::InputSession;
@@ -249,72 +250,23 @@ pub(crate) fn build_coll<'s>(
             slots,
             cat,
             order,
+            fold,
         } => {
-            // Rows: every read measure aligned on the coordinate.
-            let ids: Vec<MeasureId> = refs.iter().map(|(id, _)| *id).collect();
-            let (_, p0) = &refs[0];
-            let mut rows = build_coll(p0, scope, inputs, derived, arr)?.map(|(k, v)| (k, vec![v]));
-            let mut dim = p0.ty.dim.clone();
-            for (_, p) in &refs[1..] {
-                let c = build_coll(p, scope, inputs, derived, arr)?;
-                let keys: Vec<CategoryId> = dim
-                    .categories
-                    .iter()
-                    .copied()
-                    .filter(|c| p.ty.dim.categories.contains(c))
-                    .collect();
-                rows = align_with(arr, &rows, p, &c, &keys).map(|(k, (mut vs, v))| {
-                    vs.push(v);
-                    (k, vs)
-                });
-                dim = dim.union(&p.ty.dim);
-            }
-            let pos: HashMap<u32, u32> = order
+            let colls = refs
                 .iter()
-                .enumerate()
-                .map(|(i, it)| (it.0, i as u32))
+                .map(|(_, p)| build_coll(p, scope, inputs, derived, arr))
+                .collect::<Result<Vec<_>, _>>()?;
+            let reads: Vec<_> = refs
+                .iter()
+                .map(|(id, p)| (*id, p.ty.dim.categories.as_slice()))
                 .collect();
-            let c = cat.0;
-            let keyed = rows.map(move |(k, vs)| {
-                let item = k.iter().find(|(cc, _)| *cc == c).map_or(0, |(_, i)| *i);
-                let p = pos.get(&item).copied().unwrap_or(u32::MAX / 2 + item);
-                let group: CoordKey = k.into_iter().filter(|(cc, _)| *cc != c).collect();
-                (group, ((p, item), vs))
-            });
-            let (body, slots) = (body.clone(), slots.clone());
-            let scan = keyed.reduce(
-                move |_g, input, output: &mut Vec<((u32, CellValue), isize)>| {
-                    let mut done: HashMap<i64, CellValue> = HashMap::new();
-                    for (((p, item), vs), mult) in input {
-                        if *mult <= 0 {
-                            continue;
-                        }
-                        let mut env: HashMap<MeasureId, CellValue> =
-                            ids.iter().copied().zip(vs.iter().cloned()).collect();
-                        for (slot, back, default) in &slots {
-                            let earlier =
-                                done.get(&(i64::from(*p) - back)).cloned().or_else(|| {
-                                    default
-                                        .as_ref()
-                                        .and_then(|d| crate::scalar::eval(d, &env).ok().flatten())
-                                });
-                            if let Some(v) = earlier {
-                                env.insert(*slot, v);
-                            }
-                        }
-                        if let Ok(Some(v)) = crate::scalar::eval(&body, &env) {
-                            done.insert(i64::from(*p), v.clone());
-                            output.push(((*item, v), 1isize));
-                        }
-                    }
-                },
+            let scan = recurrence::Scan::new(
+                (body, slots, *fold),
+                &node.ty.dim.categories,
+                (*cat, order),
+                &reads,
             );
-            Ok(scan.map(move |(g, (item, v))| {
-                let mut k = g;
-                k.push((c, item));
-                k.sort_unstable();
-                (k, v)
-            }))
+            Ok(recurrence::build(scan, &colls))
         }
 
         PlanNodeKind::Shift {
@@ -3088,6 +3040,200 @@ mod tests {
             out.get(&MeasureId(302)).is_none_or(|c| c.is_empty()),
             "no default: no chain"
         );
+    }
+
+    /// `n` months, and input measures over Month from their cells per month
+    /// (`None`: no cell); a measure named with a leading `?` is Boolean, its
+    /// cells 0 or 1.
+    fn monthly(n: u32, inputs: &[(&str, &[Option<f64>])]) -> Model {
+        let month = CategoryId(1);
+        let mut m = Model::new();
+        m.add_category(month, "Month");
+        for i in 0..n {
+            m.add_item(ItemId(10 + i), month, format!("m{i}"));
+        }
+        for (id, (name, cells)) in (100..).zip(inputs) {
+            let flag = name.starts_with('?');
+            m.add_measure(Measure {
+                id: MeasureId(id),
+                name: Name(name.trim_start_matches('?').into()),
+                value_type: if flag {
+                    ValueType::Boolean
+                } else {
+                    ValueType::Number
+                },
+                categories: vec![month],
+                kind: MeasureKind::Input,
+                description: None,
+                format: None,
+            });
+            for (i, v) in (0..).zip(*cells) {
+                let c = Coordinate::from_pairs([(month, ItemId(10 + i))]);
+                match v {
+                    Some(v) if flag => m.set_input(MeasureId(id), c, Value::Boolean(*v == 1.0)),
+                    Some(v) => m.set_input(MeasureId(id), c, Value::Number(*v)),
+                    None => {}
+                }
+            }
+        }
+        m
+    }
+
+    /// [`define`] with the shape the formula gives, for a formula that may
+    /// read its own measure.
+    fn define_shaped(m: &mut Model, id: u32, text: &str) {
+        let name = text.split(" = ").next().unwrap();
+        let known = m.with_provisional(MeasureId(id), name);
+        let f = improv_core_model::parse_formula(&known, text).expect("parses");
+        let (value_type, categories) =
+            crate::compiler::derived_shape(m, MeasureId(id), name, &f.formula).expect("compiles");
+        m.add_measure(Measure {
+            id: MeasureId(id),
+            name: f.target,
+            value_type,
+            categories,
+            kind: MeasureKind::Derived(f.formula),
+            description: None,
+            format: None,
+        });
+    }
+
+    /// Measure `id` per month, from a fresh evaluation, and checked to be
+    /// what the live engine `e` holds.
+    fn by_month(m: &Model, e: &crate::session::Engine, id: u32) -> Vec<Option<f64>> {
+        let id = MeasureId(id);
+        let fresh = evaluate(m, &[id]).unwrap().remove(&id).unwrap_or_default();
+        let live = e.snapshot().unwrap();
+        let live = live.get(&id).map(|c| (**c).clone()).unwrap_or_default();
+        assert_eq!(live, fresh, "{} live against fresh", m.measures[&id].name.0);
+        let months = &m.categories[&CategoryId(1)].items;
+        let at = |i: &ItemId| fresh.get(&key(&[(1, i.0)]));
+        months.iter().map(|i| at(i)?.as_num()).collect()
+    }
+
+    /// A fold passes over an item without a cell and carries the accumulator
+    /// across it, so REDUCE with + is SUM, whatever is missing.
+    #[test]
+    fn folds_carry_the_accumulator_across_a_gap() {
+        let (x, none) = (Some, None);
+        let mut m = monthly(
+            4,
+            &[
+                ("Wdr", &[x(10.0), none, x(5.0), x(-20.0)]),
+                ("Fee", &[x(1.0), x(1.0), none, x(3.0)]),
+            ],
+        );
+        for (id, text) in [
+            (200, "Sum = SUM(Wdr OVER Month)"),
+            (
+                201,
+                "Fold = REDUCE(0, Wdr OVER Month, LAMBDA(acc, v, acc + v))",
+            ),
+            (
+                202,
+                "Top = REDUCE(0, Wdr OVER Month, LAMBDA(acc, v, MAX(acc, v)))",
+            ),
+            (
+                203,
+                "Run = SCAN(100, Wdr OVER Month, LAMBDA(acc, v, acc + v))",
+            ),
+            // No Fee in the third month: no value there either.
+            (
+                204,
+                "Net = SCAN(0, Wdr OVER Month, LAMBDA(acc, v, acc + v - Fee))",
+            ),
+            (
+                205,
+                "Count = REDUCE(0, Wdr OVER Month, LAMBDA(acc, v, acc + 1))",
+            ),
+        ] {
+            define_shaped(&mut m, id, text);
+        }
+        let ids: Vec<MeasureId> = (200..=205).map(MeasureId).collect();
+        let (mut e, _) = crate::session::Engine::new(&m, &ids).unwrap();
+        let one = |m: &Model, e: &crate::session::Engine, id: u32| {
+            let live = e.snapshot().unwrap()[&MeasureId(id)][&key(&[])].clone();
+            let fresh = evaluate(m, &[MeasureId(id)]).unwrap();
+            assert_eq!(live, fresh[&MeasureId(id)][&key(&[])]);
+            live.as_num().unwrap()
+        };
+        assert_eq!((one(&m, &e, 200), one(&m, &e, 201)), (-5.0, -5.0));
+        assert_eq!((one(&m, &e, 202), one(&m, &e, 205)), (10.0, 3.0));
+        assert_eq!(by_month(&m, &e, 203), [x(110.0), none, x(115.0), x(95.0)]);
+        assert_eq!(by_month(&m, &e, 204), [x(9.0), none, none, x(-14.0)]);
+        // The gap moves to the first month, then closes.
+        for (i, v) in [(0, none), (1, x(2.0)), (0, x(7.0))] {
+            let c = Coordinate::from_pairs([(CategoryId(1), ItemId(10 + i))]);
+            let k = crate::encode_coord(&c);
+            match v {
+                Some(v) => {
+                    m.set_input(MeasureId(100), c, Value::Number(v));
+                    e.set(MeasureId(100), k, v).unwrap();
+                }
+                None => {
+                    m.inputs.remove(&(MeasureId(100), c));
+                    e.clear(MeasureId(100), k).unwrap();
+                }
+            }
+            assert_eq!(one(&m, &e, 201), one(&m, &e, 200));
+            by_month(&m, &e, 203);
+            by_month(&m, &e, 204);
+        }
+    }
+
+    /// An IF or a COALESCE inside a recurrence has the cells it has as a
+    /// measure of its own: a cell missing in a branch that is not selected
+    /// does not end the balance.
+    #[test]
+    fn a_conditional_in_a_recurrence_needs_only_what_it_selects() {
+        let (x, none) = (Some, None);
+        let mut m = monthly(
+            4,
+            &[
+                ("In", &[x(100.0), x(100.0), x(100.0), x(100.0)]),
+                ("Out", &[none, x(30.0), none, x(40.0)]),
+                ("?Paid", &[x(0.0), x(1.0), x(0.0), x(1.0)]),
+                ("Count", &[none, x(7.0), none, none]),
+                ("?First", &[x(1.0), x(0.0), x(0.0), x(0.0)]),
+            ],
+        );
+        for (id, text) in [
+            (200, "Flow = IF(Paid, In - Out, In)"),
+            (201, "Two = PREV(Two, Month, 1, 0) + Flow"),
+            (202, "One = PREV(One, Month, 1, 0) + IF(Paid, In - Out, In)"),
+            (203, "Any = PREV(Any, Month, 1, 0) + COALESCE(Out, In, 0)"),
+            // The last count carried on; nothing before the first.
+            (204, "Last = COALESCE(Count, PREV(Last, Month))"),
+            // The first month's constant lands on In's cell.
+            (205, "Open = IF(First, 500, PREV(Open, Month) + In)"),
+            // Out is needed where Paid is true, and has a gap there: none.
+            (206, "Gap = PREV(Gap, Month, 1, 0) + IF(NOT Paid, Out, In)"),
+        ] {
+            define_shaped(&mut m, id, text);
+        }
+        let ids: Vec<MeasureId> = (200..=206).map(MeasureId).collect();
+        let (mut e, _) = crate::session::Engine::new(&m, &ids).unwrap();
+        let want = [x(100.0), x(170.0), x(270.0), x(330.0)];
+        assert_eq!(by_month(&m, &e, 201), want);
+        assert_eq!(by_month(&m, &e, 202), want);
+        assert_eq!(
+            by_month(&m, &e, 203),
+            [x(100.0), x(130.0), x(230.0), x(270.0)]
+        );
+        assert_eq!(by_month(&m, &e, 204), [none, x(7.0), x(7.0), x(7.0)]);
+        assert_eq!(
+            by_month(&m, &e, 205),
+            [x(500.0), x(600.0), x(700.0), x(800.0)]
+        );
+        // A PREV recurrence still restarts after an item without a value.
+        assert_eq!(by_month(&m, &e, 206), [none, x(100.0), none, x(100.0)]);
+        for (id, i, v) in [(101, 0, 5.0), (103, 3, 9.0), (101, 2, 6.0), (100, 1, 1.0)] {
+            let c = Coordinate::from_pairs([(CategoryId(1), ItemId(10 + i))]);
+            m.set_input(MeasureId(id), c.clone(), Value::Number(v));
+            e.set(MeasureId(id), crate::encode_coord(&c), v).unwrap();
+            assert_eq!(by_month(&m, &e, 201), by_month(&m, &e, 202));
+            (203..=206).for_each(|id| drop(by_month(&m, &e, id)));
+        }
     }
 
     /// Windows anchored at LAST and ending at FIRST, an empty WHERE group,

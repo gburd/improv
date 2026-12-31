@@ -996,12 +996,17 @@ mod tests {
 
     #[test]
     fn restricted_inputs_compute_the_in_scope_cells() {
-        let full_model = model(&[
+        let mut full_model = model(&[
             "Revenue = Price * Quantity",
             "Margin = Price - Cost",
             "Net = Revenue - Cost",
+            // Cost has no Time: each branch supplies its own cells.
+            "Pick = IF(Cost > 3, Revenue, Margin)",
+            "Flip = IF(Cost > 3, Margin, COALESCE(Quantity, Price))",
         ]);
-        let targets = ids(&[10, 11, 12]);
+        // A gap in one branch only.
+        full_model.inputs.remove(&(QTY, coord(&[(1, 1), (2, 3)])));
+        let targets = ids(&[10, 11, 12, 13, 14]);
         let full = evaluate(&full_model, &targets).unwrap();
         for s in [
             touched(&full_model, &[T, P], &[&[Some("Q2"), Some("Gadget")]]),

@@ -16,6 +16,22 @@ this project follows [Semantic Versioning](https://semver.org/).
     per month and the other two per month and product, dropped every budget
     without an actual at the same place. The same holds for `IFS`, `SWITCH`,
     `CHOOSE`, `IFERROR`, `IFNA`, `CLEARERROR` and `CLEARZERO`.
+  - `REDUCE` and `SCAN` over a measure with missing cells: the fold started
+    again from its initial value after each gap, so `REDUCE(0, x OVER T,
+    LAMBDA(acc, v, acc + v))` gave only the total since the last one. It now
+    skips the item and carries the accumulator on, so that fold equals
+    `SUM(x OVER T)`.
+  - A formula that reads its own measure through `PREV` and holds an `IF` (or
+    one of the functions above) or a `COALESCE`: every measure it named had to
+    have a cell, also one in a branch that was not selected, or the item had no
+    cell and the balance started again. `PREV(Bal, T, 1, 0) + IF(Paid, In -
+    Out, In)` now needs `Out` only where `Paid` is true, and `COALESCE(Count,
+    PREV(Last, T))` carries the last count on to the last item.
+  - The same formulas with a default that has missing cells, `PREV(Bal, T, 1,
+    Open)`: `Open` is now needed only where there is no earlier value.
+
+  A `PREV` recurrence whose own formula has no cell at an item still starts
+  again from its default at the next one.
 
 ### Fixed
 - **Decimals load back exactly.** A number with 16 or 17 digits could change

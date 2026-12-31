@@ -29,6 +29,7 @@ mod exact;
 pub mod external;
 mod hosteval;
 pub mod plan;
+mod recurrence;
 pub mod reduce;
 pub mod scalar;
 pub mod session;
