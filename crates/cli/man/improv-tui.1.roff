@@ -92,6 +92,14 @@ Backspace and Delete edit at the caret.
 .BR 0 \(en 9 ", " - ", " .
 Start editing the selected input cell with that key as its new value.
 .TP
+paste
+Cells copied from a spreadsheet (a tab between cells, a line per row) fill
+the grid from the cursor right and down, as one undo step. An empty one
+clears its cell, those past the grid's edge are left out, and if one is not
+a value of the measure's type nothing changes. With an edit or a prompt
+open, the text goes into that line. On Windows, and in a terminal without
+bracketed paste, only one cell can be pasted at a time.
+.TP
 .B Tab \fR(in a formula)
 Complete the name before the caret: a function (as
 .IB NAME (\fR),

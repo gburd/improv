@@ -264,6 +264,13 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Item names with a comma or a space can be named** in the CLI's `--at`
   (`--at 'Customer=Smith, J'`) and in an `improv stream` line (`Price 15
   Region=North America`). Both were refused.
+- **Pasting cells into the TUI fills cells.** A paste arrived as typed keys
+  with the tabs dropped, so `10<Tab>20` and `30<Tab>40` pasted over a cell
+  set it to 3040. Rows of tab-separated cells, as a spreadsheet copies
+  them, now go into the grid from the cursor, as one undo step, on a local
+  and on a server model; if one is not a value of the measure's type,
+  nothing changes. In a terminal that cannot mark a paste, such as every
+  one on Windows, a line with a tab in it is refused instead of merged.
 - **The TUI no longer shows a German number 1,000 times too small.** In a
   locale with a decimal comma, a grouped number too wide for its column was
   cut at its thousands separator: `123.456` showed as `123.5`. It now shows

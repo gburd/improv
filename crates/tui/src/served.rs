@@ -13,8 +13,8 @@ use std::time::Duration;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use improv_client::layout::{Cache, Sheet};
 use improv_client::wire::{
-    At, Capabilities, Cell, CellEdit, EditReq, Event as SvcEvent, Failure, ModelService, Request,
-    Response, Structure, WindowReq,
+    parse_typed, At, Capabilities, Cell, CellEdit, EditReq, Event as SvcEvent, Failure,
+    ModelService, Request, Response, Structure, WindowReq, WireValue,
 };
 use improv_core_model::{Locale, Model};
 use ratatui::backend::Backend;
@@ -24,7 +24,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph, Row, Table};
 use ratatui::{Frame, Terminal};
 
-use crate::edit::LineEdit;
+use crate::edit::{self, LineEdit};
 use crate::ui;
 
 /// What a sent request was for.
@@ -32,7 +32,7 @@ enum Pending {
     Structure,
     Capabilities,
     Window(u32, WindowReq),
-    Cell(u32, At),
+    Edit,
     Other,
 }
 
@@ -143,11 +143,10 @@ impl<S: ModelService> Served<S> {
                 let cells = c.cells.into_iter().map(|x| (x.at, x.value)).collect();
                 self.cache.fill(m, &w, cells);
             }
-            (Pending::Cell(..) | Pending::Other, Ok(Response::Done(d))) => self.status = d.message,
-            (Pending::Cell(m, at), Err(f)) => {
+            (Pending::Edit | Pending::Other, Ok(Response::Done(d))) => self.status = d.message,
+            (Pending::Edit, Err(f)) => {
                 self.status = format!("not saved: {}", f.error);
-                // The server's value again.
-                self.cache.set(m, at, None);
+                // The server's values again.
                 self.cache.clear();
             }
             (_, Err(f)) => self.status = f.error,
@@ -248,7 +247,11 @@ impl<S: ModelService> Served<S> {
 
     /// One terminal event.
     pub fn key(&mut self, ev: Event) {
-        let Event::Key(k) = ev else { return };
+        let k = match ev {
+            Event::Key(k) => k,
+            Event::Paste(text) => return self.paste(&text),
+            _ => return,
+        };
         if k.kind == KeyEventKind::Release {
             return;
         }
@@ -262,6 +265,7 @@ impl<S: ModelService> Served<S> {
                     self.reload();
                 }
                 KeyCode::Esc => self.quit = true,
+                KeyCode::Tab => {}
                 code => drop(t.key(code)),
             }
             return;
@@ -335,19 +339,65 @@ impl<S: ModelService> Served<S> {
         }
     }
 
-    /// Start editing the cell under the cursor, with `seed` typed.
-    fn begin(&mut self, seed: String, typed: bool) {
-        let Some(m) = self.measure().cloned() else {
-            return;
-        };
+    /// The measure shown, if its cells may be edited; else the status says
+    /// why not.
+    fn editable(&mut self) -> Option<improv_client::wire::MeasureOut> {
+        let m = self.measure()?.clone();
         if m.kind == "derived" {
             self.status = format!("{}'s cells are computed by the server", m.name);
-            return;
+            return None;
         }
         if !self.may_edit(&m) {
             self.status = format!("you may not edit {}'s cells", m.name);
+            return None;
+        }
+        Some(m)
+    }
+
+    /// Text pasted into the terminal: into the line that is open, else the
+    /// grid's cells from the cursor right and down, as one request. Every
+    /// cell must be a value of the measure's type, or nothing is sent.
+    fn paste(&mut self, text: &str) {
+        if let Some(line) = (self.token.as_mut()).or(self.edit.as_mut().map(|e| &mut e.2)) {
+            line.insert(&edit::pasted_line(text));
             return;
         }
+        let Some(m) = self.editable() else { return };
+        let Some(sh) = &self.sheet else { return };
+        let (rows, cols) = self.axes();
+        let texts = edit::pasted_cells(text);
+        let mut cells = Vec::new();
+        for (row, texts) in rows.iter().skip(self.cursor.0).zip(&texts) {
+            for (col, text) in cols.iter().skip(self.cursor.1).zip(texts) {
+                match self.typed_cell(&m, text) {
+                    Ok(v) => cells.push((sh.at(&self.structure, row, col), v)),
+                    Err(e) => {
+                        self.status = format!("paste refused: {e}");
+                        return;
+                    }
+                }
+            }
+        }
+        if !cells.is_empty() {
+            self.status = edit::paste_report(cells.len(), texts.iter().map(Vec::len).sum());
+            self.send(m.id, cells);
+        }
+    }
+
+    /// A cell of `m` as typed or pasted; `None` for no text, which clears it.
+    fn typed_cell(
+        &self,
+        m: &improv_client::wire::MeasureOut,
+        text: &str,
+    ) -> Result<Option<WireValue>, String> {
+        edit::one_cell(text)?
+            .map(|t| parse_typed(&self.model, &self.locale, m.value_type, t))
+            .transpose()
+    }
+
+    /// Start editing the cell under the cursor, with `seed` typed.
+    fn begin(&mut self, seed: String, typed: bool) {
+        let Some(m) = self.editable() else { return };
         let Some(at) = self.at_cursor() else { return };
         let line = match (typed, self.cache.get(m.id, &at)) {
             (true, _) => seed.into(),
@@ -366,29 +416,27 @@ impl<S: ModelService> Served<S> {
             self.status = "not saved: another program deleted the measure".into();
             return;
         };
-        let text = text.trim();
-        let value = match text.is_empty() {
-            true => None,
-            false => match improv_client::wire::parse_typed(
-                &self.model,
-                &self.locale,
-                m.value_type,
-                text,
-            ) {
-                Ok(v) => Some(v),
-                Err(e) => {
-                    self.status = e;
-                    return;
-                }
-            },
+        match self.typed_cell(&m, text) {
+            Ok(value) => self.send(m.id, vec![(at, value)]),
+            Err(e) => {
+                self.status = e;
+                self.edit = Some((m.id, at, text.into()));
+            }
+        }
+    }
+
+    /// Ask the server to set `cells` of measure `m`, and show them set.
+    fn send(&mut self, m: u32, cells: Vec<(At, Option<WireValue>)>) {
+        let set = |(at, value): (At, Option<WireValue>)| {
+            self.cache.set(m, at.clone(), value.clone());
+            CellEdit {
+                measure: m,
+                at,
+                value,
+            }
         };
-        self.cache.set(m.id, at.clone(), value.clone());
-        let edits = vec![CellEdit {
-            measure: m.id,
-            at: at.clone(),
-            value,
-        }];
-        self.ask(Request::Edit(EditReq { edits }), Pending::Cell(m.id, at));
+        let edits = cells.into_iter().map(set).collect();
+        self.ask(Request::Edit(EditReq { edits }), Pending::Edit);
     }
 
     /// The status box's lines, then the grid.
@@ -427,7 +475,8 @@ impl<S: ModelService> Served<S> {
                 "*".repeat(t.text.chars().count())
             )));
         } else if let Some((_, _, e)) = &self.edit {
-            lines.push(Line::from(format!("edit> {}", e.text)));
+            let text = e.text.replace('\t', " ");
+            lines.push(Line::from(format!("edit> {text}")));
         }
         if !self.status.is_empty() {
             lines.push(Line::from(self.status.clone()));
@@ -965,6 +1014,41 @@ mod tests {
         assert_eq!(at(3), Some(Value::Number(3.0)));
         let screen = run_keys(&mut app, vec![]).join("\n");
         assert!(screen.contains("cell [city002, month00] = 77"), "{screen}");
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Pasted cells are one request; a bad one sends nothing. Cells typed
+    /// with tabs do not merge, and a pasted token goes to its prompt.
+    #[test]
+    fn a_paste_fills_cells_and_the_token_prompt() {
+        let (mut app, path) = open_wide("paste");
+        let paste = |t: &str| Event::Paste(t.into());
+        let screen = run_keys(&mut app, vec![paste("1\t2\r3\t4\r")]).join("\n");
+        assert!(screen.contains("4 cells set"), "{screen}");
+        let at = |i, j| stored(&path).input(MeasureId(1), &cell(i, j)).cloned();
+        assert_eq!(at(1, 1), Some(Value::Number(4.0)));
+        let screen = run_keys(&mut app, vec![paste("8\nx")]).join("\n");
+        assert!(screen.contains("paste refused: not a number"), "{screen}");
+        assert_eq!(at(0, 0), Some(Value::Number(1.0)));
+        let mut ev = chars("8");
+        ev.push(key(KeyCode::Tab));
+        ev.extend(chars("9"));
+        ev.push(key(KeyCode::Enter));
+        let _ = run_keys(&mut app, ev);
+        assert_eq!(at(0, 0), Some(Value::Number(1.0)), "not 89");
+        let _ = run_keys(
+            &mut app,
+            vec![
+                key(KeyCode::Esc),
+                key(KeyCode::Char('e')),
+                paste("6\n"),
+                key(KeyCode::Enter),
+            ],
+        );
+        assert_eq!(at(0, 0), Some(Value::Number(6.0)));
+        app.token = Some(LineEdit::default());
+        let screen = run_keys(&mut app, vec![paste("s3cr\n")]).join("\n");
+        assert!(screen.contains("token> **** "), "{screen}");
         std::fs::remove_file(path).ok();
     }
 }

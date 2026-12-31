@@ -2,6 +2,48 @@
 
 use crossterm::event::KeyCode;
 
+/// Why Enter does not take a line with a tab in it as a cell's value: cells
+/// pasted into a terminal that does not say what is pasted arrive as keys.
+const SEVERAL_CELLS: &str = "a tab separates cells, and this line sets one cell: Esc drops it";
+
+/// The text of one cell as typed, trimmed; `None` when it is empty.
+pub fn one_cell(text: &str) -> Result<Option<&str>, String> {
+    match text.trim() {
+        "" => Ok(None),
+        t if t.contains('\t') => Err(SEVERAL_CELLS.into()),
+        t => Ok(Some(t)),
+    }
+}
+
+/// Pasted text without its last line break, the others as `\n`: a terminal
+/// sends them as CR.
+fn lines_of(pasted: &str) -> String {
+    let text = pasted.replace("\r\n", "\n").replace('\r', "\n");
+    text.trim_end_matches('\n').into()
+}
+
+/// Pasted text as rows of cells, tabs between them.
+pub fn pasted_cells(pasted: &str) -> Vec<Vec<String>> {
+    lines_of(pasted)
+        .lines()
+        .map(|row| row.split('\t').map(String::from).collect())
+        .collect()
+}
+
+/// Pasted text as one line, for a prompt.
+pub fn pasted_line(pasted: &str) -> String {
+    lines_of(pasted).replace('\n', " ")
+}
+
+/// What a paste did: `n` of `given` cells had a place in the grid.
+pub fn paste_report(n: usize, given: usize) -> String {
+    let done = format!("pasted {}", crate::app::plural(n, "cell"));
+    match given - n {
+        0 => done,
+        past => format!("{done}; {past} past the grid's edge were clipped"),
+    }
+}
+
 /// Text being edited and the caret in it: a byte offset on a char
 /// boundary, `0..=text.len()`. Built from a `&str` with the caret at the
 /// end; derefs to the text.
@@ -85,6 +127,10 @@ impl LineEdit {
         match code {
             KeyCode::Char(c) => {
                 self.insert(c.encode_utf8(&mut [0; 4]));
+                return true;
+            }
+            KeyCode::Tab => {
+                self.insert("\t");
                 return true;
             }
             KeyCode::Backspace => {

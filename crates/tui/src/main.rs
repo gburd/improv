@@ -28,8 +28,8 @@ use app::App;
 use clap::Parser;
 use crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers, MouseButton, MouseEventKind,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -91,6 +91,7 @@ fn save(app: &mut App, path: &str) -> Result<(), String> {
 fn run(mut app: App, path: &str) -> Result<(), String> {
     enable_raw_mode().map_err(|e| e.to_string())?;
     execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture).map_err(|e| e.to_string())?;
+    mark_pastes(true);
 
     // Restore the terminal if the run loop panics, then re-raise.
     let prev_hook = std::panic::take_hook();
@@ -131,6 +132,7 @@ fn run_served(url: &str) -> Result<(), String> {
     let mut app = served::Served::new(svc, title, std::env::var("IMPROV_API_TOKEN").ok());
     enable_raw_mode().map_err(|e| e.to_string())?;
     execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture).map_err(|e| e.to_string())?;
+    mark_pastes(true);
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = restore();
@@ -151,10 +153,25 @@ fn run_served(url: &str) -> Result<(), String> {
     result
 }
 
+/// Have the terminal say what is pasted ([`Event::Paste`]), or stop. One
+/// that cannot sends a paste as keys, as every one does on Windows, where
+/// crossterm reads no paste.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn mark_pastes(on: bool) {
+    if cfg!(windows) {
+        return;
+    }
+    let _ = match on {
+        true => execute!(io::stdout(), EnableBracketedPaste),
+        false => execute!(io::stdout(), DisableBracketedPaste),
+    };
+}
+
 /// Undo terminal setup. Safe to call multiple times.
 // Coverage exclusion: real-terminal teardown (see `run`).
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn restore() -> io::Result<()> {
+    mark_pastes(false);
     execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
     disable_raw_mode()
 }
@@ -286,7 +303,7 @@ fn check_outside(app: &mut App, path: &str) {
 /// Dispatch one terminal event by mode (edit / command prompt / normal),
 /// then save what it changed (H1-5).
 fn handle_event(app: &mut App, ev: Event, path: &str) {
-    if matches!(ev, Event::Key(_)) || app.heard.is_some() {
+    if matches!(ev, Event::Key(_) | Event::Paste(_)) || app.heard.is_some() {
         check_outside(app, path);
     }
     dispatch(app, ev, path);
@@ -310,6 +327,7 @@ fn dispatch(app: &mut App, ev: Event, path: &str) {
                 (_, None) => normal_key(app, k, path),
             },
         },
+        Event::Paste(text) => app.paste(&text),
         // Mouse: left-click selects the cell under the pointer (hit-tested
         // against the last-rendered grid geometry stored on `app`).
         Event::Mouse(m) if app.edit.is_none() && app.command.is_none() && app.help.is_none() => {
@@ -748,13 +766,13 @@ mod tests {
         assert!(app.tab_cycle.is_none());
         assert!(app.status.is_none());
         run_events(&mut app, "", vec![key(KeyCode::Esc)]).unwrap();
-        // In a value edit Tab does nothing.
+        // In a value edit Tab completes nothing.
         view(&mut app, MeasureId(101));
         let mut ev = vec![key(KeyCode::Char('e')), key(KeyCode::End)];
         ev.extend(chars("pm"));
         ev.push(key(KeyCode::Tab));
         run_events(&mut app, "", ev).unwrap();
-        assert_eq!(app.edit.as_deref(), Some("100pm"));
+        assert_eq!(app.edit.as_deref(), Some("100pm\t"));
     }
 
     #[test]
@@ -1707,5 +1725,96 @@ mod tests {
             );
         }
         assert_eq!(app.grid.value_at(0, 0), Some(14.0));
+    }
+
+    /// Pasted cells go cell by cell from the cursor, as one undo step, and
+    /// all or none; pasted text goes into whatever line is open. A terminal
+    /// sends a paste's line breaks as CR.
+    #[test]
+    fn a_paste_fills_cells_or_the_open_line() {
+        let mut app = App::new(revenue_model());
+        view(&mut app, MeasureId(101));
+        let paste = |app: &mut App, text: &str| {
+            run_events(app, "", vec![Ok(Event::Paste(text.into()))]).unwrap();
+        };
+        let cells = |app: &App| -> Vec<Option<f64>> {
+            (0..4).map(|i| app.grid.value_at(i / 2, i % 2)).collect()
+        };
+        let before = cells(&app);
+        paste(&mut app, "10\t1,500\r30\t40\r");
+        assert_eq!(cells(&app), [10.0, 1500.0, 30.0, 40.0].map(Some));
+        assert_eq!(app.status.as_deref(), Some("pasted 4 cells"));
+        run_events(&mut app, "", chars("u")).unwrap();
+        assert_eq!(cells(&app), before, "one undo step");
+        // One bad cell refuses it all.
+        paste(&mut app, "10\t20\n30\tx\n");
+        assert_eq!(cells(&app), before);
+        let said = app.status.clone().unwrap();
+        assert!(
+            said.starts_with("paste refused: not a number: 'x'"),
+            "{said}"
+        );
+        // An empty cell clears one, and what does not fit is said.
+        run_events(&mut app, "", vec![key(KeyCode::Down)]).unwrap();
+        paste(&mut app, "\t5\t6\r\n7\t8\t9\r\n");
+        assert_eq!(cells(&app)[2..], [None, Some(5.0)]);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("pasted 2 cells; 4 past the grid's edge were clipped")
+        );
+        // A derived measure's cells are computed.
+        view(&mut app, MeasureId(102));
+        paste(&mut app, "1\t2");
+        assert_eq!(app.status.as_deref(), Some(app::DERIVED));
+        // Into an open line: a formula, a value, a prompt, the help search.
+        app.edit = Some("Price * ".into());
+        paste(&mut app, "Quantity\r\n * 2\n");
+        assert_eq!(app.edit.as_deref(), Some("Price * Quantity  * 2"));
+        run_events(
+            &mut app,
+            "",
+            vec![key(KeyCode::Esc), key(KeyCode::Char('E'))],
+        )
+        .unwrap();
+        paste(&mut app, "out.csv 102\n");
+        assert_eq!(app.command.as_ref().unwrap().1, "out.csv 102");
+        run_events(&mut app, "", vec![key(KeyCode::Esc), key(KeyCode::F(1))]).unwrap();
+        paste(&mut app, "pmt\n");
+        assert_eq!(app.help.as_ref().unwrap().query, "pmt");
+        run_events(&mut app, "", vec![key(KeyCode::Esc)]).unwrap();
+        view(&mut app, MeasureId(101));
+        run_events(&mut app, "", chars("e")).unwrap();
+        paste(&mut app, "12.5\n");
+        run_events(&mut app, "", vec![key(KeyCode::Enter)]).unwrap();
+        assert_eq!(cells(&app)[2], Some(12.5));
+    }
+
+    /// Several cells never become one number: a terminal without bracketed
+    /// paste types them as keys, tabs and all, and Enter then refuses.
+    #[test]
+    fn cells_typed_with_tabs_do_not_merge_into_one() {
+        let mut app = App::new(revenue_model());
+        view(&mut app, MeasureId(101));
+        for row in ["10\t20", "30\t40"] {
+            let mut ev = vec![];
+            for c in row.chars() {
+                ev.push(key(if c == '\t' {
+                    KeyCode::Tab
+                } else {
+                    KeyCode::Char(c)
+                }));
+            }
+            ev.push(key(KeyCode::Enter));
+            run_events(&mut app, "", ev).unwrap();
+        }
+        assert_eq!(app.grid.value_at(0, 0), Some(100.0), "unchanged");
+        assert!(app.edit.is_some());
+        assert!(app.status.as_deref().unwrap().contains("sets one cell"));
+        // A Tab after a value, out of habit, is no part of it.
+        let mut ev = vec![key(KeyCode::Esc)];
+        ev.extend(chars("5"));
+        ev.extend([key(KeyCode::Tab), key(KeyCode::Enter)]);
+        run_events(&mut app, "", ev).unwrap();
+        assert_eq!(app.grid.value_at(0, 0), Some(5.0));
     }
 }

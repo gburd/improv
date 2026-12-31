@@ -7,7 +7,7 @@
 //! both keyed by `CoordKey = Vec<(u32, u32)>`.
 
 use crate::complete;
-use crate::edit::LineEdit;
+use crate::edit::{self, LineEdit};
 use crossterm::event::KeyCode;
 use improv_core_model::{
     parser, parser::Definition, CategoryId, Coordinate, Expr, Filter, Formula, ItemId, Locale,
@@ -385,7 +385,7 @@ enum Thing {
 }
 
 /// `n word`, with an `s` unless `n` is 1.
-fn plural(n: usize, word: &str) -> String {
+pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -533,6 +533,15 @@ pub fn parse_typed(text: &str, vt: ValueType, locale: &Locale) -> Result<Value, 
         ValueType::Text => Ok(Value::Text(text.to_string())),
         other => Err(format!("cannot edit a {other:?} cell here")),
     }
+}
+
+/// A cell as typed or pasted: [`parse_typed`], or `None` for no text, which
+/// clears the cell, as the GUI's does (H1-18; a Text cell too: there is no
+/// other way to empty one).
+fn typed_cell(text: &str, vt: ValueType, locale: &Locale) -> Result<Option<Value>, String> {
+    edit::one_cell(text)?
+        .map(|t| parse_typed(t, vt, locale))
+        .transpose()
 }
 
 /// Parse formula text as the symbolic DSL (`Price * Quantity`, what the
@@ -1154,13 +1163,11 @@ impl App {
     pub fn edit_key(&mut self, code: KeyCode) {
         let formula = self.editing_formula();
         let Some(e) = &mut self.edit else { return };
-        if code == KeyCode::Tab {
-            if formula {
-                let before = e.text.clone();
-                self.status = complete::tab(&self.model, e, &mut self.tab_cycle);
-                if e.text != before {
-                    self.diagnostic = None;
-                }
+        if code == KeyCode::Tab && formula {
+            let before = e.text.clone();
+            self.status = complete::tab(&self.model, e, &mut self.tab_cycle);
+            if e.text != before {
+                self.diagnostic = None;
             }
             return;
         }
@@ -1222,25 +1229,68 @@ impl App {
             .measures
             .get(&self.grid.measure)
             .map_or(ValueType::Number, |m| m.value_type);
-        // H1-18: an empty edit clears the cell, as the GUI's does (a Text
-        // cell too: there is no other way to empty one).
-        let value = match buf.trim() {
-            "" => None,
-            text => match parse_typed(text, vt, &self.grid.locale) {
-                Ok(v) => Some(v),
-                Err(e) => {
-                    self.status = Some(e);
-                    return;
-                }
-            },
-        };
-        match self.write_cell(self.cursor_row, self.cursor_col, value) {
+        let written = typed_cell(&buf, vt, &self.grid.locale)
+            .and_then(|value| self.write_cell(self.cursor_row, self.cursor_col, value));
+        match written {
             Ok(()) => {
                 self.edit = None;
                 self.status = None;
             }
             Err(e) => self.status = Some(e),
         }
+    }
+
+    /// Text pasted into the terminal: into the line that is open, else the
+    /// grid's cells ([`App::paste_cells`]).
+    pub fn paste(&mut self, text: &str) {
+        let formula = self.editing_formula();
+        let line = edit::pasted_line(text);
+        if let Some(help) = &mut self.help {
+            line.chars().for_each(|c| help.push(c));
+        } else if let Some(e) = &mut self.edit {
+            // In a value a tab stays: Enter then refuses several cells.
+            e.insert(&if formula {
+                line.replace('\t', " ")
+            } else {
+                line
+            });
+            (self.tab_cycle, self.diagnostic, self.status) = (None, None, None);
+        } else if let Some((_, buf)) = &mut self.command {
+            buf.push_str(&line.replace('\t', " "));
+        } else {
+            (self.quit_armed, self.revert_armed) = (false, false);
+            self.status = Some(self.paste_cells(text).unwrap_or_else(|e| e));
+        }
+    }
+
+    /// Paste rows of cells into the viewed input measure, from the cursor
+    /// right and down, as one undo step. An empty one clears its cell, and
+    /// those past the grid's edge are left out. Every cell must be a value of
+    /// the measure's type, or nothing changes. Returns the status.
+    fn paste_cells(&mut self, text: &str) -> Result<String, String> {
+        let m = self.model.measures.get(&self.grid.measure).ok_or(EMPTY)?;
+        if m.is_derived() {
+            return Err(DERIVED.into());
+        }
+        let rows = edit::pasted_cells(text);
+        let mut cells = Vec::new();
+        for (row, texts) in (self.cursor_row..self.grid.n_rows()).zip(&rows) {
+            for (col, text) in (self.cursor_col..self.grid.n_cols()).zip(texts) {
+                if !self.addressable(row, col) {
+                    return Err(NO_CELL.into());
+                }
+                let value = typed_cell(text, m.value_type, &self.grid.locale)
+                    .map_err(|e| format!("paste refused: {e}"))?;
+                let at = decode_coord(&self.grid.coord_key(row, col));
+                cells.push(((m.id, at), value));
+            }
+        }
+        let n = cells.len();
+        if n == 0 {
+            return Err("nothing to paste here".into());
+        }
+        self.set_cells(cells);
+        Ok(edit::paste_report(n, rows.iter().map(Vec::len).sum()))
     }
 
     /// Pure edit-apply: set input `[row][col]` to `value`, updating both the

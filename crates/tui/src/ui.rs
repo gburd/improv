@@ -259,7 +259,10 @@ fn edit_line(
         .add_modifier(Modifier::UNDERLINED);
     let mut spans = vec![Span::raw(prompt)];
     // One span per char: few enough to not matter on an edit line.
-    let chars = e.text.char_indices().map(|(i, c)| (i, c.to_string()));
+    let chars = e.text.char_indices().map(|(i, c)| match c {
+        '\t' => (i, " ".into()),
+        c => (i, c.to_string()),
+    });
     for (i, c) in chars.chain(std::iter::once((e.text.len(), " ".to_string()))) {
         let mut style = if bad.contains(&i) {
             err
