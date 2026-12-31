@@ -90,6 +90,32 @@ pub fn duckdb_file(target: &str) -> Option<&str> {
     Some(rest.rsplit_once('?').map_or(rest, |(f, _)| f))
 }
 
+/// `target` for a message or a log: without the password a URL may hold,
+/// before the host or as a `password=` parameter. A password may contain any
+/// character, so where a URL can be read in two ways everything that may
+/// belong to one is left out: all from the first `:` to the last `@`, and
+/// all from `password=` to `&model=`.
+pub fn model_label(target: &str) -> String {
+    let Some((scheme, rest)) = target.split_once("://") else {
+        return target.to_string();
+    };
+    let userinfo = (rest.find(':').zip(rest.rfind('@'))).filter(|(colon, at)| colon < at);
+    let param = ["?password=", "&password="].map(|p| rest.find(p));
+    let param = param.into_iter().flatten().min().map(|from| {
+        match rest[from..].find("&model=") {
+            // Keep the separator before it for the parameter that follows.
+            Some(n) => (from + 1, from + n + 1),
+            None => (from, rest.len()),
+        }
+    });
+    let hidden = |i: usize| {
+        let within = |r: &Option<(usize, usize)>| r.is_some_and(|(from, to)| from <= i && i < to);
+        within(&userinfo) || within(&param)
+    };
+    let shown = rest.char_indices().filter(|(i, _)| !hidden(*i));
+    format!("{scheme}://{}", shown.map(|(_, c)| c).collect::<String>())
+}
+
 macro_rules! delegate {
     ($self:ident, $s:ident => $e:expr) => {
         match $self {
@@ -701,6 +727,81 @@ mod tests {
         assert!(matches!(e, StoreError::Duck(_)), "{e}");
         assert!(e.to_string().contains("?model="), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_label_never_shows_a_password() {
+        for (target, want) in [
+            ("model.db", "model.db"),
+            (
+                "duckdb:/srv/m.duckdb?model=m",
+                "duckdb:/srv/m.duckdb?model=m",
+            ),
+            ("postgres://u:pw@h/d?model=m", "postgres://u@h/d?model=m"),
+            (
+                "postgres://u@h:5432/d?model=m",
+                "postgres://u@h:5432/d?model=m",
+            ),
+            ("postgres://h:5432/d?model=m", "postgres://h:5432/d?model=m"),
+            ("postgresql://h/d?password=pw", "postgresql://h/d"),
+            (
+                "postgres://u@h/d?password=pw&model=m",
+                "postgres://u@h/d?model=m",
+            ),
+            (
+                "postgres://u@h/d?sslmode=disable&password=pw&model=m",
+                "postgres://u@h/d?sslmode=disable&model=m",
+            ),
+            // The driver takes these: it looks for the `@` first.
+            (
+                "postgres://me:p/w@db/s?model=m",
+                "postgres://me@db/s?model=m",
+            ),
+            (
+                "postgres://me:p?w@db/s?model=m",
+                "postgres://me@db/s?model=m",
+            ),
+            (
+                "postgres://me:p:w@db/s?model=m",
+                "postgres://me@db/s?model=m",
+            ),
+            // Mistakes it refuses, which a message may well quote.
+            ("postgres://u:p@w@h/d", "postgres://u@h/d"),
+            ("postgres://me@corp:pw@h/d", "postgres://me@corp@h/d"),
+            (
+                "postgres://u@h/d?password=p&w&model=m",
+                "postgres://u@h/d?model=m",
+            ),
+            (
+                "https://ann:pw@improv.example/",
+                "https://ann@improv.example/",
+            ),
+        ] {
+            assert_eq!(model_label(target), want, "{target}");
+        }
+        // Whatever the password holds, and wherever it is.
+        for pw in [
+            "s3",
+            "s3@s3",
+            "s3/s3",
+            "s3?s3",
+            "s3:s3",
+            "s3&s3",
+            "?password=s3",
+            "é@s3",
+        ] {
+            for port in ["", ":5432"] {
+                for target in [
+                    format!("postgres://u:{pw}@h{port}/d?model=m"),
+                    format!("postgres://u@h{port}/d?password={pw}&model=m"),
+                    format!("postgres://u@h{port}/d?model=m&password={pw}"),
+                    format!("postgres://h{port}/d?user=u&password={pw}"),
+                ] {
+                    let label = model_label(&target);
+                    assert!(!label.contains("s3"), "{target}: {label}");
+                }
+            }
+        }
     }
 
     #[test]
