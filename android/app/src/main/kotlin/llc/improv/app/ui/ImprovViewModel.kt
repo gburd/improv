@@ -462,12 +462,13 @@ class ImprovViewModel(
         targetAxis: AxisOrientation,
         newIndex: Int = 0,
     ) {
-        val engine = engine ?: return
-        engine.pivotCategory(categoryId, targetAxis, newIndex.coerceAtLeast(0).toUInt())
-        val catName = (_uiState.value.rowCategories + _uiState.value.columnCategories + _uiState.value.pageCategories)
-            .firstOrNull { it.id == categoryId || it.name.equals(categoryId, ignoreCase = true) }
-            ?.name ?: categoryId
-        refreshFromEngine(status = "Pivoted '$catName' to ${targetAxis.name} axis")
+        change("Pivot") { engine ->
+            engine.pivotCategory(categoryId, targetAxis, newIndex.coerceAtLeast(0).toUInt())
+            val catName = (_uiState.value.rowCategories + _uiState.value.columnCategories + _uiState.value.pageCategories)
+                .firstOrNull { it.id == categoryId || it.name.equals(categoryId, ignoreCase = true) }
+                ?.name ?: categoryId
+            refreshFromEngine(status = "Pivoted '$catName' to ${targetAxis.name} axis")
+        }
     }
 
     fun cycleCategoryAxis(tile: CategoryTile) {
@@ -480,9 +481,10 @@ class ImprovViewModel(
     }
 
     fun selectPageItem(categoryId: String, itemId: String) {
-        val engine = engine ?: return
-        engine.selectPageItem(categoryId, itemId)
-        refreshFromEngine(status = "Updated page slice filter")
+        change("Page") { engine ->
+            engine.selectPageItem(categoryId, itemId)
+            refreshFromEngine(status = "Updated page slice filter")
+        }
     }
 
     fun addCategory(name: String, itemsCsv: String, orientation: AxisOrientation) {
@@ -592,25 +594,26 @@ class ImprovViewModel(
      * categories are used, so a caller can request a plain "swap rows/cols".
      */
     fun applyPivotLayout(rowCategoryId: String, columnCategoryId: String) {
-        val engine = engine ?: return
-        val all = engine.getCategories()
-        if (all.isEmpty()) return
-        val rowId = rowCategoryId.ifBlank { all.getOrNull(0)?.id.orEmpty() }
-        val colId = columnCategoryId.ifBlank { all.getOrNull(1)?.id.orEmpty() }
-        val rowCat = all.firstOrNull { it.id == rowId }
-        val colCat = all.firstOrNull { it.id == colId && it.id != rowId }
+        change("Pivot") { engine ->
+            val all = engine.getCategories()
+            if (all.isEmpty()) return@change
+            val rowId = rowCategoryId.ifBlank { all.getOrNull(0)?.id.orEmpty() }
+            val colId = columnCategoryId.ifBlank { all.getOrNull(1)?.id.orEmpty() }
+            val rowCat = all.firstOrNull { it.id == rowId }
+            val colCat = all.firstOrNull { it.id == colId && it.id != rowId }
 
-        rowCat?.let { engine.pivotCategory(it.id, AxisOrientation.ROW, 0u) }
-        colCat?.let { engine.pivotCategory(it.id, AxisOrientation.COLUMN, 0u) }
-        all.filter { it.id != rowCat?.id && it.id != colCat?.id }
-            .forEach { engine.pivotCategory(it.id, AxisOrientation.PAGE, 0u) }
+            rowCat?.let { engine.pivotCategory(it.id, AxisOrientation.ROW, 0u) }
+            colCat?.let { engine.pivotCategory(it.id, AxisOrientation.COLUMN, 0u) }
+            all.filter { it.id != rowCat?.id && it.id != colCat?.id }
+                .forEach { engine.pivotCategory(it.id, AxisOrientation.PAGE, 0u) }
 
-        val name = deriveViewName(
-            listOfNotNull(rowCat),
-            listOfNotNull(colCat),
-        )
-        _uiState.update { it.copy(activeViewName = name) }
-        refreshFromEngine(status = "Switched layout to '$name'")
+            val name = deriveViewName(
+                listOfNotNull(rowCat),
+                listOfNotNull(colCat),
+            )
+            _uiState.update { it.copy(activeViewName = name) }
+            refreshFromEngine(status = "Switched layout to '$name'")
+        }
     }
 
     fun selectAnalyticsMeasure(measureName: String) {

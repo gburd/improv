@@ -54,6 +54,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   that does not vary by a category on the rows or columns shows the same
   value for each of its items, and typing in one changed them all. Such an
   edit is now refused; with the category on the page axis it works.
+- **Android: a category with a numeric name, such as "2025", works.** Adding
+  an item to it failed, and every later category, item, and pivot of that
+  session went unsaved, some without a word. A pivot or page choice that
+  cannot be saved now says so.
 - **Android: `NaN` and `Infinity` are refused as cell values**, typed or
   imported. No store can hold them, so one stopped later saves.
 

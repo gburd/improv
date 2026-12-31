@@ -1025,7 +1025,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_add_category() != 50761.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_add_category_item() != 30241.toShort()) {
+    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_add_category_item() != 55664.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_add_input_measure() != 30438.toShort()) {
@@ -1076,7 +1076,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_load_sample_model() != 61971.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_pivot_category() != 28043.toShort()) {
+    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_pivot_category() != 29833.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_populate_viewport_buffer() != 42003.toShort()) {
@@ -1088,7 +1088,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_save_unsaved() != 42201.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_select_page_item() != 15282.toShort()) {
+    if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_select_page_item() != 17683.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_improv_android_ffi_checksum_method_improvmobileengine_set_cell_value() != 4201.toShort()) {
@@ -1486,6 +1486,7 @@ public interface ImprovMobileEngineInterface {
     
     /**
      * Adds a new item (e.g., `"Q5"`, `"LATAM"`, `"PixelFold"`) to an existing category.
+     * A name goes before an id: a category may be called `"2025"`.
      */
     fun `addCategoryItem`(`categoryIdOrName`: kotlin.String, `itemName`: kotlin.String): CategoryTile
     
@@ -1730,6 +1731,7 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
     
     /**
      * Adds a new item (e.g., `"Q5"`, `"LATAM"`, `"PixelFold"`) to an existing category.
+     * A name goes before an id: a category may be called `"2025"`.
      */
     @Throws(ImprovFfiException::class)override fun `addCategoryItem`(`categoryIdOrName`: kotlin.String, `itemName`: kotlin.String): CategoryTile {
             return FfiConverterTypeCategoryTile.lift(
@@ -2006,10 +2008,11 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
     
     /**
      * Pivots a category tile to a new axis (`Row`, `Column`, or `Page`) at `new_index`.
-     */override fun `pivotCategory`(`categoryId`: kotlin.String, `targetAxis`: AxisOrientation, `newIndex`: kotlin.UInt)
+     */
+    @Throws(ImprovFfiException::class)override fun `pivotCategory`(`categoryId`: kotlin.String, `targetAxis`: AxisOrientation, `newIndex`: kotlin.UInt)
         = 
     callWithPointer {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(ImprovFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_improv_android_ffi_fn_method_improvmobileengine_pivot_category(
         it, FfiConverterString.lower(`categoryId`),FfiConverterTypeAxisOrientation.lower(`targetAxis`),FfiConverterUInt.lower(`newIndex`),_status)
 }
@@ -2070,10 +2073,11 @@ open class ImprovMobileEngine: Disposable, AutoCloseable, ImprovMobileEngineInte
     
     /**
      * Selects the active page item for a `Page`-oriented category.
-     */override fun `selectPageItem`(`categoryId`: kotlin.String, `itemId`: kotlin.String)
+     */
+    @Throws(ImprovFfiException::class)override fun `selectPageItem`(`categoryId`: kotlin.String, `itemId`: kotlin.String)
         = 
     callWithPointer {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(ImprovFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_improv_android_ffi_fn_method_improvmobileengine_select_page_item(
         it, FfiConverterString.lower(`categoryId`),FfiConverterString.lower(`itemId`),_status)
 }

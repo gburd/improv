@@ -300,6 +300,8 @@ class ImprovViewModelTest {
         vm.commitSelectedCellEdit()
         assertTrue(vm.uiState.value.statusMessage.startsWith("Edit error: not saved"))
         assertEquals("111", vm.uiState.value.selectedCellFormatted)
+        vm.pivotCategory("Department", AxisOrientation.PAGE)
+        assertTrue(vm.uiState.value.statusMessage.startsWith("Pivot error: not saved"))
 
         vm.closeModel()
         assertTrue(vm.libraryState.value.errorMessage.orEmpty().startsWith("The last changes are lost"))

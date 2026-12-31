@@ -209,6 +209,24 @@ impl EngineState {
         Cow::Owned(shown)
     }
 
+    /// The category whose id is `id`, as [`CategoryTile`] gives it.
+    fn category_with_id(&self, id: &str) -> Option<CategoryId> {
+        let id = CategoryId(id.parse().ok()?);
+        self.model.categories.contains_key(&id).then_some(id)
+    }
+
+    /// The category called `name`, in any letter case when none matches exactly.
+    fn category_named(&self, name: &str) -> Option<CategoryId> {
+        let any_case = || {
+            let mut all = self.model.categories.values();
+            all.find(|c| c.name.0.eq_ignore_ascii_case(name))
+        };
+        self.model
+            .category_by_name(name)
+            .or_else(any_case)
+            .map(|c| c.id)
+    }
+
     /// Refuses to change the cells of a measure the what-if covers: the
     /// numbers on screen are not the stored ones.
     fn check_not_under_what_if(&self, measure: &Measure) -> Result<(), ImprovFfiError> {
@@ -931,6 +949,7 @@ impl ImprovMobileEngine {
     }
 
     /// Adds a new item (e.g., `"Q5"`, `"LATAM"`, `"PixelFold"`) to an existing category.
+    /// A name goes before an id: a category may be called `"2025"`.
     pub fn add_category_item(
         &self,
         category_id_or_name: String,
@@ -940,20 +959,11 @@ impl ImprovMobileEngine {
         if trimmed_item.is_empty() {
             return Err(ImprovFfiError::Message("item name cannot be empty".into()));
         }
-        {
+        let cat_id = {
             let mut state = self.state.lock().unwrap();
-            let cat_id = category_id_or_name
-                .parse::<u32>()
-                .ok()
-                .map(CategoryId)
-                .or_else(|| {
-                    state
-                        .model
-                        .categories
-                        .values()
-                        .find(|c| c.name.0.eq_ignore_ascii_case(category_id_or_name.trim()))
-                        .map(|c| c.id)
-                })
+            let cat_id = state
+                .category_named(category_id_or_name.trim())
+                .or_else(|| state.category_with_id(&category_id_or_name))
                 .ok_or_else(|| {
                     ImprovFfiError::Message(format!("category '{category_id_or_name}' not found"))
                 })?;
@@ -979,13 +989,11 @@ impl ImprovMobileEngine {
                 .add_item(ItemId(next_item_id), cat_id, trimmed_item);
             state.rebuild_engine()?;
             state.save_structure()?;
-        }
+            cat_id.0.to_string()
+        };
         self.get_categories()
             .into_iter()
-            .find(|c| {
-                c.id == category_id_or_name
-                    || c.name.eq_ignore_ascii_case(category_id_or_name.trim())
-            })
+            .find(|c| c.id == cat_id)
             .ok_or_else(|| ImprovFfiError::Message("updated category not found".into()))
     }
 
@@ -1055,18 +1063,14 @@ impl ImprovMobileEngine {
                 "cannot delete the only measure in the workbook".into(),
             ));
         }
-        let target_id = measure_id_or_name
-            .parse::<u32>()
-            .ok()
-            .map(MeasureId)
+        let mut all = state.model.measures.values();
+        let target_id = all
+            .find(|m| m.name.0.eq_ignore_ascii_case(measure_id_or_name.trim()))
             .or_else(|| {
-                state
-                    .model
-                    .measures
-                    .values()
-                    .find(|m| m.name.0.eq_ignore_ascii_case(measure_id_or_name.trim()))
-                    .map(|m| m.id)
+                let id = MeasureId(measure_id_or_name.parse().ok()?);
+                state.model.measures.get(&id)
             })
+            .map(|m| m.id)
             .ok_or_else(|| {
                 ImprovFfiError::Message(format!("measure '{measure_id_or_name}' not found"))
             })?;
@@ -1369,19 +1373,14 @@ impl ImprovMobileEngine {
         category_id: String,
         target_axis: AxisOrientation,
         new_index: u32,
-    ) {
+    ) -> Result<(), ImprovFfiError> {
         let mut state = self.state.lock().unwrap();
-        let cat_id = category_id
-            .parse::<u32>()
-            .ok()
-            .map(CategoryId)
-            .or_else(|| state.model.category_by_name(&category_id).map(|c| c.id));
+        let cat_id = state
+            .category_with_id(&category_id)
+            .or_else(|| state.category_named(&category_id));
         let Some(cat_id) = cat_id else {
-            return;
+            return Err(message(format!("category '{category_id}' not found")));
         };
-        if !state.model.categories.contains_key(&cat_id) {
-            return;
-        }
 
         state.row_cats.retain(|c| *c != cat_id);
         state.col_cats.retain(|c| *c != cat_id);
@@ -1394,35 +1393,33 @@ impl ImprovMobileEngine {
         };
         let idx = (new_index as usize).min(target_vec.len());
         target_vec.insert(idx, cat_id);
-        let _ = state.save_structure();
+        state.save_structure()
     }
 
     /// Selects the active page item for a `Page`-oriented category.
-    pub fn select_page_item(&self, category_id: String, item_id: String) {
+    pub fn select_page_item(
+        &self,
+        category_id: String,
+        item_id: String,
+    ) -> Result<(), ImprovFfiError> {
         let mut state = self.state.lock().unwrap();
-        let cat_id = category_id
-            .parse::<u32>()
-            .ok()
-            .map(CategoryId)
-            .or_else(|| state.model.category_by_name(&category_id).map(|c| c.id));
+        let cat_id = state
+            .category_with_id(&category_id)
+            .or_else(|| state.category_named(&category_id));
         let Some(cat_id) = cat_id else {
-            return;
+            return Err(message(format!("category '{category_id}' not found")));
         };
-        let resolved_item = item_id.parse::<u32>().ok().map(ItemId).or_else(|| {
-            state.model.categories.get(&cat_id).and_then(|cat| {
-                cat.items.iter().copied().find(|iid| {
-                    state
-                        .model
-                        .items
-                        .get(iid)
-                        .is_some_and(|it| it.name.0 == item_id)
-                })
-            })
-        });
-        if let Some(iid) = resolved_item {
-            state.page_items.insert(cat_id, iid);
-            let _ = state.save_structure();
-        }
+        let items = &state.model.categories[&cat_id].items;
+        let with_id = items.iter().find(|i| i.0.to_string() == item_id);
+        let named = |i: &&ItemId| {
+            let item = state.model.items.get(i);
+            item.is_some_and(|it| it.name.0 == item_id)
+        };
+        let Some(item) = with_id.or_else(|| items.iter().find(named)).copied() else {
+            return Err(message(format!("item '{item_id}' not found")));
+        };
+        state.page_items.insert(cat_id, item);
+        state.save_structure()
     }
 
     /// Returns all measures in the model (both input and derived).
@@ -2082,8 +2079,10 @@ mod tests {
         // Push both categories off the row axis so the row tuple collapses to
         // the single "All" tuple; with one measure the row header is then the
         // bare measure name (the `row_tuples.len() == 1 && empty` branch).
-        eng.pivot_category("Period".to_string(), AxisOrientation::Column, 0);
-        eng.pivot_category("Department".to_string(), AxisOrientation::Page, 0);
+        eng.pivot_category("Period".to_string(), AxisOrientation::Column, 0)
+            .unwrap();
+        eng.pivot_category("Department".to_string(), AxisOrientation::Page, 0)
+            .unwrap();
         let vp = eng.get_viewport(0, 10, 0, 10);
         assert_eq!(vp.total_rows, 1);
         assert_eq!(vp.row_headers, vec!["Budget".to_string()]);
@@ -2444,7 +2443,8 @@ mod tests {
         // Reduce to a 1x1 grid by removing one item from each axis is not a
         // public op; instead pivot Department to Page so the grid is 2 rows x
         // 1 "All" column, then a single row has one value.
-        eng.pivot_category("Department".to_string(), AxisOrientation::Page, 0);
+        eng.pivot_category("Department".to_string(), AxisOrientation::Page, 0)
+            .unwrap();
         let a = eng.get_slice_analytics("Budget".to_string());
         // Period on rows (2), Department pinned on page -> 2 finite cells.
         assert_eq!(a.cell_count, 2);
@@ -2473,6 +2473,43 @@ mod tests {
             .add_category_item("1".to_string(), "Q5".to_string())
             .unwrap();
         assert_eq!(tile.name, "Time");
+    }
+
+    #[test]
+    fn a_category_with_a_numeric_name_works_and_saves() {
+        let db = TempDb::new("numeric_name");
+        let eng = db.open();
+        eng.create_blank_model().unwrap();
+        let items = vec!["Plan".to_string(), "Actual".to_string()];
+        // "2025" is no category's id; "1" is also the id of Period.
+        for name in ["2025", "1"] {
+            eng.add_category(name.to_string(), items.clone(), AxisOrientation::Page)
+                .unwrap();
+            let tile = eng
+                .add_category_item(name.to_string(), "Forecast".to_string())
+                .unwrap();
+            assert_eq!((tile.name.as_str(), tile.items.len()), (name, 3));
+        }
+        // A tile gives its id, so "1" here is Period.
+        eng.pivot_category("1".to_string(), AxisOrientation::Column, 0)
+            .unwrap();
+        drop(eng);
+        let stored: Vec<_> = db
+            .open()
+            .get_categories()
+            .into_iter()
+            .map(|c| (c.name, c.orientation, c.items.len()))
+            .collect();
+        let tile = |name: &str, axis, items| (name.to_string(), axis, items);
+        assert_eq!(
+            stored,
+            [
+                tile("Period", AxisOrientation::Column, 2),
+                tile("Department", AxisOrientation::Column, 2),
+                tile("2025", AxisOrientation::Page, 3),
+                tile("1", AxisOrientation::Page, 3),
+            ]
+        );
     }
 
     #[test]
@@ -2766,7 +2803,8 @@ mod tests {
     fn pivot_and_select_page_item() {
         let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
         // Move Region (a page category) onto the row axis by name.
-        eng.pivot_category("Region".to_string(), AxisOrientation::Row, 0);
+        eng.pivot_category("Region".to_string(), AxisOrientation::Row, 0)
+            .unwrap();
         let region = eng
             .get_categories()
             .into_iter()
@@ -2775,14 +2813,16 @@ mod tests {
         assert_eq!(region.orientation, AxisOrientation::Row);
 
         // Move it back to Page with an out-of-range index (clamped to the end).
-        eng.pivot_category("Region".to_string(), AxisOrientation::Page, 99);
+        eng.pivot_category("Region".to_string(), AxisOrientation::Page, 99)
+            .unwrap();
         // Move Product onto the Column axis explicitly (the Column match arm).
-        eng.pivot_category("Product".to_string(), AxisOrientation::Column, 0);
-        // Unknown category is a no-op (does not panic).
-        eng.pivot_category("Ghost".to_string(), AxisOrientation::Row, 0);
-        // A numeric id that does not name any category hits the
-        // `!contains_key` early return (parses but is not in the model).
-        eng.pivot_category("99999".to_string(), AxisOrientation::Row, 0);
+        eng.pivot_category("Product".to_string(), AxisOrientation::Column, 0)
+            .unwrap();
+        // An unknown category is refused, by name or by number.
+        for unknown in ["Ghost", "99999"] {
+            eng.pivot_category(unknown.to_string(), AxisOrientation::Row, 0)
+                .unwrap_err();
+        }
 
         // Select a page item by id.
         let region = eng
@@ -2791,7 +2831,8 @@ mod tests {
             .find(|c| c.name == "Region")
             .unwrap();
         let emea = region.items.iter().find(|i| i.name == "EMEA").unwrap();
-        eng.select_page_item("Region".to_string(), emea.id.clone());
+        eng.select_page_item("Region".to_string(), emea.id.clone())
+            .unwrap();
         let region = eng
             .get_categories()
             .into_iter()
@@ -2803,10 +2844,13 @@ mod tests {
         );
 
         // Select by item name.
-        eng.select_page_item("Region".to_string(), "APAC".to_string());
-        // Unknown category / unknown item are no-ops.
-        eng.select_page_item("Ghost".to_string(), "X".to_string());
-        eng.select_page_item("Region".to_string(), "NoItem".to_string());
+        eng.select_page_item("Region".to_string(), "APAC".to_string())
+            .unwrap();
+        // Unknown category / unknown item, by name or by number.
+        for (category, item) in [("Ghost", "X"), ("Region", "NoItem"), ("Region", "101")] {
+            eng.select_page_item(category.to_string(), item.to_string())
+                .unwrap_err();
+        }
     }
 
     #[test]
@@ -2868,7 +2912,8 @@ mod tests {
         assert!(refused.to_string().contains("page axis"), "{refused}");
         assert_eq!(shown(), [0.0, 0.0]);
 
-        eng.pivot_category("Scenario".to_string(), AxisOrientation::Page, 0);
+        eng.pivot_category("Scenario".to_string(), AxisOrientation::Page, 0)
+            .unwrap();
         eng.set_cell_value(0, 1, 999.0).unwrap();
         assert_eq!(shown(), [0.0, 999.0]);
     }
