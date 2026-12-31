@@ -2148,6 +2148,57 @@ mod tests {
         assert_eq!(published(), vec!["sales".to_string()]);
     }
 
+    /// A table dropped under a logical model stops no other model's binding,
+    /// mode change or drop; its own model says which measure lost its table,
+    /// and can still change mode and be dropped.
+    #[pg_test]
+    fn a_dropped_bound_table_stops_only_its_own_model() {
+        setup_plan();
+        for sql in [
+            "CREATE TABLE gone (product text PRIMARY KEY, cost float8)",
+            "SELECT improv.create_model('lost')",
+            "SELECT improv.bind_category('lost', 'Product', 'gone', 'product')",
+            "SELECT improv.bind_measure('lost', 'Cost', 'gone', 'cost')",
+            "SELECT improv.define('lost', 'Twice = Cost * 2')",
+            "DROP TABLE gone",
+            "SELECT improv.sync_publication()",
+            "CREATE TABLE fresh (product text PRIMARY KEY, x float8)",
+            "SELECT improv.create_model('new')",
+            "SELECT improv.bind_category('new', 'Product', 'fresh', 'product')",
+            "SELECT improv.bind_measure('new', 'X', 'fresh', 'x')",
+            "SELECT improv.set_sync_mode('new', 'manual')",
+            "SELECT improv.set_sync_mode('new', 'logical')",
+        ] {
+            Spi::run(sql).unwrap();
+        }
+        assert_eq!(published(), vec!["fresh".to_string(), "sales".to_string()]);
+        let failing = |m: &str| {
+            text(&format!(
+                "SELECT coalesce(last_error, '') LIKE 'a table bound to this model was dropped%' \
+                 FROM improv.status('{m}')"
+            ))
+        };
+        assert_eq!(
+            (failing("lost"), failing("plan")),
+            ("true".into(), "false".into())
+        );
+        let e = crate::recalc("lost").unwrap_err().to_string();
+        assert!(
+            e.contains("the table bound to measure Cost of improv model \"lost\" was dropped"),
+            "{e}"
+        );
+        for sql in [
+            "SELECT improv.set_sync_mode('lost', 'manual')",
+            "SELECT improv.drop_measure('lost', 'Twice')",
+            "SELECT improv.drop_measure('lost', 'Cost')",
+            "SELECT improv.recalc('lost')",
+            "SELECT improv.drop_model('new')",
+        ] {
+            Spi::run(sql).unwrap();
+        }
+        assert_eq!(published(), vec!["sales".to_string()]);
+    }
+
     /// The sync worker is registered when preloaded and connected to
     /// `improv.database` (left at its default, `postgres`, in the test
     /// cluster so pgrx can still drop and recreate its own test database).

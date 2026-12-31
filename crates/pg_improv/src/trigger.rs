@@ -101,9 +101,11 @@ fn load_scoped(
             &[mid.into()],
         )?
         .map(|r| {
+            let measure = req(&r, 1)?;
+            let rel = r.get(2)?.ok_or_else(|| dropped(&name, &model, measure))?;
             Ok((
-                req(&r, 1)?,
-                req(&r, 2)?,
+                measure,
+                rel,
                 req(&r, 3)?,
                 r.get(4)?,
                 req(&r, 5)?,
@@ -133,6 +135,19 @@ fn load_scoped(
     let unbound = pm::load_cells(&mut model, &cells)?;
     pm::check_cell_budget(loaded.cells + unbound, MAX_CELLS.get().max(0) as usize)?;
     Ok(Loaded { name, mid, model })
+}
+
+/// The error for a binding of model `name` whose table no longer exists.
+pub(crate) fn dropped(name: &str, model: &Model, measure: i64) -> String {
+    let measure = model
+        .measures
+        .values()
+        .find(|m| i64::from(m.id.0) == measure)
+        .map_or_else(|| measure.to_string(), |m| m.name.0.clone());
+    format!(
+        "the table bound to measure {measure} of improv model {name:?} was dropped: drop the \
+         measure (improv.drop_measure) or the model (improv.drop_model)"
+    )
 }
 
 /// One binding: (measure id, relation, value column, agg, dimension
@@ -441,7 +456,9 @@ fn set_sync_mode(model: &str, mode: &str) -> Res<()> {
     pm::validate_name("model", &name)?;
     let bound: Vec<(String, pg_sys::Oid)> = Spi::connect(|c| -> Res<_> {
         c.select(
-            "SELECT DISTINCT rel::text, rel::oid FROM improv.binding WHERE model_id = $1",
+            // Not a dropped table: a model over one can still change mode.
+            "SELECT DISTINCT b.rel::text, b.rel::oid FROM improv.binding b \
+             JOIN pg_class c ON c.oid = b.rel WHERE b.model_id = $1 ORDER BY 1",
             None,
             &[mid.into()],
         )?
@@ -472,16 +489,7 @@ fn set_sync_mode(model: &str, mode: &str) -> Res<()> {
         _ => None,
     };
     if let Some((kind, func)) = kind {
-        let rels: Vec<String> = Spi::connect(|c| -> Res<_> {
-            c.select(
-                "SELECT DISTINCT rel::text FROM improv.binding WHERE model_id = $1 ORDER BY 1",
-                None,
-                &[mid.into()],
-            )?
-            .map(|r| req(&r, 1))
-            .collect()
-        })?;
-        for rel in rels {
+        for (rel, _) in &bound {
             for (op, event, refs) in EVENTS {
                 let tg = trigger_name(&name, kind, op)?;
                 Spi::run(&format!(

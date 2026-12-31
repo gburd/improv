@@ -291,7 +291,10 @@ fn sync_publication() -> Res<()> {
     Spi::run("SELECT pg_advisory_xact_lock(hashtext('improv.sync_publication'))")?;
     let rels: Vec<String> = Spi::connect(|c| -> Res<_> {
         c.select(
+            // pg_class leaves out a dropped table, whose regclass prints as a
+            // number: no table name, so it would fail every model's change.
             "SELECT DISTINCT b.rel::text FROM improv.binding b \
+             JOIN pg_class c ON c.oid = b.rel \
              JOIN improv.model m ON m.id = b.model_id \
              JOIN improv.sync_state s ON s.model_id = m.id \
              WHERE m.sync_mode = 'logical' ORDER BY 1",
@@ -472,7 +475,11 @@ fn status_row(model: &str) -> Res<StatusRow> {
                     (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() \
                           ELSE pg_current_wal_lsn() END - r.confirmed_flush_lsn)::int8, \
                     r.confirmed_flush_lsn::text, s.last_applied_at, s.rows_applied, \
-                    coalesce(CASE WHEN r.wal_status = 'lost' THEN \
+                    coalesce(CASE WHEN EXISTS (SELECT 1 FROM improv.binding b WHERE b.model_id = m.id \
+                          AND NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = b.rel)) THEN \
+                      'a table bound to this model was dropped: drop its measure \
+                       (improv.drop_measure) or the model (improv.drop_model)' END, \
+                    CASE WHEN r.wal_status = 'lost' THEN \
                       'the slot ' || s.slot || ' is invalidated (the WAL it held is gone): \
                        the sync worker makes a new one and rebuilds every model' END, \
                     CASE WHEN m.sync_mode = 'logical' AND $2::text IS DISTINCT FROM \

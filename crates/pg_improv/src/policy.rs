@@ -2258,8 +2258,11 @@ fn write_cells(
                 t.into_iter()
                     .next()
                     .map(|r| {
+                        let rel = r
+                            .get::<String>(1)?
+                            .ok_or_else(|| super::trigger::dropped(name, m, i64::from(id.0)))?;
                         Ok((
-                            req::<String>(&r, 1)?,
+                            rel,
                             req::<String>(&r, 2)?,
                             r.get::<String>(3)?,
                             req::<String>(&r, 4)?,

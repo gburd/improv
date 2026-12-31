@@ -617,6 +617,14 @@ this project follows [Semantic Versioning](https://semver.org/).
   meanwhile. The check now takes time in proportion to the items on every
   supported version.
 
+- **pg_improv: dropping a bound table no longer blocks every other model.**
+  After `DROP TABLE` on a table that a `logical` model binds, no one in the
+  database could bind a measure, change a sync mode, or drop a model:
+  each failed with `syntax error at or near "16663"`. Only the model that
+  lost its table is affected now. `improv.status` and `improv.recalc` say
+  that the table was dropped and what to do, and the model can still change
+  mode, lose the measure, and be dropped.
+
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
   function could go far past its 64 MiB by growing a table or declaring many
