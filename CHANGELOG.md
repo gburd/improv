@@ -155,6 +155,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   over the measure counted them all. The same holds for `SCAN` and `REDUCE`,
   which ignored the list. A saved formula of this kind still loads, and now
   always shows the greatest of its values.
+- **In German, a LAMBDA cannot take a German function's name.** `Rest =
+  LAMBDA(a; b; a - b)` was accepted, but `Rest(Price; 2)` still called the
+  built-in `REST` (`MOD`). It is refused now, as an English name already was.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

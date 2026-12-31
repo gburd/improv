@@ -158,7 +158,10 @@ impl Locale {
     /// language: numbers' decimal separator to `.`, the argument separator to
     /// `,`, and translated function names (a word directly before `(`) to
     /// their canonical names. Text in double quotes, quoted names in single
-    /// quotes and date literals in `#…#` are left exactly as typed.
+    /// quotes and date literals in `#…#` are left exactly as typed. The name
+    /// a `Name = LAMBDA(…)` defines counts as a function name: a call of it
+    /// would be translated, so the parser has to refuse it as it refuses a
+    /// canonical one.
     pub fn canonicalize(&self, text: &str) -> String {
         if self.tag == "en" {
             return text.to_string();
@@ -239,7 +242,8 @@ impl Locale {
                         j += 1;
                     }
                     let is_call = chars.get(j) == Some(&'(');
-                    match name(&word).filter(|_| is_call) {
+                    let named = out.trim().is_empty() && defines_lambda(&chars[j..]);
+                    match name(&word).filter(|_| is_call || named) {
                         Some(n) => out.push_str(n),
                         None => out.push_str(&word),
                     }
@@ -256,6 +260,17 @@ impl Locale {
         }
         out
     }
+}
+
+/// Whether `rest`, what follows a name, is `= LAMBDA(…`.
+fn defines_lambda(rest: &[char]) -> bool {
+    let rest: String = rest.iter().take(64).collect();
+    let Some(rest) = rest.strip_prefix('=') else {
+        return false;
+    };
+    let rest = rest.trim_start().to_ascii_uppercase();
+    let args = rest.strip_prefix("LAMBDA").map(str::trim_start);
+    args.is_some_and(|a| a.starts_with('('))
 }
 
 /// Case-insensitive equality that also folds non-ASCII (`KÜRZEN`/`kürzen`).
@@ -301,6 +316,24 @@ mod tests {
             de.canonicalize(r#"VERKETTEN("1,5; WENN("; 'Summe 1,5'; #2025-01-01#) & SUMME"#),
             r#"CONCATENATE("1,5; WENN(", 'Summe 1,5', #2025-01-01#) & SUMME"#
         );
+        // A LAMBDA's own name too, but not a measure's.
+        assert_eq!(
+            de.canonicalize("Rest = LAMBDA(a; b; a - b)"),
+            "MOD = LAMBDA(a, b, a - b)"
+        );
+        assert_eq!(de.canonicalize("Rest = Preis - 1,5"), "Rest = Preis - 1.5");
+        assert_eq!(
+            de.canonicalize("Saldo = LAMBDA(a; a)"),
+            "Saldo = LAMBDA(a, a)"
+        );
+        let e = crate::parse_definition(
+            &crate::Model::new(),
+            &de.canonicalize("rest=lambda (a; b; a - b)"),
+        );
+        assert!(e
+            .unwrap_err()
+            .message
+            .contains("MOD is a built-in function"));
         assert_eq!(de.local_name("MIN"), "MIN");
         assert_eq!(de.canonical_name("summe"), Some("SUM"));
     }
