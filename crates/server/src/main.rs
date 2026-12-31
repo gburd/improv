@@ -23,7 +23,6 @@ use std::time::Duration;
 
 use axum::{
     body::Bytes,
-    error_handling::HandleErrorLayer,
     extract::{
         rejection::{BytesRejection, JsonRejection},
         ConnectInfo, DefaultBodyLimit, Path, Request, State,
@@ -45,12 +44,13 @@ use improv_service::kept::Kept;
 use improv_store::{ChangeSet, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
-use tower::ServiceBuilder;
 
 mod conn;
 mod gui;
 mod scheduler;
+mod turn;
 use scheduler::SharedStatus;
+use turn::Turn;
 
 /// What a route needs. A `Read` token may call `Read` routes, a `Write`
 /// token every route; `Public` routes need no token.
@@ -186,8 +186,8 @@ impl Caller {
 }
 
 /// Request extension set by [`audit`]: marking it (with the caller's name)
-/// makes the request a write the audit log records. Shared, so a mark made
-/// before a timeout drops the handler still counts.
+/// makes the request a write the audit log records. Shared, so that a
+/// request answered 408 while its handler goes on is recorded too.
 #[derive(Clone, Default)]
 struct Audited(Arc<std::sync::Mutex<Option<String>>>);
 
@@ -210,8 +210,6 @@ const MAX_BODY_BYTES: usize = 1 << 20;
 const MAX_EDITS: usize = 10_000;
 /// Whole-request deadline, including time queued for a concurrency slot (S10).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Requests in flight across all routes (S10); the rest wait (then time out).
-const MAX_IN_FLIGHT: usize = 64;
 /// Default deadline for a client to finish sending request headers (S10).
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a stopping server waits for store work and calculations that
@@ -340,6 +338,8 @@ pub struct AppState {
     max_streams: usize,
     /// [`REQUEST_TIMEOUT`]; tests shorten it.
     request_timeout: Duration,
+    /// A slot for each request in flight ([`turn::MAX_IN_FLIGHT`]).
+    in_flight: Arc<tokio::sync::Semaphore>,
     rate: RateLimiter,
     audit: AuditLog,
     /// `db_path` without credentials, for the audit log.
@@ -462,6 +462,7 @@ impl AppState {
             max_body: MAX_BODY_BYTES,
             max_streams: gui::MAX_STREAMS,
             request_timeout: REQUEST_TIMEOUT,
+            in_flight: turn::slots(),
             rate: RateLimiter::new(RATE_PER_MIN),
             audit: AuditLog::Stderr,
             static_dir: None,
@@ -918,40 +919,29 @@ const OPENAPI: &str = include_str!("../../../docs/openapi.json");
 /// Build the router. Exposed so tests can drive it via `oneshot`.
 pub fn app(state: Arc<AppState>) -> Router {
     let mut router = Router::new();
+    let limits = middleware::from_fn_with_state(state.clone(), turn::limit);
     for (_, path, scope, handler) in routes() {
         let handler = match scope {
+            // Answered from memory, and outside the limits: a liveness probe
+            // must not fail because every slot is taken.
             Scope::Public => handler,
-            _ => handler.route_layer(middleware::from_fn_with_state(
-                (state.clone(), scope),
-                require_token,
-            )),
+            _ => handler
+                .route_layer(middleware::from_fn_with_state(
+                    (state.clone(), scope),
+                    require_token,
+                ))
+                .route_layer(limits.clone()),
         };
         router = router
             .route(&format!("/v1{path}"), handler.clone())
             .route(path, handler);
     }
 
-    // Global (not per-route) limit: `Router::layer` clones the layer per
-    // route, and `GlobalConcurrencyLimitLayer` shares one semaphore.
-    let limits = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(|e: tower::BoxError| async move {
-            if e.is::<tower::timeout::error::Elapsed>() {
-                (StatusCode::REQUEST_TIMEOUT, "request timed out")
-            } else {
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-            }
-        }))
-        .layer(tower::timeout::TimeoutLayer::new(state.request_timeout))
-        .layer(tower::limit::GlobalConcurrencyLimitLayer::new(
-            MAX_IN_FLIGHT,
-        ));
-
     if state.static_dir.is_some() {
-        router = router.fallback(get(static_file));
+        router = router.fallback(get(static_file).layer(limits));
     }
     let router = router
-        .layer(limits)
-        // Outside the timeout, so a write that times out is audited too.
+        // Outside the time limit, so a write that times out is audited too.
         .layer(middleware::from_fn_with_state(state.clone(), audit))
         .layer(DefaultBodyLimit::max(state.max_body));
     // Outermost, so a preflight is answered before auth and limits.
@@ -1615,6 +1605,7 @@ async fn eval_measure(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
     Extension(audited): Extension<Audited>,
+    Extension(turn): Extension<Turn>,
     Path(id): Path<u32>,
     body: Result<Json<EvalReq>, JsonRejection>,
 ) -> Result<Json<Vec<Cell>>, ApiError> {
@@ -1634,7 +1625,7 @@ async fn eval_measure(
     let mid = MeasureId(id);
 
     let write = match req.persist {
-        true => Some(state.write_lock.lock().await),
+        true => Some(turn.write(&state).await?),
         false => None,
     };
     let mut model = load_model(&state).await?;
@@ -1795,13 +1786,14 @@ struct SetCellReq {
 async fn set_cell(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
+    Extension(turn): Extension<Turn>,
     Path(id): Path<u32>,
     body: Result<Json<SetCellReq>, JsonRejection>,
 ) -> Result<Json<JsonValue>, ApiError> {
     let Json(req) = body?;
     let mid = MeasureId(id);
 
-    let _write = state.write_lock.lock().await;
+    let _write = turn.write(&state).await?;
     let model = load_model(&state).await?;
     let access = access(&state, &model, &caller).await?;
     let g = gate(&access, &model);

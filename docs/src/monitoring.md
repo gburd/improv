@@ -294,7 +294,8 @@ that has `USAGE` on schema `improv`, `SELECT` on its tables, and
 
 - **Signals in responses:** 409 means another writer saved since the server
   loaded (the next request reloads). 408 and 413 mean the request limits
-  were hit. A rising 409 rate means two writers are fighting over one
+  were hit; nothing was written. Every request answering 408 while `/health`
+  is `200` means the store or the calculations are stuck. A rising 409 rate means two writers are fighting over one
   model.
 
 [queries]: https://codeberg.org/gregburd/improv/src/branch/main/docs/ops/postgres_exporter-queries.yaml

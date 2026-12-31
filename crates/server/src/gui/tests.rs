@@ -12,6 +12,7 @@ use serde_json::{json, Value as JsonValue};
 use tower::util::ServiceExt;
 
 use crate::tests::{body_json, revenue_model, temp_path};
+use crate::turn::MAX_IN_FLIGHT;
 use crate::{app, AppState, Auth, Scope, Token};
 
 const ANN: &str = "ann-secret-1";
@@ -494,7 +495,7 @@ async fn idle_streams_share_one_poller_and_take_no_request_slots() {
         .unwrap()
         .save_model(&revenue_model())
         .unwrap();
-    let n = crate::MAX_IN_FLIGHT + 8;
+    let n = MAX_IN_FLIGHT + 8;
     let callers = n.div_ceil(crate::gui::MAX_STREAMS_PER_CALLER);
     let secrets: Vec<String> = (0..callers).map(|i| format!("caller-secret-{i}")).collect();
     let auth = Auth::Tokens(
@@ -521,7 +522,7 @@ async fn idle_streams_share_one_poller_and_take_no_request_slots() {
                 .expect("under the caps"),
         );
     }
-    assert!(open.len() > crate::MAX_IN_FLIGHT);
+    assert!(open.len() > MAX_IN_FLIGHT);
     let probes = || state.gui.authority.lock().unwrap().as_ref().unwrap().probes;
     let before = probes();
     tokio::time::sleep(Duration::from_millis(1600)).await;
@@ -662,4 +663,132 @@ async fn the_stream_cap_keys_on_the_principal_not_the_token() {
     };
     assert_eq!(caller.principal().user, "bob");
     drop((b, r));
+}
+
+/// Quantity of 2025, WidgetA, as stored.
+fn stored_quantity(path: &std::path::Path) -> Option<improv_core_model::Value> {
+    use improv_core_model::Coordinate;
+    let mut store = improv_store::Store::open(path.to_str().unwrap()).unwrap();
+    let at = Coordinate::from_pairs([(CategoryId(1), ItemId(10)), (CategoryId(2), ItemId(20))]);
+    let model = store.load_model().unwrap();
+    model.input(MeasureId(101), &at).cloned()
+}
+
+/// The two routes that set it, to `v`.
+fn quantity_writes(v: f64) -> [Request<Body>; 2] {
+    let edit = json!({"edits": [{"measure": 101, "at": [[1, 10], [2, 20]], "value": v}]});
+    let older = json!({"coord": {"dims": {"1": 10, "2": 20}}, "value": v});
+    [
+        req("POST", "/v1/cells", BOB, Some(edit)),
+        req("POST", "/v1/measures/101/cells", BOB, Some(older)),
+    ]
+}
+
+fn with_time_limit(state: Arc<AppState>, limit: Duration) -> (axum::Router, Arc<AppState>) {
+    let mut st = Arc::try_unwrap(state).ok().unwrap();
+    st.request_timeout = limit;
+    let state = Arc::new(st);
+    (app(state.clone()), state)
+}
+
+/// Requests held up behind another one are answered 408 and then write
+/// nothing. Until they are done they keep their slots, so more of them
+/// wait instead of each blocking one more thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_answered_408_writes_nothing_and_keeps_its_slot() {
+    let (router, state, path) = served();
+    drop(router);
+    let (app, state) = with_time_limit(state, Duration::from_millis(300));
+    window(&app, BOB, 101).await;
+    let before = stored_quantity(&path);
+
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (locked, ready) = std::sync::mpsc::channel();
+    let st = state.clone();
+    let holder = std::thread::spawn(move || {
+        let _authority = st.gui.authority.lock().unwrap();
+        locked.send(()).unwrap();
+        held.recv().unwrap();
+    });
+    ready.recv().unwrap();
+    for write in quantity_writes(777.0) {
+        let resp = app.clone().oneshot(write).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
+    }
+    let slots = || state.in_flight.available_permits();
+    assert_eq!(slots(), MAX_IN_FLIGHT - 2, "the writes still wait");
+    let read = || {
+        let r = req("GET", "/v1/structure", BOB, None);
+        let app = app.clone();
+        async move { app.oneshot(r).await.unwrap().status() }
+    };
+    for status in futures_util::future::join_all((0..100).map(|_| read())).await {
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    }
+    assert_eq!(slots(), 0);
+    let probe = app
+        .clone()
+        .oneshot(req("GET", "/v1/health", BOB, None))
+        .await;
+    assert_eq!(probe.unwrap().status(), StatusCode::OK);
+
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    for _ in 0..500 {
+        if slots() == MAX_IN_FLIGHT {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(slots(), MAX_IN_FLIGHT);
+    assert_eq!(stored_quantity(&path), before, "written after a 408");
+}
+
+/// A policy that takes its time, so that a write is under way when the
+/// time limit passes.
+struct Slow;
+
+impl improv_service::policy::Policy for Slow {
+    fn session(
+        &self,
+        model: &improv_core_model::Model,
+        structure: u64,
+        who: &improv_policy::Principal,
+    ) -> Arc<dyn improv_service::policy::Access> {
+        std::thread::sleep(Duration::from_millis(300));
+        Deny(Vec::new()).session(model, structure, who)
+    }
+}
+
+/// A write that began in time is answered with what it did, however long
+/// it takes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_under_way_at_the_limit_is_not_a_408() {
+    let (router, state, path) = served();
+    drop(router);
+    *state.gui.policy.lock().unwrap() = Some(Box::new(Slow));
+    let (app, _state) = with_time_limit(state, Duration::from_millis(200));
+    let [edit, _] = quantity_writes(777.0);
+    let (s, d) = call(&app, edit).await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    let v = improv_core_model::Value::Number(777.0);
+    assert_eq!(stored_quantity(&path), Some(v));
+}
+
+/// A body that never finishes arriving is a 408, and gives its slot back.
+#[tokio::test]
+async fn a_body_that_never_ends_frees_its_slot() {
+    use futures_util::StreamExt;
+    let (router, state, _) = served();
+    drop(router);
+    let (app, state) = with_time_limit(state, Duration::from_millis(200));
+    for uri in ["/v1/cells", "/v1/measures/101/cells", "/v1/nl/describe"] {
+        let part = futures_util::stream::iter([Ok::<_, std::io::Error>("{\"edits\": [")]);
+        let r = req("POST", uri, BOB, None)
+            .map(|_| Body::from_stream(part.chain(futures_util::stream::pending())));
+        let resp = app.clone().oneshot(r).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT, "{uri}");
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(state.in_flight.available_permits(), MAX_IN_FLIGHT);
 }

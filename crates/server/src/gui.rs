@@ -29,6 +29,7 @@ use improv_client::wire::{
 use improv_service::authority::{Authority, Refusal};
 use serde::Deserialize;
 
+use crate::turn::{Turn, TIMED_OUT};
 use crate::{AppState, Audited, Caller, Scope};
 
 /// The authority, made on first use (opening it loads the model and
@@ -187,13 +188,14 @@ fn session(headers: &HeaderMap, caller: &Caller) -> String {
 }
 
 /// Run `req` for the caller on the authority, on a blocking thread.
-async fn serve(
-    state: &Arc<AppState>,
-    caller: &Caller,
-    audited: &Audited,
-    session: String,
-    req: Req,
-) -> Result<Resp, Refusal> {
+async fn serve(cx: Ctx, req: Req) -> Result<Resp, Refusal> {
+    let Ctx {
+        state,
+        caller,
+        audited,
+        turn,
+        session,
+    } = cx;
     if req.writes() {
         audited.mark(&caller.name);
         if caller.scope != Scope::Write {
@@ -206,7 +208,17 @@ async fn serve(
     let r = tokio::task::spawn_blocking(move || {
         // Writes here and through the older routes go one at a time.
         let _write = writes.then(|| st.write_lock.blocking_lock());
-        with_authority(&st, |a| a.serve(&who, &session, req))
+        with_authority(&st, |a| {
+            // Waiting for the authority may have taken all the time there was.
+            let go = match writes {
+                true => turn.may_write(),
+                false => !turn.timed_out(),
+            };
+            match go {
+                true => a.serve(&who, &session, req),
+                false => Err(refusal(408, TIMED_OUT)),
+            }
+        })
     })
     .await
     .map_err(|e| refusal(500, format!("task join: {e}")))?;
@@ -296,12 +308,13 @@ pub struct Ctx {
     state: Arc<AppState>,
     caller: Caller,
     audited: Audited,
+    turn: Turn,
     session: String,
 }
 
 impl Ctx {
     async fn run(self, req: Req) -> Response {
-        reply(serve(&self.state, &self.caller, &self.audited, self.session, req).await)
+        reply(serve(self, req).await)
     }
 }
 
@@ -321,11 +334,13 @@ impl axum::extract::FromRequestParts<Arc<AppState>> for Ctx {
             .get::<Audited>()
             .cloned()
             .unwrap_or_default();
+        let turn = parts.extensions.get::<Turn>().cloned().unwrap_or_default();
         Ok(Ctx {
             session: session(&parts.headers, &caller),
             state: state.clone(),
             caller,
             audited,
+            turn,
         })
     }
 }
@@ -346,15 +361,7 @@ pub async fn structure(cx: Ctx) -> Response {
 
 /// `GET /v1/capabilities`: what the caller may do, as hints for a GUI.
 pub async fn capabilities(cx: Ctx) -> Response {
-    let who = cx.caller.principal();
-    let st = cx.state.clone();
-    let r = tokio::task::spawn_blocking(move || with_authority(&st, |a| a.capabilities(&who)))
-        .await
-        .map_err(|e| refusal(500, format!("task join: {e}")));
-    match r.and_then(|r| r) {
-        Ok(c) => Json(c).into_response(),
-        Err(e) => refused(e),
-    }
+    cx.run(Req::Capabilities).await
 }
 
 pub async fn window(
@@ -468,9 +475,9 @@ pub struct Since {
 /// no longer covers. A change the caller may see none of sends nothing.
 ///
 /// A stream outlives the request timeout and takes no in-flight slot
-/// (tower's timeout and concurrency limit apply until the response
-/// headers go out); [`MAX_STREAMS`] and [`MAX_STREAMS_PER_CALLER`] bound
-/// them instead, with 429 past either.
+/// ([`crate::turn`] ends when the response headers go out);
+/// [`MAX_STREAMS`] and [`MAX_STREAMS_PER_CALLER`] bound them instead, with
+/// 429 past either.
 /// Each event's `id` is its version, so a browser's `Last-Event-ID`
 /// resumes too.
 pub async fn changes(

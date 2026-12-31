@@ -572,6 +572,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   store, a request that was stuck (behind another program's database lock,
   say) also kept the server from stopping at all.  It now exits with status
   0, within three seconds.
+- **A 408 from improv-server means that nothing was written.** A write that
+  ran out of time was answered 408 and could still land later, so a client
+  that tried again applied it twice.  A write now either begins before the
+  30 seconds are over and is answered with what it did, or does not happen.
+  A request answered 408 also counts among the 64 in flight until its work
+  has ended; before, slow requests could pile up to 512 blocked threads.
+  `/health` and `/openapi.json` no longer wait for a slot.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
