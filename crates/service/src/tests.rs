@@ -2515,3 +2515,47 @@ forbid (principal == Improv::User::"ann", action, resource in Improv::Item::"21"
     let add = Request::AddItem(2, NameReq { name: "New".into() });
     assert_eq!(id(a.serve(&root(), "r", add)), 22);
 }
+
+/// Undo history is bounded: 100 sessions a caller, the one unused for
+/// longest dropped first, and another caller's kept.
+#[test]
+fn undo_history_keeps_the_newest_sessions_of_each_caller() {
+    let (mut a, _) = seeded();
+    let bob = Principal::user("bob");
+    a.serve(&bob, "bob/1", edit1(101, &A25, 1.0)).unwrap();
+    for i in 0..=100 {
+        a.serve(&ann(), &format!("ann/{i}"), edit1(101, &A25, f64::from(i)))
+            .unwrap();
+        // The first is used again, so the second is the oldest.
+        if i == 1 {
+            a.serve(&ann(), "ann/0", edit1(101, &A25, 9.0)).unwrap();
+        }
+    }
+    let r = a.serve(&ann(), "ann/1", Request::Undo).unwrap_err();
+    assert_eq!(said(r), (400, "nothing to undo".into()));
+    for s in ["ann/0", "ann/3", "ann/100"] {
+        a.serve(&ann(), s, Request::Undo).unwrap();
+    }
+    a.serve(&bob, "bob/1", Request::Undo).unwrap();
+}
+
+/// Undo history is bounded by the cells it holds too: the oldest steps go,
+/// and only of the caller who is over it.
+#[test]
+fn undo_history_is_bounded_by_its_cells() {
+    let (mut a, _) = seeded();
+    let bob = Principal::user("bob");
+    a.serve(&bob, "b", edit1(101, &A25, 1.0)).unwrap();
+    // 10,001 cells a step (one before, all of them after): 49 fit 500,000.
+    for i in 0..60 {
+        let edits = vec![set(101, &A25, Some(f64::from(i))); crate::authority::MAX_EDITS];
+        let batch = Request::Edit(EditReq { edits });
+        a.serve(&ann(), &format!("s{}", i % 2), batch).unwrap();
+    }
+    let mut undone = |s: &str| {
+        let undo = || a.serve(&ann(), s, Request::Undo).is_ok();
+        std::iter::repeat_with(undo).take_while(|ok| *ok).count()
+    };
+    assert_eq!([undone("s0"), undone("s1")], [24, 25]);
+    a.serve(&bob, "b", Request::Undo).unwrap();
+}

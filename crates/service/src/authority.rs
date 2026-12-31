@@ -40,6 +40,10 @@ use crate::policy::{Access, Action, Gate, Open, Policy, Principal, Resource};
 
 /// Undo steps kept per session.
 const UNDO_DEPTH: usize = 100;
+/// Sessions of one caller whose undo steps are kept.
+const UNDO_SESSIONS: usize = 100;
+/// Most cells the undo steps of one caller hold ([`Step::size`]).
+const UNDO_CELLS: usize = 500_000;
 /// Changes kept for clients that reconnect (`?since=`); past this a
 /// client reloads.
 const LOG_DEPTH: usize = 1024;
@@ -150,6 +154,26 @@ enum Step {
     Cells(Cells, Cells),
 }
 
+impl Step {
+    /// How much it holds, in cells; an item or a measure counts as one.
+    fn size(&self) -> usize {
+        match self {
+            Step::Structure {
+                before, dropped, ..
+            } => before.items.len() + before.measures.len() + dropped.len(),
+            Step::Cells(before, after) => before.len() + after.len(),
+        }
+    }
+}
+
+/// What one session may undo and redo, newest last.
+#[derive(Default)]
+struct History {
+    session: String,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+}
+
 type Cells = Vec<(MeasureId, Coordinate, Option<Value>)>;
 
 /// One logged change: its version and the cells it changed (`None`: the
@@ -172,7 +196,8 @@ pub struct Authority {
     engine: Option<Engine>,
     snapshot: Snapshot,
     log: VecDeque<Logged>,
-    undo: HashMap<String, (Vec<Step>, Vec<Step>)>,
+    /// Each caller's histories, the most recently used last.
+    undo: HashMap<String, Vec<History>>,
     /// Names the structure (everything but the cells): each new one gets
     /// the next number of `structures`, and an undo brings its old one
     /// back. What a policy keys its sessions by.
@@ -577,7 +602,7 @@ impl Authority {
                 r => break (r?, checked),
             }
         };
-        self.record(session, Step::Cells(before, after));
+        self.record(who, session, Step::Cells(before, after));
         Ok(Done {
             version: self.version(),
             message: format!("{} set", plural(req.edits.len(), "cell")),
@@ -692,7 +717,7 @@ impl Authority {
 
     fn change_structure(&mut self, who: &Principal, session: &str, req: Request) -> Answer<Done> {
         let (candidate, message, id) = self.plan(who, req)?;
-        self.publish(session, candidate, message, id)
+        self.publish(who, session, candidate, message, id)
             .map_err(|r| self.scrubbed(who, r))
     }
 
@@ -709,6 +734,7 @@ impl Authority {
     /// save it, rebuild the engine, record an undo step, log a reload.
     fn publish(
         &mut self,
+        who: &Principal,
         session: &str,
         candidate: Model,
         message: String,
@@ -717,6 +743,7 @@ impl Authority {
         let (version, after) = (self.structure_version, self.new_structure());
         let (previous, dropped) = self.adopt(candidate, after, Vec::new())?;
         self.record(
+            who,
             session,
             Step::Structure {
                 before: Box::new(previous),
@@ -1309,13 +1336,51 @@ impl Authority {
 
     // -- undo ---------------------------------------------------------------
 
-    fn record(&mut self, session: &str, step: Step) {
-        let (undo, redo) = self.undo.entry(session.to_owned()).or_default();
-        undo.push(step);
-        if undo.len() > UNDO_DEPTH {
-            undo.remove(0);
+    /// `who`'s history in `session`, now the most recently used: past
+    /// [`UNDO_SESSIONS`] the one unused for longest goes.
+    fn history(&mut self, who: &Principal, session: &str) -> &mut History {
+        let mine = self.undo.entry(who.user.clone()).or_default();
+        let at = mine.iter().position(|h| h.session == session);
+        let h = at.map(|i| mine.remove(i)).unwrap_or_else(|| History {
+            session: session.to_owned(),
+            ..Default::default()
+        });
+        if mine.len() >= UNDO_SESSIONS {
+            mine.remove(0);
         }
-        redo.clear();
+        mine.push(h);
+        mine.last_mut().expect("pushed")
+    }
+
+    fn record(&mut self, who: &Principal, session: &str, step: Step) {
+        let h = self.history(who, session);
+        h.redo.clear();
+        h.undo.push(step);
+        if h.undo.len() > UNDO_DEPTH {
+            h.undo.remove(0);
+        }
+        self.trim(who);
+    }
+
+    /// Hold `who`'s histories to [`UNDO_CELLS`]: steps go oldest first,
+    /// from the session unused for longest, all but the last one.
+    fn trim(&mut self, who: &Principal) {
+        let mine = self.undo.entry(who.user.clone()).or_default();
+        let steps = |h: &History| h.undo.len() + h.redo.len();
+        let size = |h: &History| h.undo.iter().chain(&h.redo).map(Step::size).sum::<usize>();
+        let mut cells: usize = mine.iter().map(size).sum();
+        while cells > UNDO_CELLS && mine.iter().map(steps).sum::<usize>() > 1 {
+            let h = &mut mine[0];
+            if steps(h) == 0 {
+                mine.remove(0);
+                continue;
+            }
+            let stack = match h.undo.is_empty() {
+                true => &mut h.redo,
+                false => &mut h.undo,
+            };
+            cells -= stack.remove(0).size();
+        }
     }
 
     /// Undo (or redo) `session`'s last step. A structure step restores the
@@ -1323,10 +1388,13 @@ impl Authority {
     /// longer builds); a cell step writes the cells back as they were, each
     /// still checked for `who`. A refused step is spent.
     fn undo(&mut self, who: &Principal, session: &str, redo: bool) -> Answer<Done> {
-        let stacks = self.undo.entry(session.to_owned()).or_default();
-        let step = match redo {
-            false => stacks.0.pop(),
-            true => stacks.1.pop(),
+        // A session with no history gets none: it would push one out.
+        let mine = self.undo.get(&who.user);
+        let known = mine.is_some_and(|m| m.iter().any(|h| h.session == session));
+        let step = match (known, redo) {
+            (false, _) => None,
+            (true, false) => self.history(who, session).undo.pop(),
+            (true, true) => self.history(who, session).redo.pop(),
         };
         let Some(step) = step else {
             return Err(Refusal::bad(if redo {
@@ -1391,11 +1459,12 @@ impl Authority {
             }
         };
         let inverse = result?;
-        let stacks = self.undo.get_mut(session).expect("made above");
+        let h = self.history(who, session);
         match redo {
-            false => stacks.1.push(inverse),
-            true => stacks.0.push(inverse),
+            false => h.redo.push(inverse),
+            true => h.undo.push(inverse),
         }
+        self.trim(who);
         Ok(Done {
             version: self.version(),
             message: if redo { "redone" } else { "undone" }.into(),

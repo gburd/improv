@@ -538,6 +538,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   made removed the matrices, page items and filter items hidden from them, for
   everyone, and could not rename such a view at all (404). Those parts now
   stay.
+- **improv-server's memory no longer grows with every page load.** Undo
+  history was kept for each session until the server stopped, and a session is
+  one page load, so a busy or hostile client could fill the memory (about 4 MB
+  for each 10,000-cell batch). The server now keeps, for each caller, the 100
+  sessions used last and at most 500,000 cells of undo steps; the oldest steps
+  go first.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

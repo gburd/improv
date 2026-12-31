@@ -86,7 +86,10 @@ share one stack. Undo writes back the cells an edit replaced (each checked
 as a new edit), or restores the structure and the cells a structural
 change dropped. When another session or program has changed the structure
 since, a structural undo or redo is refused with 409 and changes nothing,
-since it would take their change back too; the step is then spent.
+since it would take their change back too; the step is then spent. For
+each caller (a token's name) the server keeps the 100 sessions used last,
+100 steps in each, and 500,000 cells in all; past that the oldest steps
+go. A restart forgets them all.
 
 ## Authentication
 
