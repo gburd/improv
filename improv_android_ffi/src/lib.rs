@@ -866,6 +866,12 @@ impl ImprovMobileEngine {
             .values()
             .find(|m| m.name.0.eq_ignore_ascii_case(&target_measure_name));
         if let Some(m) = existing {
+            if m.is_derived() {
+                return Err(ImprovFfiError::Message(format!(
+                    "'{}' is computed by a formula; an import would replace the formula",
+                    m.name.0
+                )));
+            }
             state.check_not_under_what_if(m)?;
         }
         let measure_id = existing.map(|m| m.id).unwrap_or_else(|| {
@@ -2940,6 +2946,18 @@ mod tests {
             .unwrap();
         assert_eq!(n2, 1);
         assert_eq!(eng.get_measures().len(), before);
+    }
+
+    #[test]
+    fn an_import_never_replaces_a_formula() {
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
+        let formulas = eng.get_formulas();
+        let csv = eng.export_measure_csv_text("Revenue".to_string()).unwrap();
+        let refused = eng.import_csv_text(csv.clone(), String::new()).unwrap_err();
+        assert!(refused.to_string().contains("formula"), "{refused}");
+        assert_eq!(eng.get_formulas(), formulas);
+        // Under a name of its own the same text imports.
+        assert_eq!(eng.import_csv_text(csv, "Frozen".to_string()).unwrap(), 36);
     }
 
     // ---- NL formula helpers used indirectly by upsert_formula / get_formulas ----

@@ -92,7 +92,7 @@ external datasets and a statistical studio to analyze slices.
   Q1,PixelBook,Americas,180000
   Q2,PixelPhone,EMEA,350000
   ```
-- Tap **Import CSV to Cube**. Improv automatically creates or reuses matching categories/items and populates the tensor atomically.
+- Tap **Import CSV to Cube**. Improv automatically creates or reuses matching categories/items and populates the tensor atomically. A measure that a formula computes is never overwritten: such an import is refused.
 - To export any input or computed derived measure back out, select a measure and tap **Export '\<Measure\>' CSV**.
 
 ### 2. Build Multi-Dimensional Formulas

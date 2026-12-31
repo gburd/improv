@@ -40,6 +40,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   stayed on screen, but nothing wrote it later, so it was missing the next
   time the workbook opened. Closing a workbook now also tries again, and
   says so if the changes are lost.
+- **Android: importing a CSV over a formula is refused.** Export and Import
+  share one text box, so exporting Revenue and tapping Import turned its
+  formula into fixed numbers, with no way back.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:
