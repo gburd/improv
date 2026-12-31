@@ -19,7 +19,7 @@
 
 use crate::builtins::{self, err};
 use crate::compiler::{compile_formula, CompileContext};
-use crate::plan::{PlanNode, PlanNodeKind};
+use crate::plan::{completes, PlanNode, PlanNodeKind};
 use crate::reduce::{self, order, two_level, Rows};
 use crate::{encode_coord, CellValue, CoordKey};
 use differential_dataflow::input::InputSession;
@@ -401,7 +401,6 @@ pub(crate) fn build_coll<'s>(
             test,
             then,
             otherwise,
-            spanning,
         } => {
             let t = build_coll(test, scope, inputs, derived, arr)?;
             let a = build_coll(then, scope, inputs, derived, arr)?;
@@ -409,35 +408,46 @@ pub(crate) fn build_coll<'s>(
                 .as_ref()
                 .map(|o| build_coll(o, scope, inputs, derived, arr))
                 .transpose()?;
-            // The test over the result's categories: joined with the spanning
-            // branch when the test lacks some of them.
-            let dom = match spanning {
-                None => t,
-                Some(i) => {
-                    let (node, coll) = if *i == 0 {
-                        (then.as_ref(), &a)
-                    } else {
-                        let node = otherwise.as_deref().expect("spanning else exists");
-                        (node, b.as_ref().expect("spanning else exists"))
-                    };
-                    align(arr, Some(test), &t, node, coll, &shared_cats(test, node))
-                        .map(|(k, (tv, _))| (k, tv))
-                }
+            let then = (&**then, &a);
+            let other = otherwise.as_deref().zip(b.as_ref());
+            let completes = |n: &PlanNode| completes(&test.ty.dim, &n.ty.dim, &node.ty.dim);
+            // The test at the coordinates branch `n` (its cells `c`) gives it.
+            let over = |(n, c): (&PlanNode, &Coll<'s>)| {
+                align(arr, Some(test), &t, n, c, &shared_cats(test, n)).map(|(k, (t, _))| (k, t))
             };
-            let pick = |want: bool, dom: &Coll<'s>, branch: &Coll<'s>, node: &PlanNode| {
-                let keys = &node.ty.dim.categories;
-                let sel = dom
-                    .clone()
-                    .filter(move |(_, v)| *v == CellValue::Bool(want));
-                // The branch's categories are a subset of the domain's, so the
-                // joined coordinate is the domain's.
-                align(arr, None, &sel, node, branch, keys).map(|(k, (_, v))| (k, v))
+            // `branch`'s cells where the test is `want`. One that does not
+            // complete the test lands on the coordinates `beside` gives it.
+            let pick = |want: bool, branch: (&PlanNode, &Coll<'s>), beside| {
+                let (n, c) = branch;
+                let dom = match beside {
+                    Some(b) if !completes(n) => over(b),
+                    _ => t.clone(),
+                };
+                let sel = dom.filter(move |(_, v)| *v == CellValue::Bool(want));
+                let keys = if completes(n) {
+                    shared_cats(test, n)
+                } else {
+                    n.ty.dim.categories.clone()
+                };
+                align(arr, None, &sel, n, c, &keys).map(|(k, (_, v))| (k, v))
             };
-            let mut out = pick(true, &dom, &a, then);
-            if let (Some(b), Some(node)) = (&b, otherwise) {
-                out = out.concat(pick(false, &dom, b, node));
+            let mut out = pick(true, then, other);
+            if let Some(b) = other {
+                out = out.concat(pick(false, b, Some(then)));
             }
-            Ok(out.concat(dom.filter(|(_, v)| matches!(v, CellValue::Err(_)))))
+            // An error test selects no branch: it shows wherever either has
+            // a cell, once.
+            let errors = |c: Coll<'s>| c.filter(|(_, v)| matches!(v, CellValue::Err(_)));
+            if test.ty.dim == node.ty.dim {
+                return Ok(out.concat(errors(t)));
+            }
+            let sides = [Some(then), other].into_iter().flatten();
+            let mut sides = sides.filter(|(n, _)| completes(n)).map(|s| errors(over(s)));
+            let first = sides.next().expect("a branch completes the test");
+            Ok(out.concat(match sides.next() {
+                Some(second) => first.concat(second).distinct(),
+                None => first,
+            }))
         }
     }
 }
@@ -2783,6 +2793,87 @@ mod tests {
         // CLEARERROR without an alternative drops the error cells.
         assert_eq!(at(205, 10, 20), None);
         assert_eq!(at(205, 10, 21), Some(n(100.0)));
+    }
+
+    /// Actuals, then a budget: each branch over Time×Product supplies its
+    /// own cells, so neither order of the branches loses the other's, in
+    /// `evaluate` and in the live engine after edits to the test and to a
+    /// branch. An error test shows once wherever either branch has a cell.
+    #[test]
+    fn if_takes_the_cells_of_whichever_branch_it_selects() {
+        let (time, product) = (CategoryId(1), CategoryId(2));
+        let mut m = revenue_model();
+        let input = |m: &mut Model, id: u32, name: &str, categories: Vec<CategoryId>| {
+            m.add_measure(Measure {
+                id: MeasureId(id),
+                name: Name(name.into()),
+                value_type: ValueType::Number,
+                categories,
+                kind: MeasureKind::Input,
+                description: None,
+                format: None,
+            })
+        };
+        input(&mut m, 110, "Closed", vec![time]);
+        input(&mut m, 111, "Actual", vec![time, product]);
+        input(&mut m, 112, "Budget", vec![time, product]);
+        let at = |t: u32, p: u32| Coordinate::from_pairs([(time, ItemId(t)), (product, ItemId(p))]);
+        let set = |m: &mut Model, id: u32, c: Coordinate, v: f64| {
+            m.set_input(MeasureId(id), c, Value::Number(v))
+        };
+        for (t, closed) in [(10, 1.0), (11, 0.0)] {
+            let c = Coordinate::from_pairs([(time, ItemId(t))]);
+            set(&mut m, 110, c, closed);
+        }
+        // Actual for 2025 only, Budget for 2026 only (WidgetB: neither).
+        set(&mut m, 111, at(10, 20), 10.0);
+        set(&mut m, 112, at(11, 20), 12.0);
+        for (id, text) in [
+            (200, "Pick = IF(Closed == 1, Actual, Budget)"),
+            (201, "Flip = IF(Closed <> 1, Budget, Actual)"),
+            (202, "Bad = IF(1 / (Closed - 1) > 0, Actual, Budget)"),
+        ] {
+            define(&mut m, id, vec![time, product], text);
+        }
+        define(&mut m, 203, vec![product], "Sum = SUM(Pick OVER Time)");
+        let ids: Vec<MeasureId> = (200..=203).map(MeasureId).collect();
+        let cells = |m: &Model, id: u32| -> BTreeMap<CoordKey, CellValue> {
+            let out = evaluate(m, &ids).unwrap();
+            out.get(&MeasureId(id))
+                .map(|c| c.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default()
+        };
+        let k = |t: u32| key(&[(1, t), (2, 20)]);
+        let want = BTreeMap::from([(k(10), CellValue::num(10.0)), (k(11), CellValue::num(12.0))]);
+        assert_eq!(cells(&m, 200), want);
+        assert_eq!(cells(&m, 201), want);
+        assert_eq!(cells(&m, 203)[&key(&[(2, 20)])], CellValue::num(22.0));
+        // 2025's test is #DIV/0! where Actual has a cell; 2026's is false.
+        let bad = BTreeMap::from([
+            (k(10), CellValue::Err(err::DIV0)),
+            (k(11), CellValue::num(12.0)),
+        ]);
+        assert_eq!(cells(&m, 202), bad);
+        let (mut live, _) = crate::session::Engine::new(&m, &ids).unwrap();
+        for (id, c, v) in [
+            (112, at(10, 20), 11.0),
+            (112, at(10, 21), 13.0),
+            (110, Coordinate::from_pairs([(time, ItemId(10))]), 0.0),
+            (110, Coordinate::from_pairs([(time, ItemId(11))]), 1.0),
+            (111, at(11, 21), 14.0),
+        ] {
+            set(&mut m, id, c.clone(), v);
+            let snap = live.set(MeasureId(id), crate::encode_coord(&c), v).unwrap();
+            for id in &ids {
+                let got = snap.get(id).map(|c| (**c).clone()).unwrap_or_default();
+                let fresh = cells(&m, id.0).into_iter().collect::<HashMap<_, _>>();
+                assert_eq!(got, fresh, "{id:?} after setting {c:?} to {v}");
+            }
+        }
+        assert_eq!(
+            cells(&m, 200)[&key(&[(1, 10), (2, 21)])],
+            CellValue::num(13.0)
+        );
     }
 
     /// The P3 dimensional forms end to end: positions and names, neighbours,

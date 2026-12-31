@@ -4,7 +4,7 @@
 //! Produced by the compiler's second phase (`compiler::build_plan`) and
 //! consumed by the dataflow builder (`dataflow::build_collection`).
 
-use crate::typed::TypeInfo;
+use crate::typed::{Dim, TypeInfo};
 use improv_core_model::{BinaryOp, CategoryId, FuncId, ItemId, MeasureId, UnaryOp, Value};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,15 +106,22 @@ pub enum PlanNodeKind {
     },
     /// `IF(test, then, [otherwise])`, evaluated lazily: a cell where the test
     /// is true and `then` has one, where it is false and `otherwise` has one,
-    /// and the test's error where it is an error. `spanning` names the branch
-    /// (0 then, 1 otherwise) whose coordinates extend the test to the
-    /// result's categories; `None` when the test already spans them.
+    /// and the test's error where it is an error. Where the test lacks some
+    /// of the result's categories, each branch that has the rest
+    /// ([`completes`]) supplies its own coordinates in them; a branch that
+    /// has not (a literal) lands on the other branch's.
     If {
         test: Box<PlanNode>,
         then: Box<PlanNode>,
         otherwise: Option<Box<PlanNode>>,
-        spanning: Option<u8>,
     },
+}
+
+/// Whether an `IF`'s `branch` ranges over every category of the result
+/// (`dim`) that its test (over `test`) lacks. The compiler accepts an `IF`
+/// only if its test has them all or one of its branches does this.
+pub(crate) fn completes(test: &Dim, branch: &Dim, dim: &Dim) -> bool {
+    test.union(branch) == *dim
 }
 
 /// Category renames: `(from, to, [(from item, to item)])`.

@@ -660,12 +660,21 @@ missing cell or an error in `else` never shows (and the other way round).
 Without `else`, a false test gives no cell. Where the test is an error, the
 result is that error.
 
-The result ranges over the categories of the test and both branches. If the
-test has fewer categories than the result (`IF(Price > 15, Revenue, 0)`,
-with `Price` over Product and `Revenue` over Time×Product), the cells are
-those of the test joined with a branch that has the rest (here
-`Revenue`): Improv never invents coordinates. A formula where neither branch
-fills in the test's missing categories is a dimension error.
+The result ranges over the categories of the test and both branches, and has
+a cell where the test has one and the branch it selects has one. If the test
+has fewer categories than the result, each branch that ranges over the rest
+supplies its own cells:
+
+```text
+Forecast = IF(Closed, Actual, Budget)     -- Closed over Time; both over Time×Product
+Pick     = IF(Price > 15, Revenue, 0)     -- Price over Product, Revenue over Time×Product
+```
+
+`Forecast` has `Actual`'s cells in the closed periods and `Budget`'s in the
+others, whichever branch is written first. A branch over fewer categories, like
+the 0 in `Pick`, lands on the cells of the other one (here `Revenue`'s):
+Improv never invents coordinates. A formula where neither branch fills in the
+test's missing categories is a dimension error.
 
 `IFS`, `SWITCH`, `CHOOSE`, `IFERROR`, `IFNA`, `CLEARERROR` and `CLEARZERO`
 are built on `IF` and behave the same way.

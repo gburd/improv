@@ -6,6 +6,17 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **Some formulas over missing cells give other numbers.** Models that hold
+  such a formula show new values without an edit, so compare the totals you
+  rely on. A model with a cell at every item is not affected.
+  - `IF(test, a, b)`, where the test has fewer categories than both `a` and
+    `b`: the result had only the cells of `a`. It now has `b`'s cells too
+    wherever the test selects `b`. `IF(Closed, Actual, Budget)`, with Closed
+    per month and the other two per month and product, dropped every budget
+    without an actual at the same place. The same holds for `IFS`, `SWITCH`,
+    `CHOOSE`, `IFERROR`, `IFNA`, `CLEARERROR` and `CLEARZERO`.
+
 ### Fixed
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a

@@ -25,7 +25,7 @@ use crate::dataflow::{
     agg_key, agg_order, agg_rows, apply_binary, apply_unary, call_with, grid_keys, literal_value,
     project, remap_key, remap_table, shared_cats, union_keys, where_row, AggRow, AggSpec, Vals,
 };
-use crate::plan::{PlanNode, PlanNodeKind as K};
+use crate::plan::{completes, PlanNode, PlanNodeKind as K};
 use crate::reduce::{self, two_level, window::windows, Rows};
 use crate::session::MeasureValues;
 use crate::{CellValue, CoordKey};
@@ -659,35 +659,7 @@ impl Host {
                 test,
                 then,
                 otherwise,
-                spanning,
-            } => {
-                let t = self.eval(test, x);
-                let a = self.eval(then, x);
-                let b = otherwise.as_deref().map(|o| (o, self.eval(o, x)));
-                // The test over the result's categories (see the dataflow's If).
-                let dom: Cells = match spanning {
-                    None => (*t).clone(),
-                    Some(i) => {
-                        let (node, coll) = match (*i, &b) {
-                            (0, _) | (_, None) => (&**then, &a),
-                            (_, Some((o, c))) => (*o, c),
-                        };
-                        self.align(&t, node, coll, &shared_cats(test, node))
-                            .into_iter()
-                            .map(|(k, (tv, _))| (k, tv))
-                            .collect()
-                    }
-                };
-                let mut out = self.pick(true, &dom, then, &a);
-                if let Some((o, c)) = &b {
-                    out.extend(self.pick(false, &dom, o, c));
-                }
-                out.extend(
-                    dom.into_iter()
-                        .filter(|(_, v)| matches!(v, CellValue::Err(_))),
-                );
-                out
-            }
+            } => self.conditional(n, test, then, otherwise.as_deref(), x),
             K::InputMeasure(_) | K::Recurrence { .. } | K::Shift { .. } | K::Fixpoint { .. } => {
                 unreachable!("eval reads measures; covers keeps the rest on the dataflow")
             }
@@ -1068,17 +1040,61 @@ impl Host {
             .collect()
     }
 
-    /// IF's branch `node` (cells `c`) where the test (over `dom`) is `want`.
-    fn pick(&mut self, want: bool, dom: &Cells, node: &PlanNode, c: &Cells) -> Cells {
-        let sel: Cells = dom
+    /// The dataflow's If (`n`): the test at the coordinates each branch
+    /// that completes it gives (at its own, where it has every category),
+    /// a branch's cells where the test selects it, and an error test once
+    /// wherever either branch has a cell.
+    fn conditional(
+        &mut self,
+        n: &PlanNode,
+        test: &PlanNode,
+        then: &PlanNode,
+        otherwise: Option<&PlanNode>,
+        x: &MeasureValues,
+    ) -> Cells {
+        let t = self.eval(test, x);
+        let mut sides = vec![(true, then, self.eval(then, x))];
+        if let Some(o) = otherwise {
+            sides.push((false, o, self.eval(o, x)));
+        }
+        let dom: Vec<Option<Cells>> = sides
             .iter()
-            .filter(|(_, v)| *v == CellValue::Bool(want))
-            .cloned()
+            .map(|(_, b, c)| {
+                completes(&test.ty.dim, &b.ty.dim, &n.ty.dim).then(|| {
+                    let at = self.align(&t, b, c, &shared_cats(test, b));
+                    at.into_iter().map(|(k, (t, _))| (k, t)).collect()
+                })
+            })
             .collect();
-        self.align(&sel, node, c, &node.ty.dim.categories)
-            .into_iter()
-            .map(|(k, (_, v))| (k, v))
-            .collect()
+        let whole = test.ty.dim == n.ty.dim;
+        let mut out = Vec::new();
+        for (i, (want, b, c)) in sides.iter().enumerate() {
+            let on = match &dom[i] {
+                _ if whole => &*t,
+                Some(own) => own,
+                None => dom[1 - i].as_ref().expect("a branch completes the test"),
+            };
+            let sel: Cells = on
+                .iter()
+                .filter(|(_, v)| *v == CellValue::Bool(*want))
+                .cloned()
+                .collect();
+            let cells = self.align(&sel, b, c, &b.ty.dim.categories);
+            out.extend(cells.into_iter().map(|(k, (_, v))| (k, v)));
+        }
+        let errors = |c: Cells| {
+            c.into_iter()
+                .filter(|(_, v)| matches!(v, CellValue::Err(_)))
+        };
+        if whole {
+            out.extend(errors((*t).clone()));
+            return out;
+        }
+        let mut errs: Cells = dom.into_iter().flatten().flat_map(errors).collect();
+        errs.sort_unstable();
+        errs.dedup();
+        out.extend(errs);
+        out
     }
 }
 
@@ -1269,6 +1285,9 @@ mod tests {
         "IF(Y > 1, R, Y)",
         "IF(R > 1, Y, R)",
         "IF(R / 0 > 1, 1, 2)",
+        "IF(R > 1, Y, D)",
+        "IF(R / X > 1, Y, SUMPRODUCT(R, Y OVER A))",
+        "IF(X > 1, IF(R > 1, Y, Z), D)",
         "SEQUENCE(A, 1, 0.5) * R",
         "POSITION(A) + R",
         "R / @ITEMCOUNT(A) + 1",

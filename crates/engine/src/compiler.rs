@@ -10,7 +10,7 @@
 //!
 //! IMPLEMENTED. This file defines the public API contract and both passes.
 
-use crate::plan::{PlanNode, PlanNodeKind};
+use crate::plan::{completes, PlanNode, PlanNodeKind};
 use crate::typed::{Bound, Dim, ResolvedDimSpec, TypeInfo, TypedExpr, TypedExprKind};
 use improv_core_model::functions::{self, Arg, Kind, Ret};
 use improv_core_model::{
@@ -1528,8 +1528,8 @@ pub(crate) fn desugar_lazy(id: FuncId, args: &[Expr]) -> Result<Expr> {
 /// (an error-only branch takes the other's type). A cell exists where the
 /// test does and the selected branch does; where the test is an error, the
 /// result is that error. The result ranges over the union of the three
-/// dims, and the test, joined with at least one branch, must span it (that
-/// branch supplies the coordinates of the categories the test lacks).
+/// dims, and the test, joined with at least one branch, must span it (each
+/// such branch supplies the coordinates of the categories the test lacks).
 fn infer_if(ctx: &CompileContext, target: MeasureId, args: &[Expr]) -> Result<TypedExpr> {
     let typed: Vec<TypedExpr> = args
         .iter()
@@ -1555,8 +1555,8 @@ fn infer_if(ctx: &CompileContext, target: MeasureId, args: &[Expr]) -> Result<Ty
         _ => unreachable!("arity checked by the registry"),
     };
     let dim = union_dim(ctx, "IF", typed.iter().map(|a| &a.ty.dim))?;
-    let spans = |b: &TypedExpr| test.ty.dim.union(&b.ty.dim) == dim;
-    if test.ty.dim != dim && !branches.iter().any(spans) {
+    let spans = |b: &TypedExpr| completes(&test.ty.dim, &b.ty.dim, &dim);
+    if !branches.iter().any(spans) && test.ty.dim != dim {
         return Err(CompileError::DimensionMismatch(format!(
             "IF ranges over {}, but neither the test with the then-branch nor with the \
              else-branch covers it",
@@ -1716,21 +1716,10 @@ fn build_plan_here(ctx: &CompileContext, typed: &TypedExpr) -> Result<PlanNode> 
                 .into_iter();
             let test = plans.next().expect("IF has a test");
             let then = plans.next().expect("IF has a then-branch");
-            let otherwise = plans.next();
-            // The branch that, with the test, spans the result: its coordinates
-            // fill in the categories the test lacks. None when the test spans.
-            let spanning = if test.ty.dim == ty.dim {
-                None
-            } else if test.ty.dim.union(&then.ty.dim) == ty.dim {
-                Some(0)
-            } else {
-                Some(1)
-            };
             PlanNodeKind::If {
                 test: Box::new(test),
                 then: Box::new(then),
-                otherwise: otherwise.map(Box::new),
-                spanning,
+                otherwise: plans.next().map(Box::new),
             }
         }
         TypedExprKind::Call(func, args) if !is_aggregation(*func) => {
@@ -2515,21 +2504,9 @@ mod tests {
         let t = infer_(&call(30, vec![refr(flag), lit(0.0), refr(QTY)])).unwrap();
         assert_eq!(t.ty.dim, Dim::of(vec![TIME, PRODUCT]));
         let plan = build_plan(&ctx, &t).unwrap();
-        assert!(matches!(
-            plan.kind,
-            PlanNodeKind::If {
-                spanning: Some(1),
-                ..
-            }
-        ));
+        assert!(matches!(plan.kind, PlanNodeKind::If { .. }));
         let t = infer_(&call(30, vec![refr(flag), refr(QTY), lit(0.0)])).unwrap();
-        assert!(matches!(
-            build_plan(&ctx, &t).unwrap().kind,
-            PlanNodeKind::If {
-                spanning: Some(0),
-                ..
-            }
-        ));
+        assert_eq!(t.ty.dim, Dim::of(vec![TIME, PRODUCT]));
         assert!(matches!(
             infer_(&call(30, vec![refr(flag), refr(HEADCOUNT), lit(0.0)])),
             Err(CompileError::DimensionMismatch(_))
@@ -2550,13 +2527,7 @@ mod tests {
         let ctx2 = CompileContext::new(&m2);
         let e = call(30, vec![refr(tflag), refr(QTY), refr(wide)]);
         let t = infer(&ctx2, MeasureId(200), &e).unwrap();
-        assert!(matches!(
-            build_plan(&ctx2, &t).unwrap().kind,
-            PlanNodeKind::If {
-                spanning: Some(1),
-                ..
-            }
-        ));
+        assert_eq!(t.ty.dim, Dim::of(vec![TIME, PRODUCT, REGION]));
         // IFS needs pairs; SWITCH with and without a default; arity errors.
         assert!(matches!(
             infer_(&call(31, vec![refr(flag), lit(1.0), refr(flag)])),
