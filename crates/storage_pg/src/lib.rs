@@ -1105,14 +1105,18 @@ impl PgModelStore {
         }
         let model_id: i64 = match find_model(&mut client, name)? {
             Some(id) => id,
-            None => client
-                .query_one(
-                    "WITH ins AS (INSERT INTO improv.model(name) VALUES ($1) \
-                     ON CONFLICT (name) DO NOTHING RETURNING id) \
-                     SELECT id FROM ins UNION ALL SELECT id FROM improv.model WHERE name = $1",
-                    &[&decoded(name)],
-                )?
-                .get(0),
+            None => {
+                let name = decoded(name);
+                client.execute(
+                    "INSERT INTO improv.model(name) VALUES ($1) ON CONFLICT (name) DO NOTHING",
+                    &[&name],
+                )?;
+                // A statement of its own: the INSERT's snapshot lacks a row
+                // that another client made while it waited for that client.
+                client
+                    .query_one("SELECT id FROM improv.model WHERE name = $1", &[&name])?
+                    .get(0)
+            }
         };
         // Under pg_improv's row security a role that may not act as the
         // model's owner sees none of its items or cells: refuse to open it

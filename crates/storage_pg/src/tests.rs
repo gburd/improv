@@ -943,6 +943,35 @@ fn url_needs_a_model_and_keeps_other_params() {
     }
 }
 
+/// The first contact with a database that has no catalog: `open_existing`
+/// makes nothing, and clients that open it at once all get in.
+#[test]
+fn a_new_database_gets_its_catalog_once() {
+    let Ok(dsn) = std::env::var("IMPROV_TEST_PG") else {
+        println!("skipped: IMPROV_TEST_PG not set");
+        return;
+    };
+    let db = format!("improv_new_{}", std::process::id());
+    client()
+        .batch_execute(&format!("CREATE DATABASE {db}"))
+        .unwrap();
+    let url = format!("{dsn} dbname={db}?model=plan");
+    assert!(PgModelStore::open_existing(&url).unwrap().is_none());
+    let made: Vec<i64> = std::thread::scope(|t| {
+        let all: Vec<_> = (0..4)
+            .map(|_| t.spawn(|| PgModelStore::open(&url).unwrap().model_id))
+            .collect();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(made, [made[0]; 4], "one model");
+    let mut s = PgModelStore::open_existing(&url).unwrap().unwrap();
+    assert!(s.load_model().unwrap().measures.is_empty());
+    drop(s);
+    client()
+        .batch_execute(&format!("DROP DATABASE {db} WITH (FORCE)"))
+        .unwrap();
+}
+
 /// A URL's name is percent-decoded. A model an earlier release made under
 /// the name as it was typed still opens, and a name nothing has is not a
 /// model until `open` makes it.

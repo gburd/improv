@@ -243,6 +243,9 @@ improv-server on a network.
   model's tables into it, which is easy to do with `import-sql`'s two paths
   swapped. `improv show` prints a cell that holds an error as its code
   (`#NUM!`), as `eval` does.
+- **Two programs can open a new Postgres model at the same moment.** One of
+  them could fail with "query returned an unexpected number of rows", and
+  worked when it was started again.
 
 #### The desktop and web GUIs
 - **Clicking away from a cell stores what you typed in it.** In
