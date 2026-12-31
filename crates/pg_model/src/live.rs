@@ -166,20 +166,20 @@ impl Snap {
 /// The `SELECT` that loads an `agg` binding's fold state for
 /// [`Mapper::seed`]: per coordinate (dimension columns as text, `rel`
 /// already quoted), the value text the fold keeps, `count(value_col)` and
-/// `count(*)` ([`FoldRow`]), then a NULL. For `count` no value; for `sum` and
+/// `count(*)` ([`FoldRow`]), then a NULL. `oid` is the value column's type. For `count` no value; for `sum` and
 /// `avg` the finite values' sum and, in groups of their own, the infinities
 /// and NaNs (and for an `avg` of `numeric`, one group per scale); for `min`,
 /// `max` and `count_distinct` one group per value text.
 /// One more row has NULL dimensions and, last, the statement's snapshot.
-pub fn seed_sql(rel: &str, dim_cols: &[String], value_col: &str, agg: Agg) -> String {
+pub fn seed_sql(rel: &str, dim_cols: &[String], value_col: &str, oid: u32, agg: Agg) -> String {
     let nulls = vec!["NULL"; dim_cols.len()].join(", ");
     format!(
         "({}) UNION ALL SELECT {nulls}, NULL, 0, 0, pg_current_snapshot()::text",
-        group_sql(rel, dim_cols, value_col, agg)
+        group_sql(rel, dim_cols, value_col, oid, agg)
     )
 }
 
-fn group_sql(rel: &str, dim_cols: &[String], value_col: &str, agg: Agg) -> String {
+fn group_sql(rel: &str, dim_cols: &[String], value_col: &str, oid: u32, agg: Agg) -> String {
     let dims: Vec<String> = dim_cols
         .iter()
         .map(|c| format!("{}::text", crate::quote_ident(c)))
@@ -187,6 +187,11 @@ fn group_sql(rel: &str, dim_cols: &[String], value_col: &str, agg: Agg) -> Strin
     let by: Vec<String> = (1..=dims.len()).map(|i| i.to_string()).collect();
     let (dims, by) = (dims.join(", "), by.join(", "));
     let v = crate::quote_ident(value_col);
+    // `sum(real)` rounds to a real, and the fold needs what it rounds.
+    let sum = match oid {
+        FLOAT4 => format!("sum({v}::float8)"),
+        _ => format!("sum({v})"),
+    };
     match agg {
         Agg::Count => {
             format!(
@@ -195,7 +200,7 @@ fn group_sql(rel: &str, dim_cols: &[String], value_col: &str, agg: Agg) -> Strin
             )
         }
         Agg::Sum => format!(
-            "SELECT {dims}, coalesce(improv_special, sum({v})::text), count({v}), count(*), \
+            "SELECT {dims}, coalesce(improv_special, {sum}::text), count({v}), count(*), \
                     NULL::text \
              FROM (SELECT *, CASE WHEN {v}::text IN ('Infinity', '-Infinity', 'NaN') \
                    THEN {v}::text END AS improv_special FROM {rel}) t \
@@ -204,7 +209,7 @@ fn group_sql(rel: &str, dim_cols: &[String], value_col: &str, agg: Agg) -> Strin
         // A numeric's average keeps its values' largest scale: one group per
         // scale, so the fold knows each scale's rows ([`Total::count`]).
         Agg::Avg => format!(
-            "SELECT {dims}, coalesce(improv_special, sum({v})::text), count({v}), count(*), \
+            "SELECT {dims}, coalesce(improv_special, {sum}::text), count({v}), count(*), \
                     NULL::text \
              FROM (SELECT *, CASE WHEN {v}::text IN ('Infinity', '-Infinity', 'NaN') \
                    THEN {v}::text END AS improv_special, \
@@ -435,6 +440,11 @@ impl Mapper {
         let cmp = text_cmp(coll);
         self.seeded.insert(measure, snap);
         let folds = self.folds.entry(measure).or_default();
+        // [`group_sql`] sums a `real` column in float8.
+        let text_oid = match (agg, oid) {
+            (Agg::Sum | Agg::Avg, FLOAT4) => FLOAT8,
+            _ => oid,
+        };
         for (dims, v, n, all) in rows {
             let names: Vec<Option<&str>> = dims.iter().map(Option::as_deref).collect();
             let Some(c) = coord_of(&self.items, b, &names)? else {
@@ -444,7 +454,7 @@ impl Mapper {
             f.rows += all - n;
             let ok = match v {
                 None => f.add(&Part::Count, *n),
-                Some(s) => match part_of(agg, vt, oid, s)? {
+                Some(s) => match part_of(agg, vt, text_oid, s)? {
                     // A group's finite sum stands for its `n` rows at once.
                     Part::Total(x) if x.is_finite() => {
                         f.total.count(x, n - 1);
@@ -811,6 +821,8 @@ const FLOAT4: u32 = 700;
 const FLOAT8: u32 = 701;
 const NUMERIC: u32 = 1700;
 
+const UNREADABLE: Rebuild = Rebuild("value the loader would not read");
+
 /// The rebuild this asks for fails on the same value, so the model says why.
 const NOT_UTF8: Rebuild = Rebuild("text that is not UTF-8 in a bound column");
 
@@ -838,13 +850,22 @@ fn value(r: &Relation, b: &Binding, t: &Tuple, vt: ValueType) -> Result<Option<V
     let Some(s) = text(r, b, t)? else {
         return Ok(None);
     };
-    parse(vt, s, value_oid(r, b) == BPCHAR).map(Some)
+    parse(vt, s, value_oid(r, b)).map(Some)
 }
 
-/// Value text `s` as a `vt` (`bpchar`: padded `char(n)` text).
-fn parse(vt: ValueType, s: &str, bpchar: bool) -> Result<Value, Rebuild> {
+/// A number of type `oid` as the loader's `v::float8` reads it. The text of a
+/// `real` is short for the `real`: `0.1` is 0.10000000149011612.
+fn float(s: &str, oid: u32) -> Option<f64> {
+    match oid {
+        FLOAT4 => s.parse::<f32>().ok().map(f64::from),
+        _ => s.parse().ok(),
+    }
+}
+
+/// Value text `s`, of a column of type `oid`, as a `vt`.
+fn parse(vt: ValueType, s: &str, oid: u32) -> Result<Value, Rebuild> {
     let v = match vt {
-        ValueType::Number => s.parse().ok().map(Value::Number),
+        ValueType::Number => float(s, oid).map(Value::Number),
         // pgoutput sends t/f; a fold seed reads bool::text, true/false.
         ValueType::Boolean => match s {
             "t" | "true" => Some(Value::Boolean(true)),
@@ -852,12 +873,16 @@ fn parse(vt: ValueType, s: &str, bpchar: bool) -> Result<Value, Rebuild> {
             _ => None,
         },
         ValueType::Text => Some(Value::Text(
-            if bpchar { s.trim_end_matches(' ') } else { s }.to_string(),
+            match oid {
+                BPCHAR => s.trim_end_matches(' '),
+                _ => s,
+            }
+            .to_string(),
         )),
         ValueType::DateTime => datetime(s).map(Value::DateTime),
         ValueType::Enum => None,
     };
-    v.ok_or(Rebuild("value the loader would not read"))
+    v.ok_or(UNREADABLE)
 }
 
 /// ISO `timestamptz`, `timestamp` or `date` text (the last two in UTC) at
@@ -956,6 +981,8 @@ impl Fold {
             Agg::CountDistinct => num(self.values.len() as f64),
             // Over NULLs only, the other aggregates are NULL: no cell.
             _ if self.n <= 0 => None,
+            // Postgres's `sum(real)` is a `real`.
+            Agg::Sum if oid == FLOAT4 => num(f64::from(self.total.value() as f32)),
             Agg::Sum => num(self.total.value()),
             Agg::Avg => num(self.total.avg(self.n, matches!(oid, FLOAT4 | FLOAT8))),
             Agg::Min | Agg::Max => match cmp {
@@ -987,8 +1014,11 @@ fn part_of(agg: Agg, vt: ValueType, oid: u32, s: &str) -> Result<Part, Rebuild> 
     Ok(match agg {
         Agg::Count => Part::Count,
         Agg::CountDistinct => Part::Key(Key::Text(distinct_text(oid, s))),
-        Agg::Sum | Agg::Avg => Part::Total(Num::parse(s, matches!(oid, FLOAT4 | FLOAT8))?),
-        Agg::Min | Agg::Max => Part::Key(Key::order(parse(vt, s, oid == BPCHAR)?)?),
+        Agg::Sum | Agg::Avg if oid == FLOAT4 => {
+            Part::Total(Num::Float(float(s, oid).ok_or(UNREADABLE)?))
+        }
+        Agg::Sum | Agg::Avg => Part::Total(Num::parse(s, oid == FLOAT8)?),
+        Agg::Min | Agg::Max => Part::Key(Key::order(parse(vt, s, oid)?)?),
     })
 }
 
@@ -2812,7 +2842,7 @@ mod tests {
         assert_eq!(distinct_text(25, "a  "), "a  ");
         assert_eq!(distinct_text(BOOL, "true"), distinct_text(BOOL, "t"));
         assert_eq!(
-            parse(ValueType::Boolean, "false", false),
+            parse(ValueType::Boolean, "false", BOOL),
             Ok(Value::Boolean(false))
         );
         assert_eq!(Agg::parse("count_distinct"), Some(Agg::CountDistinct));
@@ -2834,12 +2864,12 @@ mod tests {
             assert_eq!(Snap::parse(bad), None, "{bad}");
         }
         assert_eq!(
-            seed_sql("s", &["a".into()], "v", Agg::Count),
+            seed_sql("s", &["a".into()], "v", FLOAT8, Agg::Count),
             "(SELECT \"a\"::text, NULL::text, count(\"v\"), count(*), NULL::text FROM s \
              GROUP BY 1) UNION ALL SELECT NULL, NULL, 0, 0, pg_current_snapshot()::text"
         );
         assert_eq!(
-            seed_sql("s", &["a".into()], "v", Agg::Sum),
+            seed_sql("s", &["a".into()], "v", FLOAT8, Agg::Sum),
             "(SELECT \"a\"::text, coalesce(improv_special, sum(\"v\")::text), count(\"v\"), \
              count(*), NULL::text FROM (SELECT *, CASE WHEN \"v\"::text IN ('Infinity', \
              '-Infinity', 'NaN') THEN \"v\"::text END AS improv_special FROM s) t \
@@ -2848,7 +2878,7 @@ mod tests {
         );
         for agg in [Agg::Min, Agg::Max, Agg::CountDistinct] {
             assert_eq!(
-                seed_sql("s", &["a".into()], "v", agg),
+                seed_sql("s", &["a".into()], "v", FLOAT8, agg),
                 "(SELECT \"a\"::text, \"v\"::text, count(\"v\"), count(*), NULL::text FROM s \
                  GROUP BY 1, 2) UNION ALL SELECT NULL, NULL, 0, 0, pg_current_snapshot()::text"
             );
@@ -2995,6 +3025,41 @@ mod tests {
         assert_eq!(
             fold_as(Agg::CountDistinct, num, &zero, vec![ins(q1("-0"))]),
             nums(&[("Q1", 1.0)])
+        );
+    }
+
+    /// A `real` column: every value and aggregate is what the loader reads
+    /// (`v::float8`, `sum(v)::float8`, ...), after a seed as after a change.
+    #[test]
+    fn real_columns_read_as_the_loader_does() {
+        let wide = |x: f32| f64::from(x);
+        assert_eq!(
+            typed(ValueType::Number, FLOAT4, "0.1"),
+            Ok(Some(CellValue::num(0.10000000149011612)))
+        );
+        let real = (ValueType::Number, FLOAT4);
+        let q1 = |v| full("Q1", v);
+        // The seed's sum of 0.1 and 0.2 is in float8 ([`group_sql`]).
+        let two = (wide(0.1) + wide(0.2)).to_string();
+        let sums = [group(Some("Q1"), Some(&two), 2, 2)];
+        assert_eq!(
+            fold_as(Agg::Sum, real, &sums, vec![]),
+            nums(&[("Q1", wide(0.3))])
+        );
+        assert_eq!(
+            fold_as(Agg::Avg, real, &sums, vec![ins(q1("0.3"))]),
+            nums(&[("Q1", (wide(0.1) + wide(0.2) + wide(0.3)) / 3.0)])
+        );
+        // A small value next to a large one is still there when that goes.
+        let far = [group(Some("Q1"), Some("16777217"), 2, 2)];
+        assert_eq!(
+            fold_as(Agg::Sum, real, &far, vec![del(q1("1.6777216e+07"))]),
+            nums(&[("Q1", 1.0)])
+        );
+        let least = [group(Some("Q1"), Some("0.5"), 1, 1)];
+        assert_eq!(
+            fold_as(Agg::Min, real, &least, vec![ins(q1("0.1"))]),
+            nums(&[("Q1", wide(0.1))])
         );
     }
 

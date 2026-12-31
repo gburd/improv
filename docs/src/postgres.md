@@ -174,7 +174,8 @@ cases:
   reloads the model on every change (`rebuilds` grows, the log says
   `nondeterministic collation`). The result is still exact.
 - **Sums of `float4` and `float8` columns** are the values' exact sum
-  rounded once. Postgres adds the floats in scan order, so a fresh
+  rounded once (to a `real` for a `real` column, as SQL's `sum` is).
+  Postgres adds the floats in scan order, so a fresh
   `sum` can differ in the last bits, as two scans of the same table can
   in Postgres itself. The fold's total does not depend on the order of
   the changes: inserting and deleting the same rows gives the same bits.

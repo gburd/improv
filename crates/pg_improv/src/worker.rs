@@ -1984,7 +1984,7 @@ fn seed_folds(model: &mut Model, mapper: &mut live::Mapper) -> Res<()> {
         if let Some(c) = coll {
             mapper.collate(b.measure, collation(c));
         }
-        let sql = live::seed_sql(&name, &dims, &b.value_col, agg);
+        let sql = live::seed_sql(&name, &dims, &b.value_col, oid, agg);
         let n = dims.len();
         let (rows, snap) = Spi::connect(|c| -> Res<_> {
             let mut rows = Vec::new();

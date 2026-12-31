@@ -648,6 +648,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   mode, now fails with the reason. A model already in that state keeps
   running as before, and `improv.status` reports it in `last_error`.
 
+- **pg_improv: a `real` column has the same value in every mode.** The sync
+  worker read `0.1` in a `real` column as 0.1, while a load of the table
+  reads the `real`'s own value, 0.10000000149011612. A cell therefore
+  changed when the model was rebuilt (a restart, a `define`, `recalc`), and
+  `Price = 0.1` could change from true to false. The worker now reads what a
+  load reads, in `sum`, `avg`, `min` and `max` too.
+
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that
