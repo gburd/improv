@@ -125,6 +125,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   `export-csv` (from the GUI too), the TUI, the COSMIC and Android apps and
   pg_improv went on computing it, so one file showed two sets of numbers. The
   engine now applies the rule itself.
+- **A stored value of the wrong type is no cell anywhere.** Text in a number
+  measure (or a number in a text one) counted in `improv eval`, `export-csv`
+  and DuckDB, where a total over it became `#VALUE!`, but not in the GUI, the
+  TUI or the server's live results. All of them now leave it out.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

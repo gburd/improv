@@ -1635,19 +1635,17 @@ fn run_worker(worker: &mut Worker, job: &Job, stop: &AtomicBool) -> Share {
                 })
                 .collect()
         });
-    // Every model value type maps into the DD lane: Number, Boolean, Text,
-    // Enum, DateTime (as CellValue::Date millis), and Error.
     for (i, ((mid, coord), val)) in job.model.inputs.iter().enumerate() {
         if i % peers != me {
             continue;
         }
         // A stored cell of a derived (or unknown) measure is not an input,
         // though a model file can hold one (an old `improv set`).
-        if !job.model.measures.get(mid).is_some_and(|m| m.is_input()) {
+        let Some(m) = job.model.measures.get(mid).filter(|m| m.is_input()) else {
             continue;
-        }
-        let session = sessions.get_mut(mid).expect("an input's session");
-        if let Some(cv) = CellValue::from_model_value(val) {
+        };
+        if let Some(cv) = crate::session::input_cell(m.value_type, val) {
+            let session = sessions.get_mut(mid).expect("an input's session");
             session.insert((encode_coord(coord), cv));
         }
     }
@@ -4532,7 +4530,8 @@ mod tests {
         for (i, gi, v) in edits {
             x(&mut m, i, gi, v.clone());
             let coord = CoordKey::from_slice(&[(t.0, 10 + i), (g.0, 30 + gi)]);
-            let value = v.as_ref().and_then(CellValue::from_model_value);
+            let cell = |v| crate::session::input_cell(ValueType::Number, v);
+            let value = v.as_ref().and_then(cell);
             let snap = e
                 .apply(vec![crate::session::Edit {
                     measure: MeasureId(100),

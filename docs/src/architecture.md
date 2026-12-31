@@ -137,10 +137,10 @@ thread.
 
 `session::input_cell(type, value)` is the one rule for which model values are
 engine cells. A value counts only when it matches its measure's declared type:
-`Number`, `Boolean`, `Text` or `DateTime`. Text in a number measure, or an
-error value, is no cell. `Engine::new` uses it to pick the seed cells, and the
-GUI uses it to turn a cell edit into an `Edit`, so an edit and a rebuild
-agree.
+`Number`, `Boolean`, `Text`, `DateTime` or `Enum`. Text in a number measure is
+no cell; an error value is one in a measure of any type. `evaluate` and `Engine::new` use it to pick the
+cells they start from, and the GUI uses it to turn a cell edit into an `Edit`,
+so an edit, a rebuild and a fresh evaluation agree.
 
 Users of the live engine:
 

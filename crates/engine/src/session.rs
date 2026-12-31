@@ -41,9 +41,9 @@ pub struct Edit {
 }
 
 /// The engine cell an input of type `ty` holding `val` contributes: `None`
-/// for a value of another type (text in a number measure, an error), which is
-/// no cell. One rule for the seed and for callers' edits, so an edit and a
-/// rebuild always agree.
+/// for a value of another type (text in a number measure), which is no cell.
+/// An error is a value of every type (though no store keeps one). One rule for `evaluate`, the live engine's seed and callers'
+/// edits, so an edit, a rebuild and a fresh evaluation always agree.
 pub fn input_cell(ty: ValueType, val: &Value) -> Option<CellValue> {
     let typed = matches!(
         (ty, val),
@@ -51,6 +51,8 @@ pub fn input_cell(ty: ValueType, val: &Value) -> Option<CellValue> {
             | (ValueType::Boolean, Value::Boolean(_))
             | (ValueType::Text, Value::Text(_))
             | (ValueType::DateTime, Value::DateTime(_))
+            | (ValueType::Enum, Value::Enum(_))
+            | (_, Value::Error(_))
     );
     CellValue::from_model_value(val).filter(|_| typed)
 }
@@ -1443,6 +1445,8 @@ mod tests {
         );
         let (mut engine, before) = Engine::new(&model, &[MeasureId(104)]).expect("engine");
         assert_eq!(before[&MeasureId(104)].len(), 1);
+        let fresh = crate::dataflow::evaluate(&model, &[MeasureId(104)]).unwrap();
+        assert_eq!(fresh[&MeasureId(104)], *before[&MeasureId(104)]);
         let label = |s: &Snapshot| s[&MeasureId(104)].get(&key(&[(2, 20)])).cloned();
         assert_eq!(label(&before), Some(CellValue::Text("a".into())));
         let edit = |value| Edit {
