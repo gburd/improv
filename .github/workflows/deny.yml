@@ -28,10 +28,11 @@ jobs:
       - run: ci/deny.sh
 
   # Apart, so the token that can write issues never meets third-party code.
+  # always(): a job that ran into its time limit counts as cancelled.
   report:
     name: Report the failure
     needs: deny
-    if: ${{ !cancelled() && needs.deny.result != 'success' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && needs.deny.result != 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

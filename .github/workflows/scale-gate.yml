@@ -115,10 +115,11 @@ jobs:
           if-no-files-found: ignore
 
   # Apart, so the token that can write issues never meets third-party code.
+  # always(): a job that ran into its time limit counts as cancelled.
   report:
     name: Report the failure
     needs: scale-gate
-    if: ${{ !cancelled() && needs.scale-gate.result != 'success' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && needs.scale-gate.result != 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
