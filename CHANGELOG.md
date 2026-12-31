@@ -129,6 +129,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   measure (or a number in a text one) counted in `improv eval`, `export-csv`
   and DuckDB, where a total over it became `#VALUE!`, but not in the GUI, the
   TUI or the server's live results. All of them now leave it out.
+- **`CALL` works with arguments over different categories and with
+  formulas.** `H = CALL(hypot, Price, Quantity)`, the help text's own example,
+  got no cells when Price ranged over fewer categories than Quantity, and so
+  did a call with a derived argument. One whose argument had been an input
+  before used its old stored cells. `refresh-ext` and the scheduler now join
+  the arguments as a formula does and compute the derived ones. Arguments that
+  share no category are refused instead of giving an empty measure.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

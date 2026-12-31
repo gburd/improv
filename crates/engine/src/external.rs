@@ -2,7 +2,7 @@
 //!
 //! An external-function measure (`Model.external_calls[m] = ExternalCall {
 //! func, arg_measures }`) is computed *outside* the differential-dataflow graph:
-//! for each coordinate present in all argument measures, we gather the argument
+//! at each coordinate where all argument measures have a value, we gather the
 //! values and invoke the registered external function via `improv_extfn`,
 //! writing the result as an ordinary input cell.
 //!
@@ -13,8 +13,13 @@
 //! then recomputes ordinary dependents normally. External calls are gated on an
 //! explicit refresh (they are nondeterministic sources by nature).
 
-use improv_core_model::{Coordinate, MeasureId, Model, Value};
-use std::collections::BTreeMap;
+use crate::dataflow::{evaluate, EngineError};
+use crate::session::input_cell;
+use crate::CellValue;
+use improv_core_model::{
+    CategoryId, Coordinate, MeasureId, Model, Value, ValueError, ValueErrorKind,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 /// Default wall-clock deadline for a single external evaluation.
@@ -38,6 +43,10 @@ pub enum ExternalError {
         expected: usize,
         got: usize,
     },
+    #[error("evaluating the arguments of external function {func:?}: {source}")]
+    Arguments { func: String, source: EngineError },
+    #[error("external function {func:?}: {msg}")]
+    Dimensions { func: String, msg: String },
 }
 
 /// Recompute an external-function measure's cells by invoking its function over
@@ -47,8 +56,11 @@ pub enum ExternalError {
 /// measure's previous cells untouched: the results are input cells, and an
 /// error value cannot be stored as one.
 ///
-/// The measure is populated over the set of coordinates for which *every*
-/// argument measure has a value (the natural join of the arguments' cells).
+/// The arguments broadcast as a formula's do: they join on the categories they
+/// share, and the measure gets a cell wherever *every* one has a value. A
+/// derived argument is evaluated for the call. Refused are arguments with no
+/// category in common, and arguments that range over other categories than the
+/// measure does (one was redefined since).
 pub fn refresh_external_measure(
     model: &mut Model,
     timeout: Duration,
@@ -74,45 +86,31 @@ pub fn refresh_external_measure(
         });
     }
 
-    // Collect each argument measure's cells: coord -> value.
-    let arg_cells: Vec<BTreeMap<Coordinate, Value>> = call
-        .arg_measures
-        .iter()
-        .map(|mid| {
-            model
-                .inputs
-                .iter()
-                .filter(|((m, _), _)| m == mid)
-                .map(|((_, coord), v)| (coord.clone(), v.clone()))
-                .collect()
-        })
-        .collect();
-
-    // The coordinates to evaluate: those present in every argument. Use the
-    // first argument's coordinates as the candidate set (all args must agree on
-    // the value at each coordinate for a meaningful call). For 0-arg functions
-    // there is a single empty-coordinate cell.
-    let coords: Vec<Coordinate> = match arg_cells.first() {
-        Some(first) => first
-            .keys()
-            .filter(|c| arg_cells.iter().all(|m| m.contains_key(*c)))
-            .cloned()
-            .collect(),
-        None => vec![Coordinate::new()],
-    };
-
     // Evaluate everything first: a failure leaves the old cells in place.
-    let mut results = Vec::with_capacity(coords.len());
-    for coord in coords {
-        let args: Vec<Value> = arg_cells
-            .iter()
-            .map(|m| m.get(&coord).cloned().unwrap_or(Value::Number(f64::NAN)))
-            .collect();
-        let v = improv_extfn::eval(&func, &args, timeout).map_err(|e| ExternalError::Eval {
+    let (over, rows) = argument_rows(model, &call.func, &call.arg_measures)?;
+    let own = model.measures.get(&measure).map(|m| &m.categories);
+    if own.is_some_and(|own| own.iter().copied().collect::<BTreeSet<_>>() != over) {
+        return Err(ExternalError::Dimensions {
+            func: call.func.clone(),
+            msg: "its arguments no longer range over the measure's categories; define the \
+                  measure again"
+                .into(),
+        });
+    }
+    let mut results = Vec::with_capacity(rows.len());
+    for (coord, args) in rows {
+        let fail = |msg: String| ExternalError::Eval {
             func: call.func.clone(),
             coord: coord_label(model, &coord),
-            msg: e.to_string(),
-        })?;
+            msg,
+        };
+        for (arg, v) in call.arg_measures.iter().zip(&args) {
+            if let Value::Error(e) = v {
+                let name = measure_name(model, *arg);
+                return Err(fail(format!("its argument {name} is {}", e.kind.code())));
+            }
+        }
+        let v = improv_extfn::eval(&func, &args, timeout).map_err(|e| fail(e.to_string()))?;
         results.push((coord, v));
     }
     model.inputs.retain(|(m, _), _| *m != measure);
@@ -121,6 +119,101 @@ pub fn refresh_external_measure(
         model.set_input(measure, coord, v);
     }
     Ok(count)
+}
+
+/// The arguments' values at each coordinate where all have one, in argument
+/// order, and the categories those coordinates name.
+#[allow(clippy::type_complexity)]
+fn argument_rows(
+    model: &Model,
+    func: &str,
+    args: &[MeasureId],
+) -> Result<(BTreeSet<CategoryId>, BTreeMap<Coordinate, Vec<Value>>), ExternalError> {
+    let derived = |m: &&MeasureId| model.measures.get(m).is_some_and(|m| m.is_derived());
+    let derived: Vec<MeasureId> = args.iter().filter(derived).copied().collect();
+    let computed = evaluate(model, &derived).map_err(|source| ExternalError::Arguments {
+        func: func.into(),
+        source,
+    })?;
+    // Widest first, so two arguments that only a third links do join.
+    let cats = |i: usize| -> BTreeSet<CategoryId> {
+        let m = model.measures.get(&args[i]);
+        m.map_or_else(BTreeSet::new, |m| m.categories.iter().copied().collect())
+    };
+    let mut order: Vec<usize> = (0..args.len()).collect();
+    order.sort_by_key(|i| std::cmp::Reverse(cats(*i).len()));
+
+    let mut over = BTreeSet::new();
+    let mut rows = BTreeMap::from([(Coordinate::new(), vec![Value::Boolean(false); args.len()])]);
+    for i in order {
+        let mine = cats(i);
+        let shared: Vec<CategoryId> = over.intersection(&mine).copied().collect();
+        if shared.is_empty() && !over.is_empty() && !mine.is_empty() {
+            return Err(ExternalError::Dimensions {
+                func: func.into(),
+                msg: format!(
+                    "its argument {} shares no category with the others, so no cell has both",
+                    measure_name(model, args[i])
+                ),
+            });
+        }
+        let on = |c: &Coordinate| {
+            Coordinate::from_pairs(shared.iter().filter_map(|k| Some((*k, c.get(*k)?))))
+        };
+        let mut index: HashMap<Coordinate, Vec<(Coordinate, Value)>> = HashMap::new();
+        for (c, v) in cells(model, computed.get(&args[i]), args[i]) {
+            index.entry(on(&c)).or_default().push((c, v));
+        }
+        rows = rows
+            .into_iter()
+            .flat_map(|(at, vals)| {
+                let found = index.get(&on(&at)).map_or(&[][..], Vec::as_slice);
+                let join = |(c, v): &(Coordinate, Value)| {
+                    let (mut at, mut vals) = (at.clone(), vals.clone());
+                    at.dims.extend(c.dims.iter());
+                    vals[i] = v.clone();
+                    (at, vals)
+                };
+                found.iter().map(join).collect::<Vec<_>>()
+            })
+            .collect();
+        over.extend(mine);
+    }
+    Ok((over, rows))
+}
+
+/// Measure `m`'s cells: `computed`, or an input's stored ones.
+fn cells(
+    model: &Model,
+    computed: Option<&HashMap<crate::CoordKey, CellValue>>,
+    m: MeasureId,
+) -> Vec<(Coordinate, Value)> {
+    let Some(ty) = model.measures.get(&m).filter(|m| m.is_input()) else {
+        let cell =
+            |(k, v): (&crate::CoordKey, &CellValue)| Some((crate::decode_coord(k), value(v)?));
+        return computed.into_iter().flatten().filter_map(cell).collect();
+    };
+    let stored = model.inputs.iter().filter(|((id, _), _)| *id == m);
+    stored
+        .filter(|(_, v)| input_cell(ty.value_type, v).is_some())
+        .map(|((_, c), v)| (c.clone(), v.clone()))
+        .collect()
+}
+
+/// A computed cell as a model value.
+fn value(v: &CellValue) -> Option<Value> {
+    Some(match v {
+        CellValue::Num(bits) => Value::Number(f64::from_bits(*bits)),
+        CellValue::Bool(b) => Value::Boolean(*b),
+        CellValue::Text(t) => Value::Text(t.clone()),
+        CellValue::Date(ms) => Value::DateTime(chrono::DateTime::from_timestamp_millis(*ms)?),
+        CellValue::Err(c) => Value::Error(ValueError::new(ValueErrorKind::from_error_type(*c)?)),
+    })
+}
+
+fn measure_name(model: &Model, m: MeasureId) -> String {
+    let named = model.measures.get(&m).map(|m| m.name.0.clone());
+    named.unwrap_or_else(|| m.0.to_string())
 }
 
 /// `Product=WidgetA, Time=Q1` (item names, falling back to ids).
@@ -287,6 +380,98 @@ mod tests {
             Some(Value::Number(v)) => assert!((v - 500.0_f64.sqrt()).abs() < 1e-9),
             other => panic!("expected number, got {other:?}"),
         }
+    }
+
+    /// Arguments broadcast as in a formula, and a derived one is computed,
+    /// also where the file still stores cells it had as an input.
+    #[test]
+    fn arguments_join_on_shared_categories_and_may_be_derived() {
+        let (product, time) = (CategoryId(2), CategoryId(1));
+        let mut m = base_model();
+        m.add_category(time, "Time");
+        m.add_item(ItemId(10), time, "2025");
+        m.add_item(ItemId(11), time, "2026");
+        let at = |t, p| Coordinate::from_pairs([(time, ItemId(t)), (product, ItemId(p))]);
+        let measure = |id, name: &str, categories| Measure {
+            id: MeasureId(id),
+            name: Name(name.into()),
+            value_type: ValueType::Number,
+            categories,
+            kind: MeasureKind::Input,
+            description: None,
+            format: None,
+        };
+        m.add_measure(measure(102, "Qty", vec![time, product]));
+        m.add_measure(measure(103, "Fee", vec![]));
+        m.add_measure(measure(104, "Rate", vec![time]));
+        m.set_input(MeasureId(102), at(10, 20), Value::Number(1.0));
+        m.set_input(MeasureId(102), at(11, 20), Value::Number(2.0));
+        m.set_input(MeasureId(102), at(11, 21), Value::Number(3.0));
+        m.set_input(MeasureId(103), Coordinate::new(), Value::Number(0.5));
+        m.set_input(
+            MeasureId(104),
+            Coordinate::from_pairs([(time, ItemId(11))]),
+            Value::Number(7.0),
+        );
+        // a - b, to tell the arguments apart.
+        let body = r#"wat:(module (func (export "improv_call") (param f64 f64) (result f64)
+            (f64.sub (local.get 0) (local.get 1))))"#;
+        let sub = ExternalFn {
+            name: "sub".into(),
+            language: Language::Wasm,
+            body: body.into(),
+            arg_types: vec![ValueType::Number; 2],
+            return_type: ValueType::Number,
+            pure: true,
+        };
+        m.external_fns.insert("sub".into(), sub);
+        let call = |m: &mut Model, a: u32, b: u32, categories: Vec<CategoryId>| {
+            m.add_measure(measure(200, "H", categories));
+            let c = ExternalCall {
+                func: "sub".into(),
+                arg_measures: vec![MeasureId(a), MeasureId(b)],
+                refresh_policy: Default::default(),
+            };
+            m.external_calls.insert(MeasureId(200), c);
+            refresh_external_measure(m, DEFAULT_TIMEOUT, MeasureId(200))
+                .map_err(|e| e.to_string())?;
+            let cells = m.inputs.iter().filter(|((id, _), _)| id.0 == 200);
+            let cells = cells.map(|((_, c), v)| (c.clone(), v.clone()));
+            Ok::<_, String>(cells.collect::<BTreeMap<_, _>>())
+        };
+        let n = Value::Number;
+        // X over Product (3, 10), Qty over Time x Product, either way round.
+        let both = vec![time, product];
+        assert_eq!(
+            call(&mut m, 100, 102, both.clone()).unwrap(),
+            BTreeMap::from([
+                (at(10, 20), n(2.0)),
+                (at(11, 20), n(1.0)),
+                (at(11, 21), n(7.0))
+            ])
+        );
+        assert_eq!(
+            call(&mut m, 102, 104, both.clone()).unwrap(),
+            BTreeMap::from([(at(11, 20), n(-5.0)), (at(11, 21), n(-4.0))])
+        );
+        // A scalar goes with every cell. X becomes a formula over Y (4, 20),
+        // with its old cells still stored.
+        let f = improv_core_model::parse_expr(&m, "IF(Y > 5, Y / (Y - 20 + Fee * 2))").unwrap();
+        m.measures.get_mut(&MeasureId(100)).unwrap().kind = MeasureKind::Derived(f);
+        let b = Coordinate::from_pairs([(product, ItemId(21))]);
+        assert_eq!(
+            call(&mut m, 100, 103, vec![product]).unwrap(),
+            BTreeMap::from([(b.clone(), n(19.5))])
+        );
+        // An error is no argument: the refresh fails, and says where.
+        m.set_input(MeasureId(103), Coordinate::new(), n(0.0));
+        let e = call(&mut m, 100, 103, vec![product]).unwrap_err();
+        assert!(e.contains("at Product=B: its argument X is #DIV/0!"), "{e}");
+        assert_eq!(m.input(MeasureId(200), &b), Some(&n(19.5)), "kept");
+        let e = call(&mut m, 101, 104, both).unwrap_err();
+        assert!(e.contains("argument Rate shares no category"), "{e}");
+        let e = call(&mut m, 101, 102, vec![product]).unwrap_err();
+        assert!(e.contains("define the measure again"), "{e}");
     }
 
     #[test]

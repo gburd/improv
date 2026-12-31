@@ -742,8 +742,13 @@ Sales = SQL("SELECT product, amount FROM sales")
 
 - `CALL(fn, m1, m2, …)` makes an external-function measure: `fn` is a
   registered external function, followed by zero or more argument measure
-  names (bare or quoted). The function runs outside the dataflow and its
-  results become input cells.
+  names (bare or quoted). The function runs outside the dataflow, on
+  `improv refresh-ext` or the server's scheduler, and its results become input
+  cells. The arguments may be inputs or formulas, and broadcast as an
+  operator's operands do: `Score` has a cell wherever both `Price` and
+  `Quantity` have one, though `Price` ranges over fewer categories. Arguments
+  with no category in common are refused, and an argument that is an error
+  fails the refresh, which then keeps the measure's old cells.
 - `SQL("query")` takes one double-quoted query string. It describes a
   SQL-sourced input measure; the caller maps the result columns to
   dimensions.
