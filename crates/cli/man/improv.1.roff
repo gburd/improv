@@ -99,11 +99,11 @@ improv add-category  model.db 1 Time
 improv add-category  model.db 2 Product
 improv add-item      model.db 10 1 2025
 improv add-item      model.db 20 2 WidgetA
-improv add-measure   model.db 100 Price    number input
-improv add-measure   model.db 101 Quantity number input
+improv add-measure   model.db 100 Price    number input Product
+improv add-measure   model.db 101 Quantity number input Time Product
 improv set           model.db 100 10 --at Product=WidgetA
 improv set           model.db 101 100 --at Time=2025,Product=WidgetA
-improv save-view     model.db 1 Prices 100 --rows Product --cols Time
+improv save-view     model.db 1 Sales 101 --rows Product --cols Time
 improv format        model.db Price 2 grouped
 improv list          model.db
 improv show          model.db Price

@@ -60,3 +60,45 @@ fn getting_started_quick_start_runs_as_written() {
         &["--from", "## Quick start", "--to", "## Beyond the CLI"],
     );
 }
+
+/// The examples of `man improv` that need no server, in the page's order.
+#[test]
+fn man_page_examples_run_as_written() {
+    if cfg!(windows) {
+        println!("skipped: needs sh");
+        return;
+    }
+    let page = include_str!("../man/improv.1.roff");
+    let examples = page.split(".SH EXAMPLES").nth(1).unwrap();
+    let examples = examples.split(".SH FILES").next().unwrap();
+    let script: Vec<String> = examples
+        .lines()
+        .filter(|l| l.starts_with("improv ") || l.starts_with("printf "))
+        .filter(|l| !l.contains("postgres://"))
+        .map(|l| {
+            l.replace(r"\(aq", "'")
+                .replace(r"\(dq", "\"")
+                .replace(r"\e", "\\")
+        })
+        .collect();
+    assert!(script.len() > 10, "{script:?}");
+    let bin = Path::new(env!("CARGO_BIN_EXE_improv")).parent().unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("improv-man-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new("sh")
+        .args(["-e", "-c", &script.join("\n")])
+        .current_dir(&dir)
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("IMPROV_LOCALE", "en")
+        .output()
+        .expect("run sh");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{stdout}{stderr}");
+    let last = "Revenue Time=2025, Product=WidgetA = 1500\n";
+    assert!(stdout.ends_with(last), "{stdout}");
+}

@@ -291,6 +291,8 @@ this project follows [Semantic Versioning](https://semver.org/).
   cells blank, names the formula and the reason in the status box, and
   computes again once it is mended. `improv import-csv`, `import-sql` and
   the TUI's `I` refuse an import that would break a formula, naming it.
+- **The first example in `man improv` works.** Its two measures named no
+  categories, so its `save-view` line failed.
 - **A failed `improv` command leaves nothing behind.** `import-sql` and
   `refresh-sql` made an empty file for a source that did not exist, a failed
   `import-csv` or `import-sql` left a new empty model, and `define` printed
