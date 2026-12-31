@@ -95,7 +95,7 @@ stored policies.
 | `ReadItem` | an item | Its name as a row or column, and its place in its category. |
 | `ReadCell` | a cell | Its value. |
 | `EditCell` | a cell | Setting or clearing an input cell. |
-| `DefineMeasure` | the model, or a measure | Adding, redefining, formatting or dropping measures. A definition can read only measures its author may read. |
+| `DefineMeasure` | the model, or a measure | Adding, redefining, formatting or dropping measures. A definition can read only measures its author may read, and redefining a LAMBDA needs the right to redefine every measure that calls it. |
 | `EditStructure` | the model, a category or an item | Adding, renaming, reordering and removing categories and items. |
 | `ManageViews` | the model, or a view | Saving, changing and dropping views. |
 | `Admin` | the model | Setting its policies and groups. |

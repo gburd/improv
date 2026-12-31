@@ -530,6 +530,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   that read a hidden one**: they stay readable until they are deleted or
   forbidden (`improv policy lint MODEL --user U` lists, for a user, each
   readable measure that reads a hidden one).
+- **Redefining a LAMBDA needs the right to redefine every measure that calls
+  it, on improv-server** (403 otherwise), as in pg_improv. A policy that kept
+  a user from redefining a measure did not hold when the measure called a
+  LAMBDA: the user could change the LAMBDA.
 
 ## [0.15.0] - 2026-11-23
 

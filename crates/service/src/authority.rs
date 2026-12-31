@@ -1101,6 +1101,15 @@ impl Authority {
                     )));
                 }
                 let old = m.lambda_by_name(&lt.name.0).map(|(id, _)| id);
+                // It changes every measure that calls it: each must be one
+                // the caller may redefine.
+                let callers = old.map(|id| m.lambda_users(id).1).unwrap_or_default();
+                let may = |c: &MeasureId| {
+                    g.sees_formula(*c) && g.allows(Action::DefineMeasure, &Resource::Measure(*c))
+                };
+                if !callers.iter().all(may) {
+                    return Err(Refusal::forbidden());
+                }
                 let id = old.unwrap_or_else(|| next_id(m.lambdas.keys().copied()));
                 let lname = lt.name.0.clone();
                 c.lambdas.insert(id, lt.lambda);

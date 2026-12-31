@@ -2252,3 +2252,32 @@ fn refusals_do_not_name_hidden_measures() {
         .unwrap_err();
     assert!(r.body.error.contains("LayoffPlan"), "{}", r.body.error);
 }
+
+/// Redefining a LAMBDA changes every measure that calls it, so it needs the
+/// right to redefine each: a forbid on Tax holds through the LAMBDA it
+/// calls, directly or through another one.
+#[test]
+fn a_lambda_is_redefined_only_with_its_callers_rights() {
+    let text = r#"
+permit (principal == Improv::User::"root", action, resource);
+permit (principal == Improv::User::"ann", action in [Improv::Action::"Read", Improv::Action::"DefineMeasure"], resource);
+forbid (principal == Improv::User::"ann", action == Improv::Action::"DefineMeasure", resource == Improv::Measure::"103");
+"#;
+    let mut a = cedar_over(&revenue_model(), text);
+    for def in [
+        "Fifth = LAMBDA(x, x * 0.2)",
+        "Levy = LAMBDA(x, Fifth(x))",
+        "Tax = Levy(Revenue)",
+        "Other = LAMBDA(x, x + 1)",
+    ] {
+        a.serve(&root(), "r", define(def)).unwrap();
+    }
+    for def in ["Levy = LAMBDA(x, x * 0)", "Fifth = LAMBDA(x, x * 0)"] {
+        let r = a.serve(&ann(), "s", define(def)).unwrap_err();
+        assert_eq!(said(r), (403, "not allowed".into()), "{def}");
+    }
+    assert_eq!(cell(&a, 103, &A25), Some(WireValue::Number(200.0)));
+    // One nothing of hers is kept from calls.
+    a.serve(&ann(), "s", define("Other = LAMBDA(x, x + 2)"))
+        .unwrap();
+}
