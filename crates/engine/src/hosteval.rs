@@ -1303,7 +1303,7 @@ mod tests {
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
             let r = (seed >> 33) % 10;
-            (r != 0).then(|| r as f64 / 2.0 - 1.5)
+            (r != 0).then_some(r as f64 / 2.0 - 1.5)
         };
         let m = model(4, 1, &mut cell);
         let bad: Vec<&str> = CASES
