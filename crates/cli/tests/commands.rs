@@ -2318,3 +2318,29 @@ fn items_with_commas_and_spaces_can_be_named() {
     assert_eq!(stored(&db, 100, &[(2, 23)]), Some(15.0));
     assert_eq!(stored(&db, 101, &[(1, 10), (2, 22)]), Some(2.0));
 }
+
+/// A command that fails says nothing on stdout and leaves no file behind.
+#[test]
+fn a_failed_command_leaves_nothing_behind() {
+    let (dir, db) = model("leftovers");
+    ok(&["define", &db, "300", "A1 = Quantity + 1"]);
+    ok(&["define", &db, "301", "B1 = A1 * 2"]);
+    let o = improv(&["define", &db, "300", "A1 = B1 + 1"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "", "it was not defined");
+
+    let missing = file(&dir, "nosuch.sqlite");
+    let new = file(&dir, "new.db");
+    let q = "SELECT p, v FROM s";
+    fails_with(
+        &["import-sql", &new, &missing, "1", "A", q, "v", "p:1:P"],
+        "nosuch.sqlite",
+    );
+    fails_with(&["refresh-sql", &db, &missing, "100"], "nosuch.sqlite");
+    fails_with(
+        &["import-csv", &new, "nosuch.csv", "1", "A", "v", "p:1:P"],
+        "nosuch.csv",
+    );
+    assert!(!Path::new(&missing).exists());
+    assert!(!Path::new(&new).exists());
+}

@@ -551,7 +551,7 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
         })
         .unwrap_or_default();
     let parse_model = model.with_provisional(id, &target);
-    match parser::parse_definition(&parse_model, &text).map_err(|e| e.to_string())? {
+    let done = match parser::parse_definition(&parse_model, &text).map_err(|e| e.to_string())? {
         Definition::Formula(ft) => {
             check_definable(&model, id, &ft.target.0)?;
             let (value_type, cats) =
@@ -566,7 +566,7 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
                 description: None,
                 format: None,
             });
-            println!("defined derived measure {} '{}'", id.0, ft.target.0);
+            format!("defined derived measure {} '{}'", id.0, ft.target.0)
         }
         Definition::Call { target, func, args } => {
             check_definable(&model, id, &target.0)?;
@@ -610,10 +610,10 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
                     refresh_policy,
                 },
             );
-            println!(
+            format!(
                 "defined external-call measure {} '{}' = {func}(...); run 'refresh-ext' to populate",
                 id.0, target.0
-            );
+            )
         }
         Definition::Sql { .. } => {
             return Err(
@@ -638,11 +638,12 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
             }
             let params = lt.lambda.params.join(", ");
             model.lambdas.insert(id, lt.lambda);
-            println!("defined LAMBDA {id} '{}'({params})", lt.name.0);
+            format!("defined LAMBDA {id} '{}'({params})", lt.name.0)
         }
-    }
+    };
     check_acyclic(&model)?;
     save_structure(&mut store, &model)?;
+    println!("{done}");
     Ok(())
 }
 
@@ -695,7 +696,6 @@ fn cmd_register_ext(db: &str, name: &str, arity: u32, body: &str) -> Result<(), 
 fn cmd_refresh_all(db: &str, source: Option<&str>) -> Result<(), String> {
     let mut store = open(db)?;
     let mut model = store.load_model().map_err(|e| e.to_string())?;
-    let conn = open_source(source)?;
 
     // External-function measures need no external connection.
     // In id order, so the report is the same on every run.
@@ -704,6 +704,10 @@ fn cmd_refresh_all(db: &str, source: Option<&str>) -> Result<(), String> {
     // SQL measures need the source database.
     let mut sql_ids: Vec<MeasureId> = model.sql_sources.keys().copied().collect();
     sql_ids.sort_by_key(|m| m.0);
+    let conn = match source {
+        Some(path) if !sql_ids.is_empty() => Some(open_source(path)?),
+        _ => None,
+    };
     if conn.is_some() {
         ids.extend(sql_ids);
     } else if !sql_ids.is_empty() {
@@ -736,11 +740,12 @@ fn cmd_refresh_all(db: &str, source: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// The SQLite database the SQL-backed measures query, when one is given.
-fn open_source(source: Option<&str>) -> Result<Option<rusqlite::Connection>, String> {
-    source
-        .map(|path| rusqlite::Connection::open(path).map_err(|e| e.to_string()))
-        .transpose()
+/// Open a SQLite database to query. One that is missing is an error, not a
+/// new empty file.
+fn open_source(path: &str) -> Result<rusqlite::Connection, String> {
+    use rusqlite::OpenFlags;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    rusqlite::Connection::open_with_flags(path, flags).map_err(|e| format!("{path}: {e}"))
 }
 
 /// Refresh the external or SQL-backed measure `mid` and save it. On an error
@@ -827,7 +832,7 @@ fn serve_refresh_tick(
     if due.is_empty() {
         return Ok(());
     }
-    let conn = open_source(source)?;
+    let conn = source.map(open_source).transpose()?;
     for mid in due {
         match refresh_and_save(&mut store, &mut model, conn.as_ref(), mid) {
             Ok(n) => {
@@ -1287,6 +1292,23 @@ fn render_coord_key(model: &Model, key: &[(u32, u32)]) -> String {
         .join(", ")
 }
 
+/// Run an import into the model at `db`, which is made if there is none, and
+/// save it. Returns the number of cells `run` says it imported.
+fn import(db: &str, run: impl Fn(&mut Model) -> Result<usize, String>) -> Result<usize, String> {
+    let mut store = match open(db) {
+        Ok(store) => store,
+        Err(_) => {
+            // An import that fails leaves no new store behind.
+            run(&mut Model::new())?;
+            create(db)?
+        }
+    };
+    let mut model = store.load_model().map_err(|e| e.to_string())?;
+    let n = run(&mut model)?;
+    store.save_model(&model).map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
 fn cmd_import_sql(a: args::ImportSql) -> Result<(), String> {
     let measure_id = MeasureId(a.measure);
     let (source, measure_name) = (a.source.as_str(), a.name);
@@ -1302,7 +1324,7 @@ fn cmd_import_sql(a: args::ImportSql) -> Result<(), String> {
         .collect();
     let db = a.db.as_str();
 
-    let conn = rusqlite::Connection::open(source).map_err(|e| e.to_string())?;
+    let conn = open_source(source)?;
     let spec = ImportSpec {
         query,
         dimensions,
@@ -1313,11 +1335,10 @@ fn cmd_import_sql(a: args::ImportSql) -> Result<(), String> {
         refresh_policy,
     };
 
-    let mut store = create(db)?;
-    let mut model = store.load_model().map_err(|e| e.to_string())?;
     // add_sql_measure imports AND records a refreshable SqlSource on the model.
-    let n = add_sql_measure(&conn, &mut model, &spec).map_err(|e| e.to_string())?;
-    store.save_model(&model).map_err(|e| e.to_string())?;
+    let n = import(db, |model| {
+        add_sql_measure(&conn, model, &spec).map_err(|e| e.to_string())
+    })?;
     println!(
         "imported {n} cells into SQL-backed measure {} '{measure_name}' (refresh with refresh-sql)",
         measure_id.0
@@ -1326,7 +1347,7 @@ fn cmd_import_sql(a: args::ImportSql) -> Result<(), String> {
 }
 
 fn cmd_refresh_sql(db: &str, source: &str, measure: &str) -> Result<(), String> {
-    let conn = rusqlite::Connection::open(source).map_err(|e| e.to_string())?;
+    let conn = open_source(source)?;
     let mut store = open(db)?;
     let mut model = store.load_model().map_err(|e| e.to_string())?;
     let measure_id = resolve_measure(&model, measure)?;
@@ -1402,10 +1423,9 @@ fn cmd_import_csv(a: args::ImportCsv) -> Result<(), String> {
         max_records: None,
     };
 
-    let mut store = create(db)?;
-    let mut model = store.load_model().map_err(|e| e.to_string())?;
-    let n = improv_storage_csv::import_csv(&mut model, &spec).map_err(|e| e.to_string())?;
-    store.save_model(&model).map_err(|e| e.to_string())?;
+    let n = import(db, |model| {
+        improv_storage_csv::import_csv(model, &spec).map_err(|e| format!("{path}: {e}"))
+    })?;
     println!(
         "imported {n} cells into measure {} '{measure_name}'",
         measure_id.0

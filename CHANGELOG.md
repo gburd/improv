@@ -264,6 +264,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Item names with a comma or a space can be named** in the CLI's `--at`
   (`--at 'Customer=Smith, J'`) and in an `improv stream` line (`Price 15
   Region=North America`). Both were refused.
+- **A failed `improv` command leaves nothing behind.** `import-sql` and
+  `refresh-sql` made an empty file for a source that did not exist, a failed
+  `import-csv` or `import-sql` left a new empty model, and `define` printed
+  "defined derived measure" for a formula it then refused.
 - **One broken source no longer stops the other refreshes.** `improv
   refresh-all` saved only after the last measure, so one failing query threw
   away every refresh it had reported as done, and `serve-refresh` ended for
