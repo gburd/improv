@@ -203,6 +203,10 @@ input    <Name> = <column> [sum | avg | min | max | count | count_distinct]
 - A column name with spaces or capitals goes in double quotes:
   `category Time = "Fiscal Year"`. DuckDB matches column names
   case-insensitively.
+- A category or measure name is ASCII letters, digits and `_`, starts with a
+  letter, has at most 56 characters and is not `value`. `Région` is refused,
+  though `improv` accepts it in a store file. Column names and items can be any
+  text: `category Region = "Région"`.
 - A source row with a NULL category value is skipped; a NULL input value is
   no cell.
 
@@ -253,9 +257,15 @@ improv: model line 7: definition: parse error at 9: unknown measure: Revnue
   `WHERE now() IS NOT NULL`, which makes DuckDB plan it again each time it
   runs. DuckDB 2.0 does that by itself.
 - The whole result is computed at bind time and written out a chunk at a
-  time, so it suits models up to a few million cells: 2.5M distinct cells
-  take about 5 s and 1.5 GB. For a model that stays live as its data changes, use
+  time, so it suits models up to a few million cells. The process then uses
+  about 1.8 GB for 2.5M cells in a grid of 5,000 by 500 items, and about 3 GB
+  for one category of 2.5M items. DuckDB's `memory_limit` does not count or
+  limit this memory. For a model that stays live as its data changes, use
   [pg_improv](./postgres.md) or [`improv stream`](./ways.md#streaming-improv-stream).
+- An interrupt (Ctrl+C in the CLI, `con.interrupt()` in Python) does not stop
+  `improv()` while it computes: the query ends when the result is ready. For a
+  model of a million cells that was 5 s later. Only ending the process stops it
+  sooner.
 - Enum and date inputs are not supported in models yet. A date column works
   as a category.
 
