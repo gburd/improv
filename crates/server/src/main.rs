@@ -1182,6 +1182,14 @@ async fn require_token(
         ))
         .into_response();
     }
+    if matches!(state.auth, Auth::Disabled) && scope == Scope::Write && cross_site(&state, &req) {
+        return ApiError::Forbidden(
+            "this server has no access tokens, so it takes no writes from pages of other \
+             sites: list the page's origin in IMPROV_CORS_ORIGINS, or give the server a token"
+                .into(),
+        )
+        .into_response();
+    }
     let caller = match caller {
         Ok(c) => c,
         Err(msg) => {
@@ -1217,6 +1225,15 @@ fn rebindable(req: &Request) -> Option<&str> {
         || name.eq_ignore_ascii_case("localhost")
         || name.to_ascii_lowercase().ends_with(".localhost");
     (!safe).then_some(host)
+}
+
+/// Whether a page of another site sent this, by the browser's own word, and
+/// not one of `IMPROV_CORS_ORIGINS`. A browser asks first (a preflight)
+/// before such a page may send JSON, but not for a POST without a body,
+/// as `/undo` is.
+fn cross_site(state: &AppState, req: &Request) -> bool {
+    let is = |name: &str, v: &str| req.headers().get(name).is_some_and(|h| h == v);
+    is("sec-fetch-site", "cross-site") && !state.cors_origins.iter().any(|o| is("origin", o))
 }
 
 /// The token whose secret is `presented`. Constant-time (S15): every token is
@@ -3152,6 +3169,34 @@ pub(crate) mod tests {
         for app in [tokens, tls] {
             let r = ask(&app, "GET", "/v1/structure", "improv.example.com");
             assert_eq!(r.await.unwrap().status(), StatusCode::OK);
+        }
+    }
+
+    /// Nor may such a page press Undo, which a browser lets it send
+    /// without asking: only a page whose origin is listed.
+    #[tokio::test]
+    async fn an_open_server_takes_no_writes_from_other_sites() {
+        let (_, path) = seeded_app();
+        let mut state = AppState::new(path.to_str().unwrap().into(), Auth::Disabled, None);
+        let env = [("IMPROV_CORS_ORIGINS", "https://ui.example.com")];
+        state.configure(&lookup(&env)).unwrap();
+        let app = app(Arc::new(state));
+        let undo = |site: &str, origin: &str| {
+            let r = Request::post("/v1/undo")
+                .header("host", "127.0.0.1:3000")
+                .header("sec-fetch-site", site)
+                .header("origin", origin);
+            app.clone().oneshot(r.body(Body::empty()).unwrap())
+        };
+        let r = undo("cross-site", "https://evil.example").await.unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        // There is nothing to undo, which is another refusal.
+        for (site, origin) in [
+            ("cross-site", "https://ui.example.com"),
+            ("same-origin", "http://127.0.0.1:3000"),
+        ] {
+            let r = undo(site, origin).await.unwrap();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{site} {origin}");
         }
     }
 

@@ -133,7 +133,9 @@ addressed as `localhost` (or a name under it) or by an IP address, any one:
 name in its `Host` header gets **403**.  Otherwise a web page you visit
 could point its own domain at your machine (DNS rebinding), and your browser
 would let it read and change the model.  `/health`, `/openapi.json` and
-`--static` files are not affected.
+`--static` files are not affected.  A write that the browser marks as coming
+from a page of another site (`Sec-Fetch-Site: cross-site`) gets 403 too,
+unless `IMPROV_CORS_ORIGINS` lists that page's origin.
 
 To reach a server under a name, give it a token.  A server with a
 certificate (`--tls-cert`) answers to every name without one too, since a

@@ -655,7 +655,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   other name in `Host` with 403.  **If you reach a server without tokens by a
   host name (`IMPROV_ALLOW_OPEN=1`, a container's service name, Caddy in
   front), use its address, have the proxy send that as `Host`, or give the
-  server a token.**  A server with `--tls-cert` is not affected.  See
+  server a token.**  A server with `--tls-cert` is not affected.  A page
+  could also press Undo and Redo without any such trick, since a browser
+  sends those without asking the server first; without tokens they are now
+  refused from other sites' pages.  See
   [Without tokens](docs/src/server.md#without-tokens).
 - **One long misspelled name no longer blocks improv-server for everyone.**
   A formula with an unknown name was compared with every name in the model
