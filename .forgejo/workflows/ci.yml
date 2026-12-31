@@ -32,52 +32,10 @@ jobs:
         run: rustup component add rustfmt clippy
       - name: Format
         working-directory: improv
-        run: >
-          cargo fmt
-          -p improv_core_model
-          -p improv_storage_mentat
-          -p improv_storage_sql
-          -p improv_storage_duckdb
-          -p improv_storage_csv
-          -p improv_engine
-          -p improv_verified
-          -p improv_extfn
-          -p improv_pg_model
-          -p improv_duckdb_model
-          -p improv_nl_formula
-          -p improv_cli
-          -p improv_tui
-          -p improv_server
-          -p improv_gui
-          -p improv_client
-          -p improv_policy
-          -p improv_service
-          -p improv_gui_web
-          -- --check
-      - name: Clippy (workspace crates)
+        run: cargo fmt --all -- --check
+      - name: Clippy (the workspace)
         working-directory: improv
-        run: >
-          cargo clippy
-          -p improv_core_model
-          -p improv_storage_mentat
-          -p improv_storage_sql
-          -p improv_storage_duckdb
-          -p improv_storage_csv
-          -p improv_engine
-          -p improv_verified
-          -p improv_extfn
-          -p improv_pg_model
-          -p improv_duckdb_model
-          -p improv_nl_formula
-          -p improv_cli
-          -p improv_tui
-          -p improv_server
-          -p improv_gui
-          -p improv_client
-          -p improv_policy
-          -p improv_service
-          -p improv_gui_web
-          --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Build
         working-directory: improv
         run: cargo build --locked --workspace --all-features

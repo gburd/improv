@@ -46,11 +46,11 @@ is tool-generated, local, and gitignored — not part of the steering set.)
 
 The full "tidy" gate — all must be error- AND warning-free:
 
-1. `cargo fmt -p improv_<crate> ... -- --check` for every crate under
-   `crates/` except `pg_improv` and `duckdb_improv` (rustfmt, config in `rustfmt.toml`). Scope to
-   our crates, not `--all`, which would also lint the Mentat dependency.
-2. `cargo clippy -p improv_<crate> ... --all-targets --all-features -- -D
-   warnings` (config in `clippy.toml`), same scoping.
+1. `cargo fmt --all -- --check` (rustfmt, config in `rustfmt.toml`). The
+   crates that are workspaces of their own run fmt and clippy in their
+   scripts: `ci/gui_cosmic.sh`, and 9 and 10 below.
+2. `cargo clippy --locked --workspace --all-targets --all-features -- -D
+   warnings` (config in `clippy.toml`)
 3. `cargo test --workspace` (all suites green; `IMPROV_TEST_PG` set runs the
    live Postgres tests too)
 4. `ci/deny.sh` (cargo-deny: licenses, advisories, bans, sources, over all
@@ -145,8 +145,8 @@ is rustc **1.97** (`rust-version` in the workspace; CI has a 1.97 job).
   an A/B storage benchmark (`docs/reviews/bench/bench-mentat.sh`). A local
   checkout is still handy for *developing* Mentat — use `[patch]` or `cargo
   add --path` temporarily, but never commit that.
-- **GitHub** (`.github/workflows/`): `ci.yml` (fmt, clippy `-D warnings` on our
-  crates only, typos, cargo-deny, matrix build+test on Linux/macOS/Windows ×
+- **GitHub** (`.github/workflows/`): `ci.yml` (fmt, clippy `-D warnings`,
+  typos, cargo-deny, matrix build+test on Linux/macOS/Windows ×
   default/all-features via nextest, MSRV, rustdoc+mdBook build, the
   coverage gate, the GUI screenshot golden, `pg_improv` on PG 15–18 via
   `ci/pg_improv.sh`, and `test-duckdb` via `ci/duckdb_improv.sh`); `docs.yml` (guide + API on every push to main,
@@ -194,7 +194,5 @@ is rustc **1.97** (`rust-version` in the workspace; CI has a 1.97 job).
   automatic token; no secret); its `/api/` redirects to the GitHub Pages
   rustdoc. `ci.yml` mirrors the gate but needs a self-hosted runner with the
   `docker` label (Codeberg's hosted runners stop jobs after 2–10 minutes).
-- Clippy in CI lints only Improv crates (`-p improv_*`); the Mentat
-  dependency emits its own upstream warnings that must not fail our gate.
 - Actions are pinned by commit SHA, the PGXN container by digest, and
   downloaded tools by SHA-256; keep them current but pinned.

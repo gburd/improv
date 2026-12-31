@@ -30,33 +30,7 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt
-      # Format only the Improv workspace crates: `cargo fmt --all` would also
-      # walk the vendored Mentat path dependency (and, transitively, whatever
-      # IT path-depends on) if it happens to be checked out alongside this
-      # repo, which is not part of our gate.
-      - run: >
-          cargo fmt
-          -p improv_core_model
-          -p improv_storage_mentat
-          -p improv_storage_sql
-          -p improv_storage_duckdb
-          -p improv_storage_csv
-          -p improv_engine
-          -p improv_verified
-          -p improv_extfn
-          -p improv_pg_model
-          -p improv_duckdb_model
-          -p improv_nl_formula
-          -p improv_cli
-          -p improv_tui
-          -p improv_server
-          -p improv_gui
-          -p improv_client
-          -p improv_policy
-          -p improv_service
-          -p improv_gui_web
-          -p improv_android_ffi
-          -- --check
+      - run: cargo fmt --all -- --check
 
   clippy:
     name: Clippy
@@ -80,33 +54,9 @@ jobs:
       - name: Drop cached DuckDB sources
         shell: bash
         run: find improv -path '*/target/duckdb-sources' -prune -type d -exec rm -r {} + 2>/dev/null || true
-      # Lint only the Improv workspace crates; the vendored Mentat dep emits its
-      # own (upstream) warnings which must not fail our -D warnings gate.
-      - name: Clippy (workspace crates)
+      - name: Clippy (the workspace)
         working-directory: improv
-        run: >
-          cargo clippy
-          -p improv_core_model
-          -p improv_storage_mentat
-          -p improv_storage_sql
-          -p improv_storage_duckdb
-          -p improv_storage_csv
-          -p improv_engine
-          -p improv_verified
-          -p improv_extfn
-          -p improv_pg_model
-          -p improv_duckdb_model
-          -p improv_nl_formula
-          -p improv_cli
-          -p improv_tui
-          -p improv_server
-          -p improv_gui
-          -p improv_client
-          -p improv_policy
-          -p improv_service
-          -p improv_gui_web
-          -p improv_android_ffi
-          --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       # The browser build: improv_client must keep building for wasm32, and
       # the web GUI must build and lint there.
       - name: improv_client and the web GUI build for wasm32

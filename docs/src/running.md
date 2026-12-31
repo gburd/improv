@@ -314,9 +314,8 @@ library code. CI runs the same gate (`coverage` job).
 ## Full quality gate
 
 ```sh
-P=$(ls crates | grep -Ev '^(pg|duckdb)_improv$' | sed 's/^/-p improv_/')   # the two extensions are their own workspaces
-cargo fmt $P -- --check
-cargo clippy $P --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ci/deny.sh                      # cargo-deny over all five lockfiles
 typos

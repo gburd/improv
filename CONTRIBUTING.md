@@ -9,11 +9,10 @@ conventions.
 Every commit keeps the tree green. Run the full gate locally:
 
 ```sh
-# fmt/clippy target only our crates (not `--all`/`--workspace`), which would
-# also lint the Mentat dependency. pg_improv is its own Cargo workspace (pgrx).
-IMPROV_CRATES=$(ls crates | grep -v '^pg_improv$' | sed 's/^/-p improv_/')
-cargo fmt $IMPROV_CRATES -- --check
-cargo clippy $IMPROV_CRATES --all-targets --all-features -- -D warnings
+# The workspace. gui_cosmic, pg_improv and duckdb_improv are workspaces of
+# their own, with a script each under ci/.
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace          # or: cargo nextest run --workspace
 ci/deny.sh                      # cargo-deny over all five lockfiles
 typos
