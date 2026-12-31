@@ -223,6 +223,27 @@ the query. The handle remembers that closure, and its next save retracts
 only the closure's missing cells, so a partial model saves safely: cells of
 measures it never loaded stay as they are. A full load lifts the limit again.
 
+## Importing rows
+
+The CSV and SQL imports (`import-csv`, `import-sql`, the CSV forms of the GUI,
+the TUI and the Android app, and every `refresh-sql`) share one rule,
+`improv_data_source::Importer`:
+
+- Each row is one cell. A second row for the same items is an error that
+  names the row and the items: total such rows first (`SELECT product,
+  sum(amount) … GROUP BY product`). So is a value that is not a finite
+  number, such as `nan`.
+- A new measure needs an id and a name that nothing else has. A measure,
+  category or LAMBDA under that name, or another measure under that id, is
+  an error, and so is a category id given with another name than its own.
+- Importing again under the same id **and** name replaces the measure: every
+  old cell goes, including those of rows no longer in the source, and the
+  measure ranges over the categories the new import names. Its number format
+  stays, and so does its description, unless that is the `imported from …`
+  line an import wrote.
+- A measure computed by a formula is never replaced by an import.
+- An import that fails changes nothing.
+
 ## The Postgres store
 
 `improv_store::Store` is the one store type the GUI, TUI, CLI and server use.

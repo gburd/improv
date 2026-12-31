@@ -6,8 +6,9 @@
 //! mapping (dimension columns → categories/items, one value column → a
 //! measure) turns external tabular data into ordinary input cells. CSV has no
 //! live "refresh" concept (no persistent connection to re-query) — import is a
-//! one-shot static load; re-running it against a changed file re-populates the
-//! measure the same way a fresh `import_csv` call would.
+//! one-shot static load; re-running it against a changed file replaces the
+//! measure's cells. What an import may replace, and which rows it refuses, is
+//! `improv_data_source::Importer`'s rule, shared with SQL.
 //!
 //! * **Storage separation.** CSV is a data *source/sink* only; the canonical
 //!   model lives in Mentat. Import produces ordinary categories/items/measures/
@@ -146,40 +147,46 @@ pub fn import_csv_from<R: io::Read>(
         None
     };
 
-    // Everything below up to the "commit" comment is READ-ONLY on `model`, so
-    // any error (bad column, short row, unparsable number) returns before the
-    // caller's model is touched: import is atomic without staging a clone.
+    // `model` is only read until `commit`, so any error (a taken name, a bad
+    // column, a short row, an unparsable number) leaves it as it was.
+    let target = improv_data_source::Target {
+        measure: spec.measure_id,
+        name: &spec.measure_name,
+        value_type: spec.value_type,
+        categories: spec
+            .dimensions
+            .iter()
+            .map(|d| (d.category_id, d.category_name.as_str()))
+            .collect(),
+        item_id_base: spec.item_id_base,
+        source: format!("CSV: {}", spec.path.display()),
+    };
+    let mut import = improv_data_source::Importer::new(model, target).map_err(CsvError::Other)?;
     // Resolve column refs to indices up front; error clearly if a named
     // column doesn't exist (or a name is used with no header row).
-    let dim_idx: Vec<(usize, CategoryId)> = spec
+    let dim_idx: Vec<usize> = spec
         .dimensions
         .iter()
-        .map(|d| resolve_col(headers.as_ref(), &d.column).map(|i| (i, d.category_id)))
+        .map(|d| resolve_col(headers.as_ref(), &d.column))
         .collect::<Result<_>>()?;
     let val_idx = resolve_col(headers.as_ref(), &spec.value_column)?;
     let max_idx = dim_idx
         .iter()
-        .map(|(i, _)| *i)
+        .copied()
         .chain(std::iter::once(val_idx))
         .max()
         .unwrap_or(0);
 
-    // Per-category interner: item name -> ItemId. Seeded with the model's
-    // EXISTING items (by category + name) so re-import reuses items instead of
-    // minting duplicates with the same name.
-    let mut interner = improv_data_source::ItemInterner::seeded_from(model, spec.item_id_base);
-
-    let mut cells: Vec<(Coordinate, Value)> = Vec::new();
     for result in rdr.records() {
         let record = result?;
         let row_no = record
             .position()
             .map(|p| p.line() as usize)
-            .unwrap_or(cells.len() + 1);
+            .unwrap_or(import.len() + 1);
         if let Some(p) = record.position() {
             limit.set(p.byte() + record.as_slice().len() as u64 + MAX_RECORD_BYTES);
         }
-        if cells.len() == max_records {
+        if import.len() == max_records {
             return Err(CsvError::Row {
                 row: row_no,
                 message: format!("more than {max_records} records"),
@@ -201,12 +208,6 @@ pub fn import_csv_from<R: io::Read>(
                 ),
             });
         }
-        let mut coord = Coordinate::new();
-        for (ci, cat) in &dim_idx {
-            let key = record.get(*ci).unwrap_or("");
-            let item = interner.intern(*cat, key);
-            coord = coord.with(*cat, item);
-        }
         let raw = record.get(val_idx).unwrap_or("");
         let value = if spec.value_type == ValueType::Number {
             let n: f64 = raw.trim().parse().map_err(|_| CsvError::Row {
@@ -217,31 +218,13 @@ pub fn import_csv_from<R: io::Read>(
         } else {
             parse_flexible(spec.value_type, raw)
         };
-        cells.push((coord, value));
+        let names = dim_idx.iter().map(|i| record.get(*i).unwrap_or(""));
+        import.row(names, value).map_err(|message| CsvError::Row {
+            row: row_no,
+            message,
+        })?;
     }
-
-    // Commit: every row validated, so mutate the caller's model now — create
-    // the categories/measure, register interned items, set the input cells.
-    improv_data_source::ensure_categories(
-        model,
-        spec.dimensions
-            .iter()
-            .map(|d| (d.category_id, d.category_name.as_str())),
-    );
-    improv_data_source::add_input_measure(
-        model,
-        spec.measure_id,
-        &spec.measure_name,
-        spec.value_type,
-        Vec::from_iter(spec.dimensions.iter().map(|d| d.category_id)),
-        Some(format!("imported from CSV: {}", spec.path.display())),
-    );
-    interner.register(model);
-    let count = cells.len();
-    for (coord, value) in cells {
-        model.set_input(spec.measure_id, coord, value);
-    }
-    Ok(count)
+    Ok(import.commit(model))
 }
 
 /// Parse a value column string for a non-`Number` declared type. `Boolean`
@@ -819,12 +802,12 @@ mod tests {
 
         // Same fixed base (what the GUI wizard always passes), different data.
         let n = import_csv_from(
-            Cursor::new("time,product,revenue\n2026,WidgetB,1200\n"),
+            Cursor::new("time,product,revenue\n2025,WidgetA,1000\n2026,WidgetB,1200\n"),
             &mut model,
             &revenue_spec(),
         )
         .unwrap();
-        assert_eq!(n, 1);
+        assert_eq!(n, 2);
 
         // Four distinct items, each id owning exactly one name.
         let mut seen: Vec<(CategoryId, ItemId, &str)> = model
@@ -837,7 +820,7 @@ mod tests {
         let ids: std::collections::HashSet<ItemId> = seen.iter().map(|(_, id, _)| *id).collect();
         assert_eq!(ids.len(), 4, "no id reused for two names: {seen:?}");
 
-        // The first import's items kept their names, and its cell survived.
+        // The first import's items kept their names and ids.
         for it in first.items.values() {
             assert_eq!(model.items.get(&it.id).unwrap().name.0, it.name.0);
         }
@@ -859,12 +842,26 @@ mod tests {
         );
     }
 
+    /// Raw transactions, several to a cell, used to keep only the last one.
+    #[test]
+    fn a_second_row_for_a_cell_is_an_error_naming_the_row() {
+        let twice = "time,product,revenue\n2025,WidgetA,7\n2025,WidgetB,1\n2025,WidgetA,8\n";
+        let e = import_csv_from(Cursor::new(twice), &mut Model::new(), &revenue_spec());
+        let e = e.unwrap_err().to_string();
+        assert!(
+            e.starts_with("row 4: a second value for Time=2025,Product=WidgetA"),
+            "{e}"
+        );
+    }
+
     #[test]
     fn failed_import_leaves_the_model_untouched() {
         let cases = [
-            "time,product,revenue\n2026,OnlyOneField\n", // short row
-            "time,product,revenue\n2025,WidgetA,notanumber\n", // unparsable number
-            "time,product,nope\n2025,WidgetA,1000\n",    // unknown value column
+            "time,product,revenue\n2025,WidgetA,1\n2025,WidgetA,2\n", // one cell twice
+            "time,product,revenue\n2025,WidgetA,nan\n",               // not a finite number
+            "time,product,revenue\n2026,OnlyOneField\n",              // short row
+            "time,product,revenue\n2025,WidgetA,notanumber\n",        // unparsable number
+            "time,product,nope\n2025,WidgetA,1000\n",                 // unknown value column
         ];
         for bad in cases {
             let mut model = Model::new();

@@ -40,7 +40,7 @@ pub use duck::connect_duckdb;
 pub use pg::connect_postgres;
 
 use backend::Cell as BackendCell;
-use improv_core_model::{CategoryId, Coordinate, MeasureId, Model, Value, ValueType};
+use improv_core_model::{CategoryId, MeasureId, Model, Value, ValueType};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SqlError {
@@ -125,9 +125,11 @@ pub struct DimensionMapping {
     pub category_name: String,
 }
 
-/// Import the result of `spec.query` into `model` as a new input measure over
+/// Import the result of `spec.query` into `model` as an input measure over
 /// the mapped dimension categories. Distinct dimension-column values become
-/// items (interned by their string form). Returns the number of cells imported.
+/// items (interned by their string form). Returns the number of cells
+/// imported. A failed import leaves `model` as it was; what an import may
+/// replace is `improv_data_source::Importer`'s rule, shared with CSV.
 ///
 /// SQL data enters purely as input cells (a normal measure collection), so the
 /// deterministic engine core is untouched.
@@ -136,69 +138,47 @@ pub fn import_query<C: SqlConn>(
     model: &mut Model,
     spec: &ImportSpec,
 ) -> Result<usize> {
+    let target = improv_data_source::Target {
+        measure: spec.measure_id,
+        name: &spec.measure_name,
+        value_type: ValueType::Number,
+        categories: spec
+            .dimensions
+            .iter()
+            .map(|d| (d.category_id, d.category_name.as_str()))
+            .collect(),
+        item_id_base: spec.item_id_base,
+        source: format!("SQL: {}", truncate(&spec.query, 80)),
+    };
+    let mut import = improv_data_source::Importer::new(model, target).map_err(SqlError::Import)?;
+
     // Run the query once, up front, into a backend-agnostic table. Only a
     // single read statement is accepted, and backends run it read-only.
     check_read_only_sql(&spec.query)?;
     let table = conn.query(&spec.query)?;
 
-    // Ensure the categories exist.
-    improv_data_source::ensure_categories(
-        model,
-        spec.dimensions
-            .iter()
-            .map(|d| (d.category_id, d.category_name.as_str())),
-    );
-    // Create the measure (input, over the mapped categories).
-    let cats: Vec<CategoryId> = spec.dimensions.iter().map(|d| d.category_id).collect();
-    improv_data_source::add_input_measure(
-        model,
-        spec.measure_id,
-        &spec.measure_name,
-        ValueType::Number,
-        cats,
-        Some(format!("imported from SQL: {}", truncate(&spec.query, 80))),
-    );
-
-    // Per-category interner: dimension value string -> ItemId. Seeded with the
-    // model's EXISTING items (by category + name) so re-import / refresh reuses
-    // items instead of minting duplicates with the same name.
-    let mut interner = improv_data_source::ItemInterner::seeded_from(model, spec.item_id_base);
-
     // Resolve column indices up front; error clearly if a mapped column is absent.
-    let dim_idx: Vec<(usize, CategoryId)> = spec
+    let dim_idx: Vec<usize> = spec
         .dimensions
         .iter()
-        .map(|d| Ok((table.column_index(&d.column)?, d.category_id)))
+        .map(|d| table.column_index(&d.column))
         .collect::<Result<_>>()?;
     let val_idx = table.column_index(&spec.value_column)?;
 
-    let mut count = 0usize;
-    // Collect (coord, value) first so we can mutate the model after.
-    let mut cells: Vec<(Coordinate, f64)> = Vec::new();
-    for row in &table.rows {
-        let mut coord = Coordinate::new();
-        for (ci, cat) in &dim_idx {
-            let key = row[*ci].as_text();
-            let item = interner.intern(*cat, &key);
-            coord = coord.with(*cat, item);
-        }
-        let value: f64 = row[val_idx].as_number().map_err(|_| {
-            SqlError::Import(format!(
+    for (n, row) in (1..).zip(&table.rows) {
+        let failed = |e: String| SqlError::Import(format!("row {n}: {e}"));
+        let value = row[val_idx].as_number().map_err(|_| {
+            failed(format!(
                 "value column '{}' is not numeric",
                 spec.value_column
             ))
         })?;
-        cells.push((coord, value));
-        count += 1;
+        let names: Vec<String> = dim_idx.iter().map(|i| row[*i].as_text()).collect();
+        import
+            .row(names.iter().map(String::as_str), Value::Number(value))
+            .map_err(failed)?;
     }
-
-    // Register interned items on their categories, then set the input cells.
-    interner.register(model);
-    for (coord, value) in cells {
-        model.set_input(spec.measure_id, coord, Value::Number(value));
-    }
-
-    Ok(count)
+    Ok(import.commit(model))
 }
 
 /// Register an SQL-backed input measure (records its `SqlSource` on the model)
@@ -219,8 +199,10 @@ pub fn add_sql_measure<C: SqlConn>(conn: C, model: &mut Model, spec: &ImportSpec
 }
 
 /// Refresh an SQL-backed measure: re-run its stored query and replace its input
-/// cells with the fresh result. New dimension values become new items. The
-/// measure must have a `SqlSource` (added via `add_sql_measure`).
+/// cells with the fresh result. New dimension values become new items; the
+/// measure's number format and description stay. A failed refresh leaves the
+/// measure and its cells as they were. The measure must have a `SqlSource`
+/// (added via `add_sql_measure`).
 ///
 /// This is the `SQL("...")` live-query refresh (Phase 7): SQL data re-enters as
 /// ordinary input cells, so the engine recomputes dependents with no SQL path
@@ -278,13 +260,9 @@ pub fn refresh_sql_measure<C: SqlConn>(
             .unwrap_or(1_000_000),
         refresh_policy: source.refresh_policy,
     };
-    // Clear this measure's existing cells (refresh replaces them). Items from
-    // prior refreshes are left in place (harmless; may be re-referenced).
-    model.inputs.retain(|(mid, _), _| *mid != measure);
-    // import_query re-adds the measure; remove first so it isn't duplicated.
-    model.measures.remove(&measure);
-    let n = import_query(conn, model, &spec)?;
-    Ok(n)
+    // The measure is there under this id and name, so the import replaces
+    // its cells. Items from prior refreshes stay (they may come back).
+    import_query(conn, model, &spec)
 }
 
 /// Write a measure's input cells to a SQL table: one column per dimension
@@ -412,11 +390,13 @@ fn sanitize_ident(s: &str) -> String {
     out
 }
 
+/// `s`, or its first `n` bytes (at most: whole characters) and an ellipsis.
 fn truncate(s: &str, n: usize) -> String {
     if s.len() <= n {
         s.to_string()
     } else {
-        format!("{}…", &s[..n])
+        let cut = (0..=n).rev().find(|i| s.is_char_boundary(*i));
+        format!("{}…", &s[..cut.unwrap_or(0)])
     }
 }
 
@@ -424,6 +404,7 @@ fn truncate(s: &str, n: usize) -> String {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use improv_core_model::{Coordinate, NumberFormat};
 
     fn source_db() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -596,6 +577,33 @@ mod tests {
             model.input(MeasureId(100), &coord),
             Some(&Value::Number(9999.0))
         );
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_format_and_a_failed_one_changes_nothing() {
+        let source = source_db();
+        let mut model = Model::new();
+        add_sql_measure(&source, &mut model, &revenue_spec()).unwrap();
+        let revenue = model.measures.get_mut(&MeasureId(100)).unwrap();
+        revenue.description = Some("Net of returns".into());
+        revenue.format = Some(NumberFormat {
+            decimals: Some(2),
+            grouping: true,
+        });
+        let before = model.clone();
+        refresh_sql_measure(&source, &mut model, MeasureId(100)).unwrap();
+        assert_eq!(model, before, "the source did not change");
+
+        source
+            .execute_batch("INSERT INTO sales VALUES ('2025','WidgetB', 7.0)")
+            .unwrap();
+        let e = refresh_sql_measure(&source, &mut model, MeasureId(100)).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("row 4: a second value for Time=2025,Product=WidgetB"),
+            "{e}"
+        );
+        assert_eq!(model, before);
     }
 
     #[test]
@@ -856,6 +864,8 @@ mod tests {
         import_query(&source_db(), &mut model, &spec).unwrap();
         let desc = model.measures[&MeasureId(100)].description.clone().unwrap();
         assert!(desc.ends_with('…'), "{desc}");
+        // The cut falls inside a character: it goes before it.
+        assert_eq!(truncate("ééé", 3), "é…");
     }
 
     #[test]

@@ -32,6 +32,21 @@ this project follows [Semantic Versioning](https://semver.org/).
 
   A `PREV` recurrence whose own formula has no cell at an item still starts
   again from its default at the next one.
+- **CSV and SQL imports refuse what they used to get wrong quietly.** One rule
+  now covers `import-csv`, `import-sql`, `refresh-sql`, `refresh-all`,
+  `serve-refresh` and the import forms of the GUI, the TUI and Android:
+  - Two rows for one cell are an error that names the row and the items.
+    The last row used to win, and all of them were reported as imported, so
+    a file of raw transactions gave wrong totals. Total them first.
+  - An import under a measure id that another measure has, under a name that
+    a measure, category or LAMBDA has, or onto a formula, is an error. It
+    used to replace the measure or the formula, or leave two measures of one
+    name for formulas to pick from at random. A category id given with a
+    name other than its own is an error too.
+  - Importing again under the same id and name replaces the measure's cells.
+    Rows that had gone from the file used to stay, and importing over other
+    columns mixed cells of two shapes.
+  - A value of `nan` or `inf` is an error, not a cell.
 
 ### Fixed
 - **Running totals and other order-dependent formulas are right in larger
@@ -75,6 +90,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   and policies. That save is now a conflict: reload and add the item again.
 - **One save to a Postgres model can delete an item and give its name to a
   new one, or swap two items' names.** It failed on `item_name_uniq`.
+- **An import or a SQL refresh keeps the measure's number format and
+  description.** Each `refresh-sql` and each `serve-refresh` tick reset the
+  format to General and the description to `imported from SQL: …`.
+- **A SQL import with a long query in a non-English script no longer
+  crashes.** The query is shortened for the measure's description, and the
+  cut could fall inside a character.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,
