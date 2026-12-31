@@ -583,12 +583,12 @@ _improv_commands() {
 'eval:Compute a derived measure and print its cells' \
 'scenario:Add an input-cell override to a what-if scenario' \
 'export:Print the whole model as JSON' \
-'import-sql:Import a SQLite query into a new SQL-backed input measure' \
+'import-sql:Import a SQLite query into a SQL-backed input measure' \
 'refresh-sql:Re-run an SQL-backed measure'\''s query and replace its cells' \
 'refresh-all:Refresh every external measure now' \
 'serve-refresh:Refresh measures as their refresh policies fall due, until interrupted' \
 'export-sql:Write a measure'\''s input cells to a SQLite table' \
-'import-csv:Import a CSV or TSV file into a new input measure' \
+'import-csv:Import a CSV or TSV file into an input measure' \
 'export-csv:Write a measure'\''s cells to a CSV or TSV file' \
 'stream:Apply input edits from stdin and print the cells they change' \
 'policy:Manage a model'\''s access policies (Cedar)' \
@@ -665,12 +665,12 @@ _improv__subcmd__help_commands() {
 'eval:Compute a derived measure and print its cells' \
 'scenario:Add an input-cell override to a what-if scenario' \
 'export:Print the whole model as JSON' \
-'import-sql:Import a SQLite query into a new SQL-backed input measure' \
+'import-sql:Import a SQLite query into a SQL-backed input measure' \
 'refresh-sql:Re-run an SQL-backed measure'\''s query and replace its cells' \
 'refresh-all:Refresh every external measure now' \
 'serve-refresh:Refresh measures as their refresh policies fall due, until interrupted' \
 'export-sql:Write a measure'\''s input cells to a SQLite table' \
-'import-csv:Import a CSV or TSV file into a new input measure' \
+'import-csv:Import a CSV or TSV file into an input measure' \
 'export-csv:Write a measure'\''s cells to a CSV or TSV file' \
 'stream:Apply input edits from stdin and print the cells they change' \
 'policy:Manage a model'\''s access policies (Cedar)' \

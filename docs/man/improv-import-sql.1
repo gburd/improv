@@ -3,13 +3,13 @@
 .el .ds Aq '
 .TH IMPROV-IMPORT-SQL 1 "" "improv" "Improv Manual"
 .SH NAME
-improv\-import\-sql \- Import a SQLite query into a new SQL\-backed input measure
+improv\-import\-sql \- Import a SQLite query into a SQL\-backed input measure
 .SH SYNOPSIS
 \fBimprov import\-sql\fR [OPTIONS] <db> <source.sqlite> <measure\-id> <measure\-name> <SELECT> <value\-col> <dim\-col:cat\-id:cat\-name>...
 .SH DESCRIPTION
-Import a SQLite query into a new SQL\-backed input measure.
+Import a SQLite query into a SQL\-backed input measure.
 .PP
-Each dimension spec maps a result column to a category (its distinct values become items); the value column holds the numbers. Re\-run the query with refresh\-sql. An import that would stop a formula from building is refused. Example: improv import\-sql m.db sales.db 100 Revenue "SELECT t,p,r FROM sales" r t:1:Time p:2:Product
+Each dimension spec maps a result column to a category (its distinct values become items); the value column holds the numbers. Re\-run the query with refresh\-sql. Each row is one cell: a second row for the same items is an error, so total such rows in the query. The same id and name again replaces that measure\*(Aqs cells; an id or a name that something else has is refused, and so is an import that would stop a formula from building. Example: improv import\-sql m.db sales.db 100 Revenue "SELECT t,p,r FROM sales" r t:1:Time p:2:Product
 .SH OPTIONS
 .TP
 \fB\-\-refresh\fR \fI<policy>\fR [default: manual]

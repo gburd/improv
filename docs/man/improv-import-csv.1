@@ -3,13 +3,13 @@
 .el .ds Aq '
 .TH IMPROV-IMPORT-CSV 1 "" "improv" "Improv Manual"
 .SH NAME
-improv\-import\-csv \- Import a CSV or TSV file into a new input measure
+improv\-import\-csv \- Import a CSV or TSV file into an input measure
 .SH SYNOPSIS
 \fBimprov import\-csv\fR [OPTIONS] <db> <file.csv> <measure\-id> <measure\-name> <value\-col> <dim\-col:cat\-id:cat\-name>...
 .SH DESCRIPTION
-Import a CSV or TSV file into a new input measure.
+Import a CSV or TSV file into an input measure.
 .PP
-Columns are header names, or 0\-based indices with \-\-no\-header. The delimiter is a comma unless \-\-tsv is given or the file ends in .tsv. An import that would stop a formula from building is refused. Example: improv import\-csv m.db sales.csv 100 Revenue r t:1:Time p:2:Product
+Columns are header names, or 0\-based indices with \-\-no\-header. The delimiter is a comma unless \-\-tsv is given or the file ends in .tsv. Each row is one cell: a second row for the same items is an error. The same id and name again replaces that measure\*(Aqs cells; an id or a name that something else has is refused, and so is an import that would stop a formula from building. Example: improv import\-csv m.db sales.csv 100 Revenue r t:1:Time p:2:Product
 .SH OPTIONS
 .TP
 \fB\-\-tsv\fR
