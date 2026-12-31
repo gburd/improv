@@ -65,7 +65,7 @@ docs:
       signatures and descriptions.
     - `improv(source, model)` reads a table or a SELECT, builds a model from
       a short spec (categories from columns, inputs from columns with an
-      optional sum/avg/min/max/count, derived measures as formulas, with
+      optional sum/avg/min/max/count/count_distinct, derived measures as formulas, with
       aggregations across categories and PREV/NEXT along them) and returns
       one row per computed cell, ready to join.
 

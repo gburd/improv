@@ -259,7 +259,7 @@ SELECT improv_calc('ROUND(PMT(rate/12, n, -pv), 2)',
 SELECT * FROM improv('sales', '
   category Time = year
   category Product = product
-  input Price = price
+  input Price = price max
   input Quantity = qty sum
   Revenue = Price * Quantity
   Share = Revenue / SUM(Revenue OVER Product)');

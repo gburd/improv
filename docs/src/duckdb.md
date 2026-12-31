@@ -165,14 +165,14 @@ SELECT * FROM improv('sales', '
 These are the values `improv eval` gives for the same model (the extension's
 test suite checks that).
 
-**source** is a table or view name, or a query: anything starting with
-`SELECT`, `WITH`, `FROM` or `VALUES`, or in parentheses. It is one query: text
-that holds a second statement is refused, and nothing in it runs.
+**source** is a table or view name, a table function such as `read_csv(...)`,
+or a query: anything starting with `SELECT`, `WITH`, `FROM` or `VALUES`, or in
+parentheses. It is one query: text that holds a second statement is refused,
+and nothing in it runs.
 
 ```sql
 SELECT * FROM improv('SELECT * FROM sales WHERE year >= 2025', '...');
-SELECT * FROM improv('read_csv(''sales.csv'')', '...');  -- not a query: use FROM
-SELECT * FROM improv('FROM read_csv(''sales.csv'')', '...');
+SELECT * FROM improv('read_csv(''sales.csv'')', '...');
 ```
 
 **model** has one item per line. Blank lines and lines starting with `#`
@@ -211,9 +211,10 @@ each measure's cells in item order. Its columns are `measure`, then one
 `VARCHAR` column per category (NULL where the measure does not range over
 that category: `SUM(x OVER Product)` has no `Product`, and a grand total,
 summed over every category, is one row with none), then
-`value DOUBLE` (NULL for text, booleans and errors) and `value_text`
-(every value as text; errors as `#DIV/0!`, …). It is an ordinary table
-expression, so you can filter, join and pivot it:
+`value DOUBLE` (a boolean is 1 or 0, a date its spreadsheet serial number;
+NULL for text and errors) and `value_text` (every value as text; errors as
+`#DIV/0!`, …). It is an ordinary table expression, so you can filter, join and
+pivot it:
 
 ```sql
 PIVOT (SELECT * FROM improv('sales', '...') WHERE measure = 'Revenue')
