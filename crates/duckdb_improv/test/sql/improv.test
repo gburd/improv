@@ -99,6 +99,15 @@ inf	inf
 NULL	#NUM!
 NULL	#NUM!
 
+# A double comes through JSON as the same double.
+statement ok
+CREATE TABLE doubles AS SELECT (hash(i) / 1e19 - 0.9) * 10 ** (i % 40 - 20) AS v FROM range(20000) t(i);
+
+query I
+SELECT count(*) FROM doubles WHERE improv_calc('x', json_object('x', v)) IS DISTINCT FROM v;
+----
+0
+
 statement error
 SELECT improv_calc('1 +');
 ----
