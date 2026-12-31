@@ -684,11 +684,25 @@ fn quantity_writes(v: f64) -> [Request<Body>; 2] {
     ]
 }
 
+/// `state` with this time limit, its model already open: that may take
+/// longer than the limit.
 fn with_time_limit(state: Arc<AppState>, limit: Duration) -> (axum::Router, Arc<AppState>) {
     let mut st = Arc::try_unwrap(state).ok().unwrap();
     st.request_timeout = limit;
+    super::with_authority(&st, |_| Ok(())).ok().unwrap();
     let state = Arc::new(st);
     (app(state.clone()), state)
+}
+
+/// Wait until every request is done and has given its slot back.
+async fn all_slots_free(state: &AppState) {
+    for _ in 0..500 {
+        if state.in_flight.available_permits() == MAX_IN_FLIGHT {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("slots free: {}", state.in_flight.available_permits());
 }
 
 /// Requests held up behind another one are answered 408 and then write
@@ -699,7 +713,6 @@ async fn a_request_answered_408_writes_nothing_and_keeps_its_slot() {
     let (router, state, path) = served();
     drop(router);
     let (app, state) = with_time_limit(state, Duration::from_millis(300));
-    window(&app, BOB, 101).await;
     let before = stored_quantity(&path);
 
     let (release, held) = std::sync::mpsc::channel::<()>();
@@ -734,19 +747,13 @@ async fn a_request_answered_408_writes_nothing_and_keeps_its_slot() {
 
     release.send(()).unwrap();
     holder.join().unwrap();
-    for _ in 0..500 {
-        if slots() == MAX_IN_FLIGHT {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(slots(), MAX_IN_FLIGHT);
+    all_slots_free(&state).await;
     assert_eq!(stored_quantity(&path), before, "written after a 408");
 }
 
-/// A policy that takes its time, so that a write is under way when the
-/// time limit passes.
-struct Slow;
+/// A policy that takes this long the first time it is asked, so that a
+/// write is under way when the time limit passes.
+struct Slow(std::sync::Mutex<Duration>);
 
 impl improv_service::policy::Policy for Slow {
     fn session(
@@ -755,7 +762,7 @@ impl improv_service::policy::Policy for Slow {
         structure: u64,
         who: &improv_policy::Principal,
     ) -> Arc<dyn improv_service::policy::Access> {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(std::mem::take(&mut *self.0.lock().unwrap()));
         Deny(Vec::new()).session(model, structure, who)
     }
 }
@@ -766,8 +773,9 @@ impl improv_service::policy::Policy for Slow {
 async fn a_write_under_way_at_the_limit_is_not_a_408() {
     let (router, state, path) = served();
     drop(router);
-    *state.gui.policy.lock().unwrap() = Some(Box::new(Slow));
-    let (app, _state) = with_time_limit(state, Duration::from_millis(200));
+    let slow = Slow(Duration::from_millis(1500).into());
+    *state.gui.policy.lock().unwrap() = Some(Box::new(slow));
+    let (app, _state) = with_time_limit(state, Duration::from_millis(1000));
     let [edit, _] = quantity_writes(777.0);
     let (s, d) = call(&app, edit).await;
     assert_eq!(s, StatusCode::OK, "{d}");
@@ -789,6 +797,5 @@ async fn a_body_that_never_ends_frees_its_slot() {
         let resp = app.clone().oneshot(r).await.unwrap();
         assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT, "{uri}");
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(state.in_flight.available_permits(), MAX_IN_FLIGHT);
+    all_slots_free(&state).await;
 }
