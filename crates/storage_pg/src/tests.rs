@@ -200,6 +200,66 @@ fn save_load_round_trips_the_3d_model() {
     assert_eq!(s.reload_model().unwrap(), m2);
 }
 
+/// Doubles of every size and digit count load back as they were saved,
+/// unbound and from a float8 column, where an edit's guard compares the
+/// loaded value with the column's.
+#[test]
+fn doubles_round_trip_exactly() {
+    let Some(url) = live("doubles") else { return };
+    let table = format!("doubles_{}", std::process::id());
+    let mut s = bound_model(&url, &table);
+    let mut m = s.load_model().unwrap();
+    let fixed = [
+        f64::MAX,
+        f64::MIN,
+        f64::MIN_POSITIVE,
+        5e-324,
+        0.1 + 0.2,
+        1e22,
+    ];
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    // Random bit patterns, and what people type: 16 or 17 digits near 1000.
+    let random = (0..2000).map(|i| match i % 2 {
+        0 => f64::from_bits(rng.below(u64::MAX)),
+        _ => rng.below(1 << 53) as f64 / (1u64 << 53) as f64 * 1000.0,
+    });
+    m.add_measure(measure(103, "Loose", &[T], MeasureKind::Input));
+    let mut want = Vec::new();
+    for (i, v) in (0..).zip(fixed.into_iter().chain(random).filter(|v| v.is_finite())) {
+        m.add_item(ItemId(1000 + i), T, format!("v{i}"));
+        let bound = Coordinate::from_pairs([(T, ItemId(1000 + i)), (P, ItemId(20))]);
+        want.push((
+            (
+                MeasureId(103),
+                Coordinate::from_pairs([(T, ItemId(1000 + i))]),
+            ),
+            v,
+        ));
+        want.push(((PRICE, bound), v));
+    }
+    for (k, v) in &want {
+        m.inputs.insert(k.clone(), Value::Number(*v));
+    }
+    s.save_model(&m).unwrap();
+    let mut back = s.load_model().unwrap();
+    for (k, v) in &want {
+        let got = back.inputs[k].as_number().unwrap();
+        assert_eq!(
+            got.to_bits(),
+            v.to_bits(),
+            "{k:?}: saved {v:e}, loaded {got:e}"
+        );
+    }
+    // Every bound cell can be edited: none counts as changed in SQL.
+    for (k, _) in &want {
+        back.inputs.insert(k.clone(), Value::Number(1.0));
+    }
+    s.save_model(&back).unwrap();
+    client()
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .unwrap();
+}
+
 /// H1-22: a measure's number format round-trips in `improv.measure.format`
 /// (NULL for General) through save_model and save_changes. A value this
 /// release cannot read loads as General. A catalog without the column (an
