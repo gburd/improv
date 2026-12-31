@@ -432,9 +432,14 @@ jobs:
   # a token over plain HTTP (naming --tls-cert/--tls-key and
   # IMPROV_ALLOW_PLAIN=1), answer /health with IMPROV_ALLOW_PLAIN=1, and
   # with a mounted certificate answer HTTPS and not plain HTTP.
+  # On a tag it waits for the GitHub Release, so :latest is never a build
+  # that was not released; a dry run has no release and needs only qualify.
   container:
     name: Container image (ghcr.io/gburd/improv)
-    needs: [qualify]
+    needs: [qualify, release]
+    if: >-
+      ${{ !cancelled() && needs.qualify.result == 'success' &&
+      (needs.release.result == 'success' || !startsWith(github.ref, 'refs/tags/')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
