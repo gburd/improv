@@ -201,6 +201,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   file imported under another name took over the first file's measure and
   mixed the two files' cells. The id is now blank unless you type one, and
   blank means a new measure.
+- **Opening a second model in an `improv-cosmic` window works.** The window
+  went on listening to the first model's thread, so the second one stayed at
+  "Loading…".
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

@@ -969,13 +969,14 @@ fn updates(rx: &UpdateRx) -> impl futures::Stream<Item = Message> {
     futures::stream::iter(rx).flatten().map(Message::Service)
 }
 
-/// The receiver, shared with the subscription (which runs once).
+/// The receiver, shared with the subscription (which runs once per service:
+/// iced starts a subscription only when its hash is new to it).
 #[derive(Clone)]
 struct UpdateRx(Arc<std::sync::Mutex<Option<futures::channel::mpsc::UnboundedReceiver<Update>>>>);
 
 impl std::hash::Hash for UpdateRx {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        "improv-cosmic-updates".hash(state);
+        Arc::as_ptr(&self.0).hash(state);
     }
 }
 
@@ -2287,8 +2288,17 @@ mod tests {
         assert_eq!(app.title(), "saved.db — Improv");
         // Cancelled: nothing.
         send(&mut app, Message::Chosen(false, None));
-        // Open it (a dropped file opens the same way).
+        // Open it (a dropped file opens the same way). Its updates arrive on a
+        // subscription of their own: iced ignores one it already runs.
+        let id = |app: &App| {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::hash::DefaultHasher::new();
+            app.updates.hash(&mut h);
+            h.finish()
+        };
+        let before = id(&app);
         let _ = app.open_store(to.clone());
+        assert_ne!(id(&app), before);
         assert_eq!(app.status, "Loading…");
         let u = futures::executor::block_on(async {
             let mut rx = app.updates.0.lock().unwrap().take().unwrap();
