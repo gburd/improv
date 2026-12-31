@@ -250,20 +250,24 @@ ci/windows-msi-test.ps1 -Msi dist/improv-X.Y.Z-arm64.msi -Newer newer/improv-X.Y
 (`X.Y.Z+1` meaning the patch version plus one.) The test installs for the
 user running it, so run it as a user without Improv installed.
 
-The `release` job runs `ci/release-attest.sh` on the downloaded artifacts
-before it publishes. The script writes a CycloneDX SBOM per binary and
-extension (`cargo cyclonedx`), `SHA256SUMS` over everything, and
+The `sboms` job runs `ci/release-sboms.sh` on the built artifacts, which
+writes a CycloneDX SBOM per binary and extension (`cargo cyclonedx`). It
+refuses an artifact it has no SBOM rule for, so a new release file fails
+the release until the script learns about it. The `release` job then runs
+`ci/release-attest.sh`, which writes `SHA256SUMS` over everything and
 `SHA256SUMS.sigstore.json`, a cosign keyless signature through the job's
-GitHub OIDC token (`id-token: write`). Keyless means there is no signing key
-or secret to keep, rotate or leak: the certificate names the workflow and the
-tag, and Rekor logs the signing publicly. A minisign key would need a
-secret in the repository, and users would have to find the public key
-somewhere they trust. The script refuses an artifact it has no SBOM rule
-for, so a new release file fails the release until the script learns about
-it. To try it on locally built archives, without signing:
+GitHub OIDC token (`id-token: write`). The two jobs are apart because
+anything that runs in a job with that token can sign as Improv, and
+`cargo cyclonedx` is compiled on the spot. Keyless means there is no
+signing key or secret to keep, rotate or leak: the certificate names the
+workflow and the tag, and Rekor logs the signing publicly. A minisign key
+would need a secret in the repository, and users would have to find the
+public key somewhere they trust. To try both on locally built archives,
+without signing:
 
 ```sh
-ci/release-attest.sh vX.Y.Z dist    # needs cargo-cyclonedx 0.5.9
+ci/release-sboms.sh vX.Y.Z dist     # needs cargo-cyclonedx 0.5.9
+ci/release-attest.sh dist
 ```
 
 PGXN needs the `PGXN_USERNAME`/`PGXN_PASSWORD` secrets on `gburd/improv`

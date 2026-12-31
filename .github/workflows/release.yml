@@ -330,12 +330,13 @@ jobs:
           path: pkg/*
           if-no-files-found: error
 
-  # A dry run checks the SBOMs and SHA256SUMS too, unsigned (keyless
-  # signing needs a tag's OIDC identity): a release once failed here after
-  # every build had passed, because the dry run skipped this step.
-  attest-dry-run:
-    name: SBOMs and SHA256SUMS (dry run, unsigned)
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  # The SBOMs, in a job that can write nothing: it compiles cargo-cyclonedx
+  # and its dependencies, and code run in the `release` job could sign as
+  # this workflow. It also makes SHA256SUMS, unsigned, and throws it away:
+  # a release once failed there after every build had passed, and this way a
+  # dry run finds out.
+  sboms:
+    name: SBOMs
     needs: [qualify, extension, build-duckdb-ext, packages, msi-test]
     runs-on: ubuntu-latest
     steps:
@@ -350,13 +351,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
           toolchain: stable
-      - name: SBOMs, SHA256SUMS
-        env:
-          ATTEST_SIGN: none
+      - name: SBOMs
         run: |
           cargo install cargo-cyclonedx --version =0.5.9 --locked
           ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          ci/release-attest.sh "v$ver" dist
+          ci/release-sboms.sh "v$ver" dist
+          ci/release-attest.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sboms
+          path: dist/*.cdx.json
+          if-no-files-found: error
 
   # Nothing is published until ci.yml has passed on the tagged commit: it
   # runs what this workflow does not (pg_improv's upgrade, logical and
@@ -380,8 +385,10 @@ jobs:
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [ci-passed, qualify, extension, build-duckdb-ext, packages, msi-test]
+    needs: [ci-passed, qualify, extension, build-duckdb-ext, packages, msi-test, sboms]
     runs-on: ubuntu-latest
+    # Only the pinned actions and our scripts run here: whatever runs in this
+    # job can publish and sign.
     permissions:
       contents: write
       # cosign keyless: the job's OIDC token gets a short-lived Fulcio
@@ -396,19 +403,17 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          toolchain: stable
+          name: sboms
+          path: dist
       - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
         with:
           cosign-release: v3.1.4
-      - name: SBOMs, SHA256SUMS, signature
+      - name: SHA256SUMS, signature
         env:
-          REF_NAME: ${{ github.ref_name }}
           ATTEST_SIGN: keyless
-        run: |
-          cargo install cargo-cyclonedx --version =0.5.9 --locked
-          ci/release-attest.sh "$REF_NAME" dist
+        run: ci/release-attest.sh dist
       # After the sums: the formula pins the macOS tarballs by their SHA-256
       # (it is not in SHA256SUMS itself; it is generated from it).
       - name: Homebrew formula
