@@ -147,8 +147,17 @@ const CONFLICT_MSG: &str =
 impl From<duckdb::Error> for StoreError {
     fn from(e: duckdb::Error) -> Self {
         let msg = e.to_string();
-        // Two transactions wrote one row: DuckDB fails the second.
-        if msg.contains("TransactionContext Error") || msg.contains("write-write conflict") {
+        // DuckDB's words for a row or table another transaction changed. The
+        // error's kind does not tell: a commit that cannot write its log (a
+        // full disk) is a "TransactionContext Error" as well.
+        const CONFLICTS: [&str; 5] = [
+            "Conflict on update!",
+            "Conflict on tuple deletion!",
+            "Transaction conflict: ",
+            "write-write conflict",
+            "but another transaction has",
+        ];
+        if CONFLICTS.iter().any(|c| msg.contains(c)) {
             return StoreError::Conflict(CONFLICT_MSG.into());
         }
         StoreError::Duck(msg)

@@ -253,6 +253,19 @@ fn racing_saves_are_a_conflict() {
     assert_eq!(a.tx_high_water().unwrap(), 2);
 }
 
+/// A commit that cannot write its log is DuckDB's own error, not a
+/// conflict: reloading, as a conflict asks, would discard the work. (The
+/// message is what DuckDB 2.0 says when a save fills the disk.)
+#[test]
+fn a_full_disk_is_not_a_conflict() {
+    let full = "TransactionContext Error: Failed to commit: Could not write file \
+                \"/srv/m.duckdb.wal\": No space left on device";
+    let e = duckdb::Error::DuckDBFailure(duckdb::ffi::Error::new(1), Some(full.into()));
+    let e = StoreError::from(e);
+    assert!(matches!(e, StoreError::Duck(_)), "{e:?}");
+    assert!(e.to_string().contains("No space left on device"), "{e}");
+}
+
 #[test]
 fn incremental_saves_write_only_what_they_name() {
     let d = dir("cells");
