@@ -706,6 +706,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   `/dev` or `/`; only `/tmp` and `/dev/shm` can be written now, up to 64 MiB
   each. That size needs bubblewrap 0.7: an older one (RHEL 9 has 0.6.3) still
   runs functions, without it.
+- **pg_improv: a policy change reaches open clients.** `improv.set_policies`
+  now moves the model's version, as it does for models in a file or in
+  DuckDB, so a client that has the model open is notified and reloads. A
+  user who had just lost a measure kept it on screen until something else
+  changed. The sync worker rebuilds a `logical` model once after each policy
+  change, as after any structural change.
 - **pg_improv: an error no longer names other people's data.** A model that
   could not be computed reported why with the item or value at fault, such as
   `duplicate coordinate for measure V: ["Jane Doe"]`, to roles that may not

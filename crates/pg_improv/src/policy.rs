@@ -1608,6 +1608,9 @@ fn set_policies(
             "SELECT 1 FROM improv.model WHERE id = $1 FOR UPDATE",
             &[mid.into()],
         )?;
+        // Open clients follow the model's version, not the policies' own: a
+        // role that just lost a measure must hear of it.
+        super::bump_version(mid)?;
         Ok(Spi::get_one_with_args::<i64>(
             "INSERT INTO improv.policy AS p (model_id, version, text, groups, set_by, set_at) \
              VALUES ($1, 1, $2, $3, $4, pg_catalog.now()) \
@@ -2586,6 +2589,24 @@ mod tests {
         let n = Spi::get_one::<i64>(sql).unwrap();
         Spi::run("RESET ROLE").unwrap();
         n
+    }
+
+    /// A set and a clear of the policies move the model's version, which
+    /// notifies its open clients.
+    #[pg_test]
+    fn a_policy_change_moves_the_models_version() {
+        setup();
+        let tx = || {
+            Spi::get_one::<i64>("SELECT tx FROM improv.model_version")
+                .unwrap()
+                .unwrap()
+        };
+        let before = tx();
+        Spi::run("SELECT improv.set_policies('p', 'permit (principal, action, resource);')")
+            .unwrap();
+        assert_eq!(tx(), before + 1, "set");
+        Spi::run("SELECT improv.set_policies('p', NULL)").unwrap();
+        assert_eq!(tx(), before + 2, "clear");
     }
 
     /// [`super::names`] finds a name of several words, in any case, and not
