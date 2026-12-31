@@ -1,10 +1,8 @@
 //! Formulas printed as the symbolic DSL the parser reads (H1-17), so the
 //! status line and a formula edit show `Left = Budget - Spent` as it was
 //! typed, not the controlled English. [`formula`] gives `None` for a shape
-//! the grammar has no exact spelling for, and
-//! the TUI's `App::formula_text` shows only text that parses back to
-//! the same formula, else the English. The GUI prints the same way
-//! (`formula_dsl` in `crates/gui`).
+//! the grammar has no exact spelling for, and a front end shows only text
+//! that parses back to the same formula, else the English.
 
 use improv_core_model::functions::{self, FnDef, Over};
 use improv_core_model::{
