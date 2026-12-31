@@ -691,6 +691,21 @@ fn read_catalog(model_id: i64) -> Res<pm::Catalog> {
 #[pg_extern(security_invoker)]
 fn create_model(name: &str) -> Res<i64> {
     pm::validate_name("model", name)?;
+    // Not refused: a model over numbers and ASCII works in any encoding, and
+    // a database that has some must still restore.
+    // SAFETY: plain reads of the database's encoding, a static C string.
+    let (encoding, shown) = unsafe {
+        (
+            pg_sys::GetDatabaseEncoding(),
+            std::ffi::CStr::from_ptr(pg_sys::GetDatabaseEncodingName()).to_string_lossy(),
+        )
+    };
+    if encoding != pg_sys::pg_enc::PG_UTF8 as i32 {
+        warning!(
+            "this database's encoding is {shown}, not UTF8: a model that binds a text column \
+             holding a value that is not ASCII fails to load"
+        );
+    }
     // SAFETY: a plain read of the backend's current user.
     let owner = unsafe { pg_sys::GetUserId() };
     let id = Spi::get_one_with_args::<i64>(

@@ -625,6 +625,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   that the table was dropped and what to do, and the model can still change
   mode, lose the measure, and be dropped.
 
+- **pg_improv: an accented letter no longer stops sync in a `LATIN1` or
+  `SQL_ASCII` database.** One value that was not UTF-8, in any column of any
+  published table, made the shared slot unreadable, so every `logical` model
+  in the database stopped until the slot was dropped by hand. Now only a
+  model that binds the column with that value fails, and says so.
+  `improv.create_model` warns when the database is not `UTF8`.
+
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that

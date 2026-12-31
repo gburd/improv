@@ -251,6 +251,13 @@ transaction, 79 ms for 1,000 rows. Integer, text, `bool`, `numeric` and
 float, date and timestamp columns compare as their text, and no plain
 index helps.
 
+**The database's encoding should be `UTF8`.** Models read text as UTF-8.
+In a `LATIN1` or `SQL_ASCII` database a model works while its bound text
+columns hold ASCII only; one accented letter in a bound column fails that
+model's recompute (`datums converted to &str should be valid UTF-8`).
+Columns no measure or category binds may hold anything.
+`improv.create_model` warns in such a database.
+
 ## Functions written in Improv's language
 
 `LANGUAGE improv` lets any role write a SQL function as an Improv formula:

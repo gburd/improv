@@ -3,8 +3,12 @@
 //! `proto_version '1'`), and [`Stream`], which groups the decoded changes by
 //! source transaction.
 //!
-//! Integers are big-endian; strings are NUL-terminated and assumed UTF-8 (a
-//! `UTF8` server encoding); tuple values arrive in text form.
+//! Integers are big-endian; strings are NUL-terminated; tuple values arrive
+//! in text form. Both are in the database's encoding, and one slot carries
+//! every table: text that is not UTF-8 (a `LATIN1` or `SQL_ASCII` database)
+//! must not fail the message, or no model would sync until the slot went.
+//! A value becomes [`Datum::NotUtf8`], which stops only a model that binds
+//! it, and a name keeps its readable part (no bound name is like that).
 
 use std::collections::HashMap;
 
@@ -21,7 +25,7 @@ pub enum DecodeError {
     UnknownColumn(char),
     #[error("pgoutput: unexpected tuple marker {0:?}")]
     BadMarker(char),
-    #[error("pgoutput: string is not NUL-terminated UTF-8")]
+    #[error("pgoutput: string is not NUL-terminated")]
     BadString,
     #[error("pgoutput: change for relation {0} before its Relation message")]
     UnknownRelation(u32),
@@ -41,6 +45,8 @@ pub enum Datum {
     Unchanged,
     /// A value in text output form (`'t'`).
     Text(String),
+    /// A value whose text is not UTF-8.
+    NotUtf8,
 }
 
 /// A row: one [`Datum`] per column of its [`Relation`].
@@ -176,9 +182,9 @@ impl<'a> Reader<'a> {
             .iter()
             .position(|&c| c == 0)
             .ok_or(DecodeError::BadString)?;
-        let s = std::str::from_utf8(&self.0[..n]).map_err(|_| DecodeError::BadString)?;
+        let s = String::from_utf8_lossy(&self.0[..n]).into_owned();
         self.0 = &self.0[n + 1..];
-        Ok(s.to_string())
+        Ok(s)
     }
 
     fn marker(&mut self, ok: &[u8]) -> Result<u8> {
@@ -199,9 +205,10 @@ impl<'a> Reader<'a> {
                 b'u' => Datum::Unchanged,
                 b't' => {
                     let len = self.u32()? as usize;
-                    let bytes = self.take(len)?;
-                    let s = std::str::from_utf8(bytes).map_err(|_| DecodeError::BadString)?;
-                    Datum::Text(s.to_string())
+                    match std::str::from_utf8(self.take(len)?) {
+                        Ok(s) => Datum::Text(s.to_string()),
+                        Err(_) => Datum::NotUtf8,
+                    }
                 }
                 c => return Err(DecodeError::UnknownColumn(c as char)),
             });
@@ -407,6 +414,7 @@ mod tests {
                     b.extend_from_slice(&(v.len() as u32).to_be_bytes());
                     b.extend_from_slice(v.as_bytes());
                 }
+                Datum::NotUtf8 => b.extend_from_slice(b"t\0\0\0\x04caf\xE9"),
             }
         }
     }
@@ -642,13 +650,31 @@ mod tests {
         let mut b = insert(3, &[txt("a")]);
         b[8] = b'b'; // binary values are protocol 2+ with `binary`
         assert_eq!(decode(&b), Err(DecodeError::UnknownColumn('b')));
-        let mut b = insert(3, &[txt("a")]);
-        *b.last_mut().unwrap() = 0xFF;
-        assert_eq!(decode(&b), Err(DecodeError::BadString));
         let mut b = vec![b'D'];
         b.extend_from_slice(&3u32.to_be_bytes());
         b.push(b'N');
         assert_eq!(decode(&b), Err(DecodeError::BadMarker('N')));
+    }
+
+    /// In a LATIN1 or SQL_ASCII database a value, a column or a table may
+    /// be named in bytes that are not UTF-8: the message still decodes, and
+    /// so does the rest of the slot.
+    #[test]
+    fn text_that_is_not_utf8_does_not_fail_the_message() {
+        let row = [txt("a"), Datum::NotUtf8, txt("1")];
+        assert_eq!(
+            decode(&insert(3, &row)),
+            Ok(Message::Insert {
+                rel: 3,
+                new: row.to_vec()
+            })
+        );
+        let mut b = vec![b'R', 0, 0, 0, 3];
+        b.extend_from_slice(b"public\0t\0d\0\x01\0caf\xE9\0\0\0\0\x19\xFF\xFF\xFF\xFF");
+        match decode(&b) {
+            Ok(Message::Relation(r)) => assert_eq!(r.columns[0].name, "caf\u{FFFD}"),
+            m => panic!("{m:?}"),
+        }
     }
 
     #[test]

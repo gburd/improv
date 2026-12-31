@@ -769,6 +769,7 @@ fn dim_name(r: &Relation, col: &str, t: &Tuple) -> Result<Option<String>, Rebuil
         None => return Err(Rebuild("bound column missing")),
         Some(Datum::Null) => return Ok(None),
         Some(Datum::Unchanged) => return Err(Rebuild("unchanged TOAST value")),
+        Some(Datum::NotUtf8) => return Err(NOT_UTF8),
         Some(Datum::Text(s)) => s,
     };
     let oid = r
@@ -810,12 +811,16 @@ const FLOAT4: u32 = 700;
 const FLOAT8: u32 = 701;
 const NUMERIC: u32 = 1700;
 
+/// The rebuild this asks for fails on the same value, so the model says why.
+const NOT_UTF8: Rebuild = Rebuild("text that is not UTF-8 in a bound column");
+
 /// The text of tuple `t`'s value column (`None` = SQL NULL).
 fn text<'t>(r: &Relation, b: &Binding, t: &'t Tuple) -> Result<Option<&'t str>, Rebuild> {
     match r.get(t, &b.value_col) {
         None => Err(Rebuild("bound column missing")),
         Some(Datum::Null) => Ok(None),
         Some(Datum::Unchanged) => Err(Rebuild("unchanged TOAST value")),
+        Some(Datum::NotUtf8) => Err(NOT_UTF8),
         Some(Datum::Text(s)) => Ok(Some(s)),
     }
 }
@@ -1737,6 +1742,24 @@ mod tests {
         let mut t = full("Q2", "1");
         t[2] = Datum::Unchanged;
         assert_eq!(run(vec![ins(t)]), Err(Rebuild("unchanged TOAST value")));
+        // A value that is not UTF-8 stops only a model that binds it.
+        for bound in [0, 2] {
+            let mut t = full("Q2", "1");
+            t[bound] = Datum::NotUtf8;
+            assert_eq!(run(vec![ins(t)]), Err(NOT_UTF8));
+        }
+        let mut wide = rels(b'f', &[]);
+        let note = wide[&F].columns[0].clone();
+        wide.get_mut(&F)
+            .unwrap()
+            .columns
+            .push(crate::pgoutput::Column {
+                name: "note".into(),
+                ..note
+            });
+        let mut t = full("Q2", "1");
+        t.push(Datum::NotUtf8);
+        assert!(run_with(wide, None, vec![ins(t)]).is_ok());
         let mut no_price = rels(b'f', &[]);
         no_price.get_mut(&F).unwrap().columns[2].name = "cost".into();
         assert_eq!(
