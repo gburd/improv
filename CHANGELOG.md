@@ -42,7 +42,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   says so if the changes are lost.
 - **Android: importing a CSV over a formula is refused.** Export and Import
   share one text box, so exporting Revenue and tapping Import turned its
-  formula into fixed numbers, with no way back.
+  formula into fixed numbers, with no way back. An import that breaks a
+  formula reading the measure now changes nothing; it used to report an
+  error and blank every computed cell.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

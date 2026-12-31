@@ -894,15 +894,23 @@ impl ImprovMobileEngine {
             max_records: None,
         };
 
+        let mut imported = state.model.clone();
         let imported_count = improv_storage_csv::import_csv_from(
             std::io::Cursor::new(trimmed),
-            &mut state.model,
+            &mut imported,
             &spec,
         )
         .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
 
+        // An import that gives a measure other categories can break a formula
+        // that reads it. Then nothing is imported.
+        let previous = std::mem::replace(&mut state.model, imported);
+        if let Err(e) = state.rebuild_engine() {
+            state.model = previous;
+            let _ = state.rebuild_engine();
+            return Err(e);
+        }
         state.sync_axes_with_model();
-        state.rebuild_engine()?;
         state.save_full_model()?;
         Ok(imported_count as u32)
     }
@@ -2656,6 +2664,20 @@ mod tests {
         eng.save_unsaved().unwrap();
         drop(eng);
         assert_eq!(values(&db.open()), [111.0, 222.0, 1.0, 7.0]);
+    }
+
+    #[test]
+    fn an_import_that_breaks_a_formula_changes_nothing() {
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
+        eng.upsert_formula("Prior = PREV(Quantity, Time, 1, 0)".to_string())
+            .unwrap();
+        let before = eng.get_viewport_bytes(0, 100, 0, 10);
+        // Quantity by Product alone has no previous Time to read.
+        let csv = "Product,Quantity\nPixelBook,7\n".to_string();
+        eng.import_csv_text(csv, String::new()).unwrap_err();
+        assert_eq!(eng.get_viewport_bytes(0, 100, 0, 10), before);
+        eng.add_category_item("Time".to_string(), "Q5".to_string())
+            .unwrap();
     }
 
     #[test]
