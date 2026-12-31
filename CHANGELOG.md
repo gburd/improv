@@ -458,6 +458,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **DuckDB: `improv()` tells the planner how many rows it returns.** DuckDB
   assumed about one, so a join with a small table was built around the
   model's rows instead of the small table's.
+- **DuckDB: an error in the data names its line of the model.** A value that
+  could not be read (text where the source casts to a number) gave DuckDB's
+  message alone, with "Error code 1: Unknown error code" after it.  It now
+  begins with the model line and the name of the input or category.
 - **DuckDB: a way to let the file go.** After `LOAD improv` a database stays
   open until the process ends: a notebook that closes its file and connects
   to it again waits forever, and a copy of the database file alone misses

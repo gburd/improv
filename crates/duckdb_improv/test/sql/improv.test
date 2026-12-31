@@ -289,6 +289,20 @@ Q = 1');
 ----
 improv: source must not be NULL
 
+# A value that cannot be read names the line that reads it.
+statement error
+SELECT * FROM improv('SELECT k::INTEGER AS k FROM (VALUES (''1''), (''abc'')) t(k)', 'category K = k
+W = 1');
+----
+improv: model line 1: K: Conversion Error: Could not convert string 'abc' to INT32
+
+statement error
+SELECT * FROM improv('SELECT 1 AS k, v::INTEGER AS v FROM (VALUES (''abc'')) t(v)', 'category K = k
+input V = v
+W = V');
+----
+improv: model line 2: V: Conversion Error: Could not convert string 'abc' to INT32
+
 # --- the source is read as the caller's session would -------------------------------
 
 # The caller's schema, after another session's was used on the same pooled

@@ -501,25 +501,33 @@ fn evaluate(
     let columns =
         describe(&c, source).map_err(|e| format!("improv: cannot read source {source:?}: {e}"))?;
     let bound = dm::bind(&spec, &columns)?;
+    let at = |line: usize, name: &str, e: BoxErr| dm::Error::Line {
+        line,
+        message: format!("{name}: {e}"),
+    };
     let items = bound
         .dims
         .iter()
-        .map(|d| {
+        .zip(&spec.categories)
+        .map(|(d, cat)| {
             query(&c, &dm::items_sql(source, d), |r| {
                 Ok(text_at(r, 0)?.unwrap_or_default())
             })
+            .map_err(|e| at(cat.line, &cat.name, e))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let ndims = bound.dims.len();
     let mut facts = Vec::with_capacity(bound.inputs.len());
     for (i, (_, vt)) in bound.inputs.iter().enumerate() {
         let sql = dm::input_sql(source, &spec, &bound, i)?;
-        facts.push(query(&c, &sql, |r| {
+        let rows = query(&c, &sql, |r| {
             let dims = (0..ndims)
                 .map(|d| text_at(r, d))
                 .collect::<Result<_, _>>()?;
             Ok((dims, value_at(r, ndims, *vt)?))
-        })?);
+        });
+        let input = &spec.inputs[i];
+        facts.push(rows.map_err(|e| at(input.line, &input.name, e))?);
     }
     drop(c);
     drop(lease);
