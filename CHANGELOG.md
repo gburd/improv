@@ -623,6 +623,15 @@ this project follows [Semantic Versioning](https://semver.org/).
   the server keeps at most 512 connections open, 384 from one address (a
   reverse proxy counts as one); and static files are sent as they are read.
   See [Limits](docs/src/server.md#limits).
+- **A web page can no longer reach an improv-server that has no tokens.** A
+  page could point its own domain at 127.0.0.1 (DNS rebinding) and then read
+  and change the model through its visitor's browser.  Without tokens the
+  server now answers only as `localhost` or an IP address, and refuses any
+  other name in `Host` with 403.  **If you reach a server without tokens by a
+  host name (`IMPROV_ALLOW_OPEN=1`, a container's service name, Caddy in
+  front), use its address, have the proxy send that as `Host`, or give the
+  server a token.**  A server with `--tls-cert` is not affected.  See
+  [Without tokens](docs/src/server.md#without-tokens).
 
 ## [0.15.0] - 2026-11-23
 

@@ -320,6 +320,8 @@ fn env_num<T: std::str::FromStr>(
 pub struct AppState {
     db_path: String,
     auth: Auth,
+    /// Every connection is TLS (`--tls-cert`).
+    tls: bool,
     /// `None` when the scheduler is disabled (the default; `IMPROV_SCHEDULER=1` enables).
     scheduler_status: Option<SharedStatus>,
     /// Held across every load-modify-save of the store (API writes and the
@@ -450,6 +452,7 @@ impl AppState {
             }),
             db_path,
             auth,
+            tls: false,
             scheduler_status,
             write_lock: tokio::sync::Mutex::new(()),
 
@@ -571,6 +574,7 @@ async fn main() {
         }))
     });
     let mut state = AppState::new(db_path, auth, scheduler_status.clone());
+    state.tls = tls.is_some();
     if let Err(e) = state
         .configure(&get)
         .and_then(|()| static_dir.map_or(Ok(()), |d| state.serve_static(&d)))
@@ -1134,7 +1138,8 @@ async fn audit(State(state): State<Arc<AppState>>, mut req: Request, next: Next)
 /// gets 401; a read token on a write route 403. The caller (the token's name,
 /// or `anonymous` in open mode) is passed on as a [`Caller`] extension and
 /// is rate limited; a request without a valid token is limited by client
-/// address. The secret is never logged.
+/// address. The secret is never logged. In open mode the caller must have
+/// come by an address a web page cannot forge ([`rebindable`]), else 403.
 async fn require_token(
     State((state, scope)): State<(Arc<AppState>, Scope)>,
     mut req: Request,
@@ -1179,6 +1184,14 @@ async fn require_token(
         let retry = [(header::RETRY_AFTER, secs.to_string())];
         return (StatusCode::TOO_MANY_REQUESTS, retry, body).into_response();
     }
+    if let (Auth::Disabled, false, Some(host)) = (&state.auth, state.tls, rebindable(&req)) {
+        return ApiError::Forbidden(format!(
+            "this server has no access tokens, so it answers only as localhost or an IP \
+             address, not as {host}: use one of those (a proxy in front must send it as \
+             Host), or give the server a token"
+        ))
+        .into_response();
+    }
     let caller = match caller {
         Ok(c) => c,
         Err(msg) => {
@@ -1192,6 +1205,28 @@ async fn require_token(
     }
     req.extensions_mut().insert(caller);
     next.run(req).await
+}
+
+/// The name a request was addressed to, when it is one a web site could have
+/// pointed at this server (DNS rebinding). The browser then takes the
+/// site's page and the server for one origin, and lets the page read and
+/// write the model of an open server through its visitor. No site can do
+/// that with `localhost` or an IP address, nor, over TLS, with a name the
+/// server's certificate does not carry. A browser always sends `Host`, so a
+/// request without one is not a page's.
+fn rebindable(req: &Request) -> Option<&str> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let host = req.headers().get(header::HOST)?.to_str().unwrap_or("?");
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let v6 = name.strip_prefix('[').and_then(|n| n.strip_suffix(']'));
+    let safe = v6.is_some_and(|n| n.parse::<Ipv6Addr>().is_ok())
+        || name.parse::<Ipv4Addr>().is_ok()
+        || name.eq_ignore_ascii_case("localhost")
+        || name.to_ascii_lowercase().ends_with(".localhost");
+    (!safe).then_some(host)
 }
 
 /// The token whose secret is `presented`. Constant-time (S15): every token is
@@ -3067,6 +3102,67 @@ pub(crate) mod tests {
         assert!(find_token(&toks, "b").is_none());
     }
 
+    /// Without tokens a page on another site must not reach the model by
+    /// pointing its own name at this server. An address or `localhost`
+    /// still does, as do any name with a token or over TLS.
+    #[tokio::test]
+    async fn an_open_server_answers_only_to_its_own_address() {
+        let ask = |app: &Router, method: &str, uri: &str, host: &str| {
+            let mut r = Request::builder().method(method).uri(uri);
+            if !host.is_empty() {
+                r = r.header("host", host);
+            }
+            let r = r
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer s3cret")
+                .body(Body::from(r#"{"name":"Owned"}"#));
+            app.clone().oneshot(r.unwrap())
+        };
+        let (open, path) = seeded_app();
+        for evil in [
+            "evil.example",
+            "evil.example:3000",
+            "127.0.0.1.evil.example:3000",
+            "localhost.evil.example",
+            "notlocalhost",
+            "[::1].evil.example",
+        ] {
+            let r = ask(&open, "GET", "/v1/structure", evil).await.unwrap();
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "{evil}");
+            let e = body_json(r).await["error"].as_str().unwrap().to_owned();
+            assert!(e.contains(evil) && e.contains("token"), "{e}");
+            let r = ask(&open, "PUT", "/items/20", evil).await.unwrap();
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "{evil}");
+        }
+        let m = Store::open(path.to_str().unwrap()).unwrap().load_model();
+        assert_eq!(m.unwrap().items[&ItemId(20)].name.0, "WidgetA");
+        for own in [
+            "localhost:3000",
+            "LocalHost",
+            "improv.localhost:3000",
+            "127.0.0.1:3000",
+            "[::1]:3000",
+            "192.0.2.7",
+            "",
+        ] {
+            let r = ask(&open, "GET", "/v1/structure", own).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "{own}");
+        }
+        // Nothing about the model there: a probe may use any name.
+        let r = ask(&open, "GET", "/health", "evil.example").await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let (tokens, _p) = app_with(|_| ());
+        let (tls, _q) = app_with(|s| {
+            s.auth = Auth::Disabled;
+            s.tls = true;
+        });
+        for app in [tokens, tls] {
+            let r = ask(&app, "GET", "/v1/structure", "improv.example.com");
+            assert_eq!(r.await.unwrap().status(), StatusCode::OK);
+        }
+    }
+
     /// Address x auth x TLS x the two opt-ins: who may listen where.
     #[test]
     fn startup_check_refuses_open_and_plain_tokens_off_loopback() {
@@ -3746,7 +3842,7 @@ pub(crate) mod tests {
         let mut codes = Vec::new();
         for _ in 0..2 {
             let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
-            let req = b"GET /v1/measures HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+            let req = b"GET /v1/measures HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
             c.write_all(req).await.unwrap();
             let mut buf = String::new();
             c.read_to_string(&mut buf).await.unwrap();

@@ -50,7 +50,9 @@ storage, and sends it as `Authorization: Bearer`. Nothing rides on a
 cookie, so another site cannot make your browser act for you (CSRF). A
 reload asks for the token again. A read-only token
 (`IMPROV_API_TOKENS_RO`) shows the model and refuses edits. A server in
-open mode (no tokens, loopback only) logs in at once.
+open mode (no tokens, loopback only) logs in at once; open it as
+`localhost` or by its IP address, since [it refuses any other
+name](./server.md#without-tokens).
 
 ![The Improv - Log In panel: a masked access token half typed, the Log In button, and the line "This server needs an access token."](./img/web-login.png)
 

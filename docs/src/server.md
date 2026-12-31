@@ -106,7 +106,7 @@ never logged; the audit log and the rate limiter use the token's name.
 | `IMPROV_API_TOKENS` | Write tokens, comma-separated, named `IMPROV_API_TOKENS#1`, `#2`, … |
 | `IMPROV_API_TOKENS_RO` | Read tokens, comma-separated, named `IMPROV_API_TOKENS_RO#1`, … |
 | `IMPROV_API_TOKEN_FILE` | A file of tokens, so secrets stay out of the environment (below). |
-| `IMPROV_ALLOW_OPEN=1` | Allow open mode (no tokens) on a non-loopback address. Without it the server refuses to start. |
+| `IMPROV_ALLOW_OPEN=1` | Allow open mode ([no tokens](#without-tokens)) on a non-loopback address. Without it the server refuses to start. |
 | `IMPROV_ALLOW_PLAIN=1` | Allow tokens over plain HTTP on a non-loopback address, without `--tls-cert` ([TLS](#tls)). Without it the server refuses to start. |
 
 The token file has one `name:scope:secret` per line, `scope` being `read`
@@ -124,8 +124,24 @@ tokens share a name or a secret, and warns if the file is readable by other
 users. All the sources combine. Generate secrets with
 `openssl rand -hex 32`.
 
+### Without tokens
+
 In open mode (no tokens) every caller has write access and the audit log
-names it `anonymous`.
+names it `anonymous`.  The server then answers its API only when it is
+addressed as `localhost` (or a name under it) or by an IP address, any one:
+`http://127.0.0.1:3000`, `http://192.168.1.5:3000`.  A request with another
+name in its `Host` header gets **403**.  Otherwise a web page you visit
+could point its own domain at your machine (DNS rebinding), and your browser
+would let it read and change the model.  `/health`, `/openapi.json` and
+`--static` files are not affected.
+
+To reach a server under a name, give it a token.  A server with a
+certificate (`--tls-cert`) answers to every name without one too, since a
+browser refuses a name the certificate does not carry.  A reverse proxy in
+front of an open server must send the address it connects to as `Host`:
+nginx does by default; in Caddy, add
+`header_up Host {upstream_hostport}` to the `reverse_proxy` block.  Such a
+proxy lets anyone who reaches it write, so let it do the authentication.
 
 ## Access policies
 
