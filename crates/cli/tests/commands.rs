@@ -2222,3 +2222,28 @@ fn stream_saves_before_a_broken_formula_ends_it() {
     stdout_has(&err, "error: another program changed the model: ");
     assert_eq!(stored(&db, 100, &[(2, 20)]), Some(12.0));
 }
+
+/// `add-derived` and `define` with another measure's id used to replace
+/// that measure: its name went, and its cells were orphaned.
+#[test]
+fn a_formula_may_not_take_another_measures_id() {
+    let (_dir, db) = model("taken-id");
+    let before = load(&db);
+    fails_with(
+        &["add-derived", &db, "101", "Total", "Price * 2"],
+        "measure id 101 is in use by Quantity",
+    );
+    fails_with(
+        &["define", &db, "100", "Total = Quantity * 2"],
+        "measure id 100 is in use by Price",
+    );
+    ok(&["register-ext", &db, "dbl", "1", "result = args[0] * 2"]);
+    fails_with(
+        &["define", &db, "100", "D = CALL(dbl, Quantity)"],
+        "measure id 100 is in use by Price",
+    );
+    assert_eq!(load(&db).measures, before.measures);
+    // Its own id and name: a new formula for it.
+    ok(&["define", &db, "102", "Revenue = Price * Quantity * 2"]);
+    stdout_has(&ok(&["eval", &db, "102"]), "= 140");
+}

@@ -261,6 +261,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **`improv stream` and `improv scenario` refuse a computed measure's
   cell**, as `improv set` does. They took the value, reported success, and
   stored it where the formula hides it.
+- **`improv add-derived` and `define` refuse another measure's id.** They
+  replaced that measure without a word: its name was gone, its cells were
+  orphaned, and formulas that read it read the new one. Giving a measure a
+  new formula, by its own id and name, works as before.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

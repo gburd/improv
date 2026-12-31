@@ -379,9 +379,15 @@ fn check_new(model: &Model, what: &str, id: u32, taken: bool, name: &str) -> Res
     Ok(())
 }
 
-/// Refuse a derived measure named like another measure or a category (its
-/// own id keeps its name: a redefine).
-fn check_name_free(model: &Model, id: MeasureId, name: &str) -> Result<(), String> {
+/// Refuse a derived measure that would replace another one, or be named like
+/// one or like a category. Its own id and name is a redefine.
+fn check_definable(model: &Model, id: MeasureId, name: &str) -> Result<(), String> {
+    if let Some(m) = model.measures.get(&id).filter(|m| m.name.0 != name) {
+        return Err(format!(
+            "measure id {} is in use by {}; pick another id",
+            id.0, m.name.0
+        ));
+    }
     if let Some(m) = model.measure_by_name(name).filter(|m| m.id != id) {
         return Err(format!("the name {name:?} is taken by measure {}", m.id.0));
     }
@@ -495,7 +501,7 @@ fn cmd_add_derived(db: &str, id: u32, name: &str, formula_text: &str) -> Result<
 
     let mut store = open(db)?;
     let mut model = store.load_model().map_err(|e| e.to_string())?;
-    check_name_free(&model, id, name)?;
+    check_definable(&model, id, name)?;
 
     // Parse the RHS expression, resolving measure/category names against the model.
     let formula_text = improv_core_model::Locale::from_env().canonicalize(formula_text);
@@ -547,7 +553,7 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
     let parse_model = model.with_provisional(id, &target);
     match parser::parse_definition(&parse_model, &text).map_err(|e| e.to_string())? {
         Definition::Formula(ft) => {
-            check_name_free(&model, id, &ft.target.0)?;
+            check_definable(&model, id, &ft.target.0)?;
             let (value_type, cats) =
                 improv_engine::compiler::derived_shape(&model, id, &ft.target.0, &ft.formula)
                     .map_err(|e| e.to_string())?;
@@ -563,6 +569,7 @@ fn cmd_define(db: &str, id: u32, text: &str, refresh_policy: RefreshPolicy) -> R
             println!("defined derived measure {} '{}'", id.0, ft.target.0);
         }
         Definition::Call { target, func, args } => {
+            check_definable(&model, id, &target.0)?;
             if !model.external_fns.contains_key(&func) {
                 return Err(format!("external function '{func}' is not registered"));
             }
