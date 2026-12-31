@@ -156,7 +156,7 @@ val buildRustDebug by tasks.registering(Exec::class) {
     "-t", "x86_64",
     "--platform", "31",
     "-o", layout.buildDirectory.dir("rustJniLibs/debug").get().asFile.absolutePath,
-    "build", "-p", "improv_android_ffi"
+    "build", "--locked", "-p", "improv_android_ffi"
   )
 }
 
@@ -169,7 +169,7 @@ val buildRustRelease by tasks.registering(Exec::class) {
     "-t", "x86_64",
     "--platform", "31",
     "-o", layout.buildDirectory.dir("rustJniLibs/release").get().asFile.absolutePath,
-    "build", "--release", "-p", "improv_android_ffi"
+    "build", "--locked", "--release", "-p", "improv_android_ffi"
   )
 }
 
