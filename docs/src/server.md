@@ -353,10 +353,10 @@ The directory must be writable by uid 10001, and the certificate and key
 readable by it. Build the image yourself with `podman build -f
 Containerfile .` from the repository.
 
-The server stops on SIGTERM or Ctrl-C, at once: `docker stop`, `systemctl
-stop` and a terminal's Ctrl-C need no kill timeout. A request still running
-is cut off; a write in it is one store transaction, so it is saved whole or
-not at all.
+The server stops on SIGTERM or Ctrl-C with exit status 0, within three
+seconds: `docker stop`, `systemctl stop` and a terminal's Ctrl-C need no
+kill timeout. A request still running after that is cut off; a write in it
+is one store transaction, so it is saved whole or not at all.
 
 ### TLS
 

@@ -214,6 +214,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_IN_FLIGHT: usize = 64;
 /// Default deadline for a client to finish sending request headers (S10).
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a stopping server waits for store work and calculations that
+/// are under way.
+const STOP_WAIT: Duration = Duration::from_secs(3);
 /// What one connection may buffer: a request's headers, or the part of a
 /// response its client has not taken yet (hyper's default is 408 KiB).
 const MAX_CONN_BUFFER: usize = 64 << 10;
@@ -510,8 +513,20 @@ impl AppState {
 // its parts (`Auth::from_lookup`, `configure`, `startup_check`, `serve`,
 // `app`) are tested.
 #[cfg_attr(coverage_nightly, coverage(off))]
-#[tokio::main]
-async fn main() {
+fn main() {
+    let rt = tokio::runtime::Runtime::new().expect("start the async runtime");
+    let stores = rt.block_on(run());
+    // Work on blocking threads cannot be cancelled: give it a moment.
+    rt.shutdown_timeout(STOP_WAIT);
+    // Closed out here, since a Postgres client panics when it is dropped
+    // inside the runtime.
+    drop(stores);
+}
+
+/// Serve until told to stop. Returns what holds the stores open, for
+/// [`main`] to drop.
+#[cfg_attr(coverage_nightly, coverage(off))]
+async fn run() -> (Arc<AppState>, Option<Store>) {
     // The model (default improv.db), and the address: an argument, else
     // IMPROV_ADDR, else 127.0.0.1:3000.
     let args::Cli {
@@ -555,7 +570,7 @@ async fn main() {
 
     // A DuckDB file has one writing program: take it before serving, and
     // keep this handle (so the file's instance and its lock) while serving.
-    let _hold = hold_duckdb(&db_path).unwrap_or_else(|e| {
+    let hold = hold_duckdb(&db_path).unwrap_or_else(|e| {
         eprintln!("improv-server: {e}");
         std::process::exit(2);
     });
@@ -619,13 +634,14 @@ async fn main() {
     let stop = shutdown_signal();
     let scheme = if tls.is_some() { " (TLS)" } else { "" };
     eprintln!("improv-server listening on {addr}{scheme}");
-    // SIGTERM (docker stop, systemd) and Ctrl-C end the server at once. A
-    // request in flight is cut off; its save is one store transaction, so
-    // it lands whole or not at all.
+    // SIGTERM (docker stop, systemd) and Ctrl-C end the server. A request
+    // in flight is cut off, after STOP_WAIT at the latest; its save is one
+    // store transaction, so it lands whole or not at all.
     tokio::select! {
-        () = serve(listener, app(state), limits, tls) => {}
+        () = serve(listener, app(state.clone()), limits, tls) => {}
         () = stop => eprintln!("improv-server: shutting down"),
     }
+    (state, hold)
 }
 
 /// For a `duckdb:` model, open it and return the handle: while any handle

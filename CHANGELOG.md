@@ -565,6 +565,13 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **A batch of edits reads the access policies once on improv-server**, not
   once for each edit: on a Postgres model a 10,000-cell batch made 20,000
   round trips for it.
+- **improv-server stops cleanly when it serves a Postgres model.** On SIGTERM
+  or Ctrl-C it aborted with "Cannot start a runtime from within a runtime"
+  (exit status 134, sometimes a core file), so every `docker stop` and
+  `systemctl stop` was reported as a crash; no data was lost.  With any
+  store, a request that was stuck (behind another program's database lock,
+  say) also kept the server from stopping at all.  It now exits with status
+  0, within three seconds.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
