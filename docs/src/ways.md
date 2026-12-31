@@ -183,13 +183,8 @@ Revenue Time=Q1, Product=Widget = 120
 
 (Price 15 × the stored Quantity 100, then 15 × the new 8.)
 
-A bad line is reported on stderr and skipped. The edits are saved about
-once a second while the feed runs, and when it ends: at end of input, on
-Ctrl-C (how the `tail -F` above ends), or when the consumer stops reading.
-Another program may save the model meanwhile: its changes are kept, and
-the feed's edits are made again over them. A value the store refuses, such
-as one a bound table's constraint does not allow, is reported with its
-line and costs only that line.
+A bad line is reported on stderr and skipped. At end of input the final
+state is saved to the model.
 
 ## In Postgres (`pg_improv`)
 
