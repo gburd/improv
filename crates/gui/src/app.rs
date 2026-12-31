@@ -18,9 +18,8 @@ use std::ops::RangeInclusive;
 use std::sync::{mpsc, Arc};
 
 use improv_core_model::{
-    parser, BinaryOp, CanvasRect, CategoryId, Expr, Filter, FuncId, ItemId, MatrixPlacement,
-    Measure, MeasureId, MeasureKind, Model, Name, NumberFormat, ParseError, UnaryOp, Value,
-    ValueType, View, ViewId,
+    parser, CanvasRect, CategoryId, Expr, Filter, ItemId, MatrixPlacement, Measure, MeasureId,
+    MeasureKind, Model, Name, NumberFormat, ParseError, Value, ValueType, View, ViewId,
 };
 use improv_engine::session::{Engine, Snapshot};
 use improv_engine::{encode_coord, CellValue, CoordKey};
@@ -3064,7 +3063,7 @@ impl ImprovApp {
     /// Since plan Step 4b the printer quotes awkward names (`'Unit Price'`), so
     /// a CSV-imported measure name is no longer a reason to go read-only; what
     /// remains unspellable is a formula *shape* the v1 grammar has no form for
-    /// (see [`formula_dsl`]) whose controlled-English rendering also fails to
+    /// (see [`improv_client::dsl::formula`]) whose controlled-English rendering also fails to
     /// round-trip. The bar renders that read-only instead of inviting a commit
     /// of text that no parser accepts.
     ///
@@ -3078,7 +3077,7 @@ impl ImprovApp {
         else {
             return None;
         };
-        let dsl = formula_dsl(&self.model, f).map(|d| self.locale.localize(&d));
+        let dsl = improv_client::dsl::formula(&self.model, f).map(|d| self.locale.localize(&d));
         let cnl = describe_formula(&NlContext::new(&self.model), f);
         dsl.into_iter()
             .chain(std::iter::once(cnl))
@@ -4648,7 +4647,7 @@ fn build_engine(model: &Model) -> (Option<Engine>, Snapshot) {
 /// * **The formula is never moved or re-encoded.** A disabled measure stays
 ///   `MeasureKind::Derived(f)`, so its formula persists through the store's
 ///   existing `:measure/formula` attribute, and re-enabling is exact. Stashing
-///   it as *text* instead would have to survive [`formula_dsl`] returning
+///   it as *text* instead would have to survive [`improv_client::dsl::formula`] returning
 ///   `None` for shapes the v1 grammar cannot spell — those formulas would be
 ///   destroyed by a disable/enable cycle.
 /// * **One bit, on the measure it describes.** The marker rides
@@ -4930,355 +4929,6 @@ fn try_build_engine(model: &Model) -> Result<(Option<Engine>, Snapshot), String>
     }
     let (e, snap) = Engine::new(&model, &derived).map_err(|e| e.to_string())?;
     Ok((Some(e), snap))
-}
-
-/// Render `formula` as symbolic-DSL source text that `parser::parse_expr` parses
-/// back to the *identical* AST, or `None` when the v1 grammar has no exact
-/// spelling for the shape (a bare ref carrying `over`/`except`, a
-/// multi-category `OVER`, an empty measure/category name, an
-/// enum/error/negative/non-finite literal, an unknown function id). Callers fall
-/// back to the controlled-English description for those, which
-/// `commit_formula` also accepts.
-///
-/// Awkward *names* are no longer a refusal reason: [`ident`] quotes them
-/// (`'Unit Price'`, `'Price/Unit'`, `'Over'`) per plan Step 4b.
-fn formula_dsl(model: &Model, formula: &improv_core_model::Formula) -> Option<String> {
-    expr_dsl(model, &formula.expr)
-}
-
-/// Binding tightness, mirroring `parser`'s grammar levels (higher binds
-/// tighter). Used to emit exactly the parentheses needed to round-trip.
-fn prec(e: &Expr) -> u8 {
-    match e {
-        Expr::BinaryOp(op, _, _) => match op {
-            BinaryOp::Or => 1,
-            BinaryOp::And => 2,
-            BinaryOp::Eq
-            | BinaryOp::Ne
-            | BinaryOp::Lt
-            | BinaryOp::Le
-            | BinaryOp::Gt
-            | BinaryOp::Ge => 4,
-            BinaryOp::Concat => 5,
-            BinaryOp::Add | BinaryOp::Sub => 6,
-            BinaryOp::Mul | BinaryOp::Div => 7,
-            BinaryOp::Pow => 9,
-        },
-        // NOT sits between AND and the comparisons; unary minus between
-        // `* /` and `^` (so `-2^2` is `-(2^2)`).
-        Expr::UnaryOp(UnaryOp::Not, _) => 3,
-        Expr::UnaryOp(UnaryOp::Neg, _) => 8,
-        _ => 10,
-    }
-}
-
-/// `expr_dsl`, parenthesized when `e` binds more loosely than its context.
-fn child_dsl(model: &Model, e: &Expr, min_prec: u8) -> Option<String> {
-    let s = expr_dsl(model, e)?;
-    Some(if prec(e) < min_prec {
-        format!("({s})")
-    } else {
-        s
-    })
-}
-
-fn expr_dsl(model: &Model, e: &Expr) -> Option<String> {
-    // 1.4 MiB at depth 256 in a debug build: past Windows' 1 MiB main thread.
-    improv_core_model::grow_stack(|| expr_dsl_here(model, e))
-}
-
-fn expr_dsl_here(model: &Model, e: &Expr) -> Option<String> {
-    match e {
-        Expr::Literal(v) => literal_dsl(v),
-        // A fold's LAMBDA parameters (see `call_dsl`).
-        Expr::Ref(id, _) if improv_core_model::functions::lambda_slot_of(*id).is_some() => {
-            let (k, i) = improv_core_model::functions::lambda_slot_of(*id)?;
-            Some(format!("{}{k}", if i == 0 { "acc" } else { "val" }))
-        }
-        Expr::Ref(id, spec) => {
-            // `over`/`except` have no bare-ref spelling: `OVER` exists only
-            // inside an aggregation (handled below) and `except` not at all.
-            if !spec.over.is_empty() || !spec.except.is_empty() {
-                return None;
-            }
-            ref_dsl(model, *id, &spec.by)
-        }
-        Expr::UnaryOp(op, inner) => {
-            // NOT takes a NotExpr (a comparison or looser-binding NOT); unary
-            // minus takes a Primary.
-            let s = child_dsl(model, inner, prec(e))?;
-            Some(match op {
-                UnaryOp::Neg => format!("-{s}"),
-                UnaryOp::Not => format!("NOT {s}"),
-            })
-        }
-        Expr::BinaryOp(op, l, r) => {
-            let p = prec(e);
-            let sym = match op {
-                BinaryOp::Add => "+",
-                BinaryOp::Sub => "-",
-                BinaryOp::Mul => "*",
-                BinaryOp::Div => "/",
-                BinaryOp::And => "AND",
-                BinaryOp::Or => "OR",
-                BinaryOp::Eq => "==",
-                BinaryOp::Ne => "<>",
-                BinaryOp::Lt => "<",
-                BinaryOp::Le => "<=",
-                BinaryOp::Gt => ">",
-                BinaryOp::Ge => ">=",
-                BinaryOp::Pow => "^",
-                BinaryOp::Concat => "&",
-            };
-            // Left-associative levels keep a same-level LEFT child bare and
-            // parenthesize a same-level RIGHT child; comparisons are
-            // non-associative, so a same-level child needs parens on either
-            // side (`a < b < c` does not parse).
-            // `^` is right-associative: its base must bind tighter than `^`
-            // (a Postfix), its exponent may be any Unary.
-            let (lmin, rmin) = match op {
-                BinaryOp::Pow => (p + 1, 8),
-                _ if p == 4 => (5, 5),
-                _ => (p, p + 1),
-            };
-            Some(format!(
-                "{} {sym} {}",
-                child_dsl(model, l, lmin)?,
-                child_dsl(model, r, rmin)?
-            ))
-        }
-        Expr::Call(func, args) => call_dsl(model, *func, args),
-        Expr::Category(c) => ident(category_name(model, *c)?),
-    }
-}
-
-fn call_dsl(model: &Model, func: FuncId, args: &[Expr]) -> Option<String> {
-    // A named LAMBDA prints as its name and its arguments (a category
-    // parameter's argument is an `Expr::Category`, printed as its name).
-    if let Some(l) =
-        improv_core_model::functions::named_lambda_of(func).and_then(|id| model.lambdas.get(&id))
-    {
-        let parts: Option<Vec<String>> = args.iter().map(|a| expr_dsl(model, a)).collect();
-        return Some(format!("{}({})", ident(&l.name.0)?, parts?.join(", ")));
-    }
-    let name = func_name(func)?;
-    // SCAN/REDUCE(init, x OVER T, body): the body's placeholders print as
-    // the LAMBDA's parameters.
-    if name == "SCAN" || name == "REDUCE" {
-        let [init, Expr::Ref(x, spec), body] = args else {
-            return None;
-        };
-        let [cat] = spec.over.as_slice() else {
-            return None;
-        };
-        return Some(format!(
-            "{name}({}, {} OVER {}, LAMBDA(acc0, val0, {}))",
-            expr_dsl(model, init)?,
-            ref_dsl(model, *x, &spec.by)?,
-            ident(category_name(model, *cat)?)?,
-            expr_dsl(model, body)?
-        ));
-    }
-    // FIXPOINT(init, body, [max_iter], [tolerance]): r is placeholder (0, 0),
-    // printed as the LAMBDA's parameter.
-    if name == "FIXPOINT" {
-        let (init, body, opts) = match args {
-            [i, b, o @ ..] => (i, b, o),
-            _ => return None,
-        };
-        let mut parts = vec![
-            expr_dsl(model, init)?,
-            format!("LAMBDA(acc0, {})", expr_dsl(model, body)?),
-        ];
-        for o in opts {
-            parts.push(expr_dsl(model, o)?);
-        }
-        return Some(format!("FIXPOINT({})", parts.join(", ")));
-    }
-    // Aggregation: `FUNC(MeasureRef OVER Category)` is the ONLY spelling the v1
-    // grammar has for an aggregating func id, and `parse_aggregation` demands
-    // it (a ref arg, exactly one OVER category, no `except`). Anything else
-    // must NOT fall through to the generic call printer: `SUM(Quantity)` and
-    // `SUM(Price * Quantity)` are rejected by `parse_expr`. Return `None` so
-    // the caller falls back to the controlled-English description.
-    if is_aggregation(func) {
-        return aggregation_dsl(model, func, name, args);
-    }
-    let rendered: Option<Vec<String>> = args.iter().map(|a| expr_dsl(model, a)).collect();
-    Some(format!("{name}({})", rendered?.join(", ")))
-}
-
-/// `AGG(args…)` with its `OVER` clause after the first reduced argument (the
-/// parser accepts it after any), the window or `WHERE` there too. `None`
-/// when the shape has no spelling (a reduced argument that is not a plain
-/// reference, reduced arguments with different `OVER` lists, `EXCEPT`).
-fn aggregation_dsl(model: &Model, func: FuncId, name: &str, args: &[Expr]) -> Option<String> {
-    let def = improv_core_model::functions::by_id(func)?;
-    let mut pred = None;
-    let mut window = None;
-    let mut into = None;
-    let mut rest = Vec::new();
-    for a in args {
-        match a {
-            Expr::Call(id, k) if *id == improv_core_model::functions::INTO => into = Some(k),
-            Expr::Call(id, p) if *id == improv_core_model::functions::WHERE => pred = p.first(),
-            Expr::Call(id, b) if *id == improv_core_model::functions::WINDOW => window = Some(b),
-            other => rest.push(other),
-        }
-    }
-    let mut over: Option<&Vec<CategoryId>> = None;
-    let mut parts = Vec::new();
-    // OVER follows the first reduced argument, except for Over::Leading,
-    // where it must follow the last leading measure (the parser reduces the
-    // references before it).
-    let over_at = match def.over {
-        improv_core_model::functions::Over::Leading(_) => {
-            (0..rest.len()).rev().find(|i| def.reduced(*i, rest[*i]))
-        }
-        _ => (0..rest.len()).find(|i| def.reduced(*i, rest[*i])),
-    };
-    for (i, a) in rest.iter().enumerate() {
-        if !def.reduced(i, a) {
-            parts.push(expr_dsl(model, a)?);
-            continue;
-        }
-        let Expr::Ref(id, spec) = a else {
-            return None;
-        };
-        if !spec.except.is_empty() || spec.over.is_empty() {
-            return None;
-        }
-        let mut part = ref_dsl(model, *id, &spec.by)?;
-        if over.is_some_and(|o| *o != spec.over) {
-            return None;
-        }
-        if Some(i) == over_at {
-            let cats: Option<Vec<String>> = spec
-                .over
-                .iter()
-                .map(|c| ident(category_name(model, *c)?))
-                .collect();
-            part.push_str(" OVER ");
-            part.push_str(&cats?.join(", "));
-            if let Some(b) = window {
-                if spec.over.len() != 1 || b.len() != 2 {
-                    return None;
-                }
-                part.push_str(&format!("[{}..{}]", bound_dsl(&b[0])?, bound_dsl(&b[1])?));
-            }
-            if let Some(p) = pred {
-                part.push_str(" WHERE ");
-                part.push_str(&expr_dsl(model, p)?);
-            }
-        }
-        over = Some(&spec.over);
-        parts.push(part);
-    }
-    over?;
-    if let Some(ks) = into {
-        let names: Option<Vec<String>> = ks.iter().map(|k| expr_dsl(model, k)).collect();
-        let last = parts.last_mut()?;
-        last.push_str(" INTO ");
-        last.push_str(&names?.join(", "));
-    }
-    Some(format!("{name}({})", parts.join(", ")))
-}
-
-/// A window bound literal as written: `FIRST`, `LAST`, `THIS`, `THIS-2`.
-fn bound_dsl(e: &Expr) -> Option<String> {
-    match e {
-        Expr::Literal(Value::Text(t)) if t == "FIRST" || t == "LAST" => Some(t.clone()),
-        Expr::Literal(Value::Number(n)) if *n == 0.0 => Some("THIS".into()),
-        Expr::Literal(Value::Number(n)) if n.fract() == 0.0 && *n > 0.0 => {
-            Some(format!("THIS+{n}"))
-        }
-        Expr::Literal(Value::Number(n)) if n.fract() == 0.0 => Some(format!("THIS-{}", -n)),
-        _ => None,
-    }
-}
-
-/// Whether `func` aggregates (`SUM(x OVER T)`), per the function registry.
-fn is_aggregation(func: FuncId) -> bool {
-    improv_core_model::functions::is_aggregation(func)
-}
-
-/// The DSL name of a built-in function id, from the function registry.
-fn func_name(func: FuncId) -> Option<&'static str> {
-    improv_core_model::functions::by_id(func).map(|d| d.name)
-}
-
-fn ref_dsl(model: &Model, id: MeasureId, by: &[CategoryId]) -> Option<String> {
-    let name = ident(model.measures.get(&id).map(|m| m.name.0.as_str())?)?;
-    if by.is_empty() {
-        return Some(name);
-    }
-    let cats: Option<Vec<String>> = by
-        .iter()
-        .map(|c| category_name(model, *c).and_then(ident))
-        .collect();
-    Some(format!("{name}[{}]", cats?.join(", ")))
-}
-
-fn category_name(model: &Model, c: CategoryId) -> Option<&str> {
-    model.categories.get(&c).map(|cat| cat.name.0.as_str())
-}
-
-/// The DSL spelling of `name` as an identifier: the **bare** form when the
-/// tokenizer reads it back as a single non-keyword identifier, else the
-/// **quoted** form (`'Unit Price'`) the grammar gained in plan Step 4a.
-///
-/// Bare is preferred whenever it works, so ordinary formulas keep printing as
-/// `Price * Quantity` rather than `'Price' * 'Quantity'`.
-///
-/// `None` only for the **empty** name: `''` is an explicit parse error ("empty
-/// quoted name: '' names nothing"), so an unnamed measure/category is the one
-/// name this grammar genuinely cannot spell. Everything else — spaces,
-/// slashes, hyphens, parentheses, digits-first, non-ASCII, and the keywords
-/// (`Over`, `AND`) — is spellable quoted, which is what makes a CSV-derived
-/// measure like `Unit Price` editable instead of read-only.
-///
-/// A literal `'` inside the name is escaped by **doubling** it (`Bob''s Rate`),
-/// matching `parser`'s tokenizer exactly. There is no other escape to get
-/// wrong: the quoted form takes every other character verbatim.
-pub(crate) fn ident(name: &str) -> Option<String> {
-    if is_bare_ident(name) {
-        return Some(name.to_string());
-    }
-    // `''` names nothing (a parse error), so an empty name stays unspellable.
-    if name.is_empty() {
-        return None;
-    }
-    Some(format!("'{}'", name.replace('\'', "''")))
-}
-
-/// Whether `name` survives a round trip through the tokenizer as one *bare*
-/// identifier that the grammar will not mistake for a keyword.
-fn is_bare_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    let head_ok = chars.next().is_some_and(|c| c.is_alphabetic() || c == '_');
-    if !head_ok || !chars.all(|c| c.is_alphanumeric() || c == '_') {
-        return false;
-    }
-    // A bare keyword is consumed as grammar, never as a name. (`SUM`/`AVG` and
-    // the scalar-function names are NOT keywords here: the parser only treats
-    // them as functions when directly followed by `(`, which a printed
-    // measure reference never is.)
-    const KEYWORDS: &[&str] = &["NOT", "AND", "OR", "OVER", "TRUE", "FALSE"];
-    !KEYWORDS.iter().any(|k| name.eq_ignore_ascii_case(k))
-}
-
-fn literal_dsl(v: &Value) -> Option<String> {
-    match v {
-        // No sign (`-5` is a negation) and no infinity in a literal.
-        Value::Number(n) => parser::number_literal(*n),
-        Value::Boolean(b) => Some(if *b { "TRUE".into() } else { "FALSE".into() }),
-        // `""` is the string literal's one escape (a `"`); a control
-        // character has none.
-        Value::Text(t) => (!t.contains('\\') && !t.contains(char::is_control))
-            .then(|| format!("\"{}\"", t.replace('"', "\"\""))),
-        Value::DateTime(dt) => Some(format!("#{}#", dt.to_rfc3339())),
-        Value::Enum(_) | Value::Error(_) => None,
-    }
 }
 
 /// Parse cell text as `declared`, the measure's declared type. The declared
@@ -10062,8 +9712,10 @@ mod tests {
     }
 
     use super::*;
+    use improv_client::dsl;
     use improv_core_model::{
-        BinaryOp, DimensionSpec, Expr, Formula, Measure, MeasureKind, Name, ValueType,
+        BinaryOp, DimensionSpec, Expr, Formula, FuncId, Measure, MeasureKind, Name, UnaryOp,
+        ValueType,
     };
 
     fn revenue_model() -> Model {
@@ -10470,7 +10122,7 @@ mod tests {
             .formula;
         let printed = std::thread::Builder::new()
             .stack_size(1 << 20)
-            .spawn(move || formula_dsl(&m, &f))
+            .spawn(move || dsl::formula(&m, &f))
             .unwrap()
             .join()
             .expect("no overflow");
@@ -10586,7 +10238,7 @@ mod tests {
                 except: vec![],
             },
         ));
-        assert_eq!(formula_dsl(&model, &bare_over), None);
+        assert_eq!(dsl::formula(&model, &bare_over), None);
         let excepted = Formula::new(Expr::Ref(
             MeasureId(100),
             DimensionSpec {
@@ -10595,19 +10247,19 @@ mod tests {
                 except: vec![CategoryId(1)],
             },
         ));
-        assert_eq!(formula_dsl(&model, &excepted), None);
+        assert_eq!(dsl::formula(&model, &excepted), None);
         let unknown_fn = Formula::new(Expr::Call(
             FuncId(4242),
             vec![Expr::Ref(MeasureId(100), DimensionSpec::default())],
         ));
-        assert_eq!(formula_dsl(&model, &unknown_fn), None);
+        assert_eq!(dsl::formula(&model, &unknown_fn), None);
         assert_eq!(
-            formula_dsl(&model, &Formula::new(Expr::Literal(Value::Enum(3)))),
+            dsl::formula(&model, &Formula::new(Expr::Literal(Value::Enum(3)))),
             None
         );
         // A negative literal has no token either (only unary minus does).
         assert_eq!(
-            formula_dsl(&model, &Formula::new(Expr::Literal(Value::Number(-1.0)))),
+            dsl::formula(&model, &Formula::new(Expr::Literal(Value::Number(-1.0)))),
             None
         );
     }
@@ -11756,7 +11408,7 @@ mod tests {
                 )),
             ));
             // The aggregation inside a larger expression (the printer recurses
-            // through `child_dsl`, which must not leak unparsable text either).
+            // through its children, which must not leak unparsable text either).
             out.push((
                 format!("f{}(Quantity) * Price", func.0),
                 Formula::new(Expr::BinaryOp(
@@ -11773,7 +11425,7 @@ mod tests {
     }
 
     /// DEFECT 1: an aggregation whose arg is not `Ref`-with-exactly-one-`over`
-    /// has no DSL spelling. `formula_dsl` must return `None` (so the CNL
+    /// has no DSL spelling. `dsl::formula` must return `None` (so the CNL
     /// fallback runs) instead of printing `SUM(Quantity)`, which
     /// `parse_expr` rejects ("expected 'OVER' in aggregation").
     #[test]
@@ -11789,7 +11441,7 @@ mod tests {
             select(&mut app, MeasureId(102));
 
             // Whatever the DSL printer emits must parse as the same AST.
-            if let Some(dsl) = formula_dsl(&app.model, &formula) {
+            if let Some(dsl) = dsl::formula(&app.model, &formula) {
                 match parser::parse_expr(&app.model, &dsl) {
                     Ok(back) if back == formula => {}
                     Ok(back) => failures.push(format!(
@@ -12038,7 +11690,7 @@ mod tests {
             "FIXPOINT(FILL(Quantity, 0), LAMBDA(acc0, RELABEL(acc0, Time, Year) * 2))",
         ] {
             let f = parser::parse_expr(&model, text).unwrap_or_else(|e| panic!("{text}: {e}"));
-            assert_eq!(formula_dsl(&model, &f).as_deref(), Some(text));
+            assert_eq!(dsl::formula(&model, &f).as_deref(), Some(text));
         }
     }
 
@@ -12054,7 +11706,7 @@ mod tests {
         model.lambdas.insert(1, l.lambda);
         let text = "Margin(Price, Quantity * 2)";
         let f = parser::parse_expr(&model, text).unwrap();
-        assert_eq!(formula_dsl(&model, &f).as_deref(), Some(text));
+        assert_eq!(dsl::formula(&model, &f).as_deref(), Some(text));
         // A category parameter: its argument prints as the category.
         let improv_core_model::Definition::Lambda(l) = improv_core_model::parse_definition(
             &model,
@@ -12066,13 +11718,29 @@ mod tests {
         model.lambdas.insert(2, l.lambda);
         let text = "LOGNORM(Quantity, Time) + Margin(Price, 1)";
         let f = parser::parse_expr(&model, text).unwrap();
-        assert_eq!(formula_dsl(&model, &f).as_deref(), Some(text));
+        assert_eq!(dsl::formula(&model, &f).as_deref(), Some(text));
         model.lambdas.clear();
         assert_eq!(
-            formula_dsl(&model, &f),
+            dsl::formula(&model, &f),
             None,
             "a dangling call does not print"
         );
+    }
+
+    /// A measure or category whose name is a word of the grammar is quoted, so
+    /// its formula stays editable text (it showed as English, or did not read
+    /// back).
+    #[test]
+    fn names_that_are_keywords_are_quoted_in_the_bar() {
+        let mut model = revenue_model();
+        for (i, name) in [(3, "All"), (4, "Except"), (5, "Where"), (6, "Into")] {
+            model.add_category(CategoryId(i), name);
+            let text = format!("SUM(Quantity OVER '{name}')");
+            let f = parser::parse_expr(&model, &text).unwrap();
+            model.measures.get_mut(&MeasureId(102)).unwrap().kind = MeasureKind::Derived(f);
+            let app = build_app(model.clone());
+            assert_eq!(app.formula_source(MeasureId(102)), Some(text));
+        }
     }
 
     /// An array formula's INTO clause prints and re-parses.
@@ -12089,7 +11757,7 @@ mod tests {
             "LINEST(Quantity, Price, Price OVER Time, FALSE, TRUE INTO Region, Slot)",
         ] {
             let f = parser::parse_expr(&model, text).unwrap();
-            let shown = formula_dsl(&model, &f);
+            let shown = dsl::formula(&model, &f);
             if text.starts_with("BYROW") {
                 // Expanded when read: shown as the reduction it is.
                 assert_eq!(shown.as_deref(), Some("SUM(Quantity OVER Product)"));
@@ -12116,7 +11784,7 @@ mod tests {
         };
         app.locale = improv_core_model::Locale::en();
         assert_eq!(
-            formula_dsl(&app.model, f).as_deref(),
+            dsl::formula(&app.model, f).as_deref(),
             Some("ROUND(Price * Quantity * 1.5, 0)")
         );
     }
@@ -17691,27 +17359,7 @@ mod tests {
     }
 
     #[test]
-    fn literals_without_a_dsl_token_are_refused() {
-        assert_eq!(literal_dsl(&Value::Number(f64::INFINITY)), None);
-        assert_eq!(literal_dsl(&Value::Number(-1.0)), None);
-        assert_eq!(literal_dsl(&Value::Number(1e-10)).as_deref(), Some("1e-10"));
-        assert_eq!(
-            literal_dsl(&Value::Boolean(false)).as_deref(),
-            Some("FALSE")
-        );
-        // A `"` is doubled, and parses back to itself.
-        let quoted = literal_dsl(&Value::Text("say \"hi\"".into())).unwrap();
-        assert_eq!(quoted, "\"say \"\"hi\"\"\"");
-        assert_eq!(
-            parser::parse_expr(&Model::new(), &quoted).unwrap().expr,
-            Expr::Literal(Value::Text("say \"hi\"".into()))
-        );
-        assert_eq!(literal_dsl(&Value::Text("a\\b".into())), None);
-        assert_eq!(
-            literal_dsl(&Value::Text("ok".into())).as_deref(),
-            Some("\"ok\"")
-        );
-        // A literal of the wrong type is no boolean.
+    fn a_literal_of_another_type_is_refused() {
         let en = improv_core_model::Locale::en();
         assert!(parse_typed(&Model::new(), &en, ValueType::Boolean, "1").is_err());
     }
@@ -18854,23 +18502,6 @@ mod tests {
             .delete_blockers(Thing::Category(CategoryId(3)))
             .expect("Revenue groups by Region");
         assert!(why.contains("Revenue"), "{why}");
-    }
-
-    /// A window bound prints as Improv spells it; fractions and other
-    /// literals have no spelling.
-    #[test]
-    fn window_bounds_print_first_last_and_this_offsets() {
-        let num = |n: f64| Expr::Literal(Value::Number(n));
-        let text = |t: &str| Expr::Literal(Value::Text(t.into()));
-        assert_eq!(bound_dsl(&text("FIRST")).as_deref(), Some("FIRST"));
-        assert_eq!(bound_dsl(&text("LAST")).as_deref(), Some("LAST"));
-        assert_eq!(bound_dsl(&text("MIDDLE")), None);
-        assert_eq!(bound_dsl(&num(0.0)).as_deref(), Some("THIS"));
-        assert_eq!(bound_dsl(&num(2.0)).as_deref(), Some("THIS+2"));
-        assert_eq!(bound_dsl(&num(-3.0)).as_deref(), Some("THIS-3"));
-        assert_eq!(bound_dsl(&num(1.5)), None);
-        assert_eq!(bound_dsl(&num(-0.5)), None);
-        assert_eq!(bound_dsl(&Expr::Category(CategoryId(1))), None);
     }
 
     /// Gap 12: the help page for a point in a worksheet window: its tiles

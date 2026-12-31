@@ -226,6 +226,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   stopped after 10,000 cells without saying so, so Select All on a 200 by
   100 worksheet showed half the total. Copy and Cut still take at most
   10,000 rows, and the status line now says when they left some out.
+- **Formulas that name a category called All, Where, Into or Except stay
+  editable in `improv-gui`.** They showed as an English sentence instead of
+  the formula as typed. Such names now show in quotes (`SUM(Quantity OVER
+  'All')`), as in the other programs.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
