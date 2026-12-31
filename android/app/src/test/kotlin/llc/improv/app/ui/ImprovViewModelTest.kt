@@ -349,10 +349,19 @@ class ImprovViewModelTest {
         assertEquals("1299", vm.uiState.value.selectedCellFormatted)
         assertTrue(vm.uiState.value.measures.all { it.whatIfMultiplier == 1.0 })
 
+        // A value typed under the what-if is refused by Set and entered by Reset.
+        vm.applyWhatIfMultiplier("Price", 1.1, "+10% Price")
+        vm.onSelectedCellEditBufferChanged("1300")
+        vm.commitSelectedCellEdit()
+        assertTrue(vm.uiState.value.statusMessage.contains("reset it"))
+        vm.onSelectedCellEditBufferChanged("1300")
+        vm.resetWhatIf()
+        assertEquals("1300", vm.uiState.value.selectedCellFormatted)
+
         vm.applyWhatIfMultiplier("Price", 1.1, "+10% Price")
         vm.closeModel()
         vm.openModel(id)
-        assertEquals("1299", vm.uiState.value.selectedCellFormatted)
+        assertEquals("1300", vm.uiState.value.selectedCellFormatted)
     }
 
     /** Opens a workbook showing 60 customers x 2 measures on rows and 50 months on columns. */

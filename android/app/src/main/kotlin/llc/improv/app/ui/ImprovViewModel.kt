@@ -724,9 +724,15 @@ class ImprovViewModel(
     }
 
     fun resetWhatIf() {
-        change("What-If") { engine ->
+        val engine = engine ?: return
+        try {
+            // First, because a covered measure takes a typed value only after it.
             engine.resetWhatIf()
-            refreshFromEngine(status = "What-If reset: these are the stored values")
+            if (enterTypedValue()) {
+                refreshFromEngine(status = "What-If reset: these are the stored values")
+            }
+        } catch (e: Exception) {
+            refreshFromEngine(status = "What-If error: ${e.message}")
         }
     }
 
