@@ -352,11 +352,14 @@ pub fn describe_pivot_sql(source: &str) -> String {
 
 /// The SQL listing a category's items: its column's distinct non-NULL values
 /// as text, in the column's own order (`ASC` in so many words: the user may
-/// have changed `default_order`).
+/// have changed `default_order`). They are distinct as texts, like the
+/// coordinates [`input_sql`] reads: equal values can print differently (0.0
+/// and -0.0, 1 month and 30 days).
 pub fn items_sql(source: &str, column: &str) -> String {
     let c = pm::quote_ident(column);
     format!(
-        "SELECT CAST({c} AS VARCHAR) FROM {} WHERE {c} IS NOT NULL GROUP BY {c} ORDER BY {c} ASC",
+        "SELECT CAST({c} AS VARCHAR) FROM {} WHERE {c} IS NOT NULL GROUP BY 1 \
+         ORDER BY min({c}) ASC, 1 ASC",
         source_sql(source)
     )
 }
@@ -531,7 +534,7 @@ pub fn cells(
         .zip(facts)
         .map(|(measure_id, rows)| pm::BoundRows { measure_id, rows })
         .collect();
-    pm::load_inputs(&mut model, &bound_rows).map_err(|e| match e {
+    let loaded = pm::load_inputs(&mut model, &bound_rows).map_err(|e| match e {
         pm::Error::DuplicateCoordinate { measure, coord } => {
             let line = spec
                 .inputs
@@ -549,6 +552,20 @@ pub fn cells(
         }
         other => model_err(other),
     })?;
+    // The formulas are compiled for the items listed above, so a new one here
+    // is an error.
+    if let Some(i) = loaded.new_items.first() {
+        let cat = &spec.categories[i.category_id as usize - 1];
+        return Err(at(
+            cat.line,
+            format!(
+                "{}: an input has a row for {:?}, which is not among the category's items: \
+                 the column's collation counts it as another spelling of one (use lower(...) \
+                 in the source), or the source gives other rows each time it is read",
+                cat.name, i.name
+            ),
+        ));
+    }
     drop(bound_rows);
     let mut out = improv_engine::dataflow::evaluate(&model, &targets)
         .map_err(|e| Error::Model(e.to_string()))?;

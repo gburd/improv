@@ -456,6 +456,11 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **DuckDB: `SET default_order = 'DESC'` no longer reverses a model.** It
   turned every category's items around, so running totals, growth and
   `LAST` were computed backwards.
+- **DuckDB: no more "index out of bounds" from `improv()`.** A category
+  column with equal values that print differently (0.0 and -0.0, 1 month and
+  30 days) failed that way; each is now an item.  Where an item is still not
+  in the list (`b` and `B` in a `NOCASE` column, a source that gives other
+  rows each time), the error names the item and the line of the model.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

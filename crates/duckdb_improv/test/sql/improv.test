@@ -421,6 +421,31 @@ Run = PREV(Run, K, 1, 0) + V');
 statement ok
 RESET default_order;
 
+# One item per text: 0.0 and -0.0 are equal but print differently, so they are
+# two items, as they are two coordinates.
+query TR
+SELECT "K", value FROM improv('FROM (VALUES (0.0::DOUBLE, 1), (''-0.0''::DOUBLE, 2), (-1::DOUBLE, 3)) t(k, v)', 'category K = k
+input V = v
+W = V');
+----
+-1.0	3.0
+-0.0	2.0
+0.0	1.0
+
+# A NOCASE column has one item for b and B, so the other spelling has none.
+statement ok
+CREATE TABLE nocase(k VARCHAR COLLATE NOCASE, v INTEGER);
+
+statement ok
+INSERT INTO nocase VALUES ('b', 1), ('B', 2), ('a', 5);
+
+statement error
+SELECT * FROM improv('nocase', 'category K = k
+input V = v
+W = V');
+----
+model line 1: K: an input has a row for
+
 # The source is read on the extension's own connection: a TEMP table (one
 # connection's) is not visible to it.
 statement ok

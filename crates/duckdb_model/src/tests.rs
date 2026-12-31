@@ -225,7 +225,7 @@ fn sql() {
     assert_eq!(
         items_sql("t", "year"),
         "SELECT CAST(\"year\" AS VARCHAR) FROM t\n WHERE \"year\" IS NOT NULL \
-         GROUP BY \"year\" ORDER BY \"year\" ASC"
+         GROUP BY 1 ORDER BY min(\"year\") ASC, 1 ASC"
     );
     let s = parse_spec(REVENUE).unwrap();
     let b = bind(&s, &columns()).unwrap();
@@ -426,6 +426,14 @@ fn run_errors() {
     assert_eq!(line_of(e.clone()), 2);
     assert!(
         e.to_string().contains("coordinate (1); add an aggregation"),
+        "{e}"
+    );
+    // A row for an item the category does not list.
+    let two = (vec![Some("2".to_string())], Some(CellValue::num(1.0)));
+    let e = run(&s, &b, &items, vec![vec![one(), two]]).unwrap_err();
+    assert_eq!(line_of(e.clone()), 1);
+    assert!(
+        e.to_string().contains("T: an input has a row for \"2\""),
         "{e}"
     );
     // A row of the wrong width is the caller's bug, reported as a model error.
