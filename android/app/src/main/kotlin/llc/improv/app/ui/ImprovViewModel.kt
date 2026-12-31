@@ -332,6 +332,7 @@ class ImprovViewModel(
         status: String? = null,
         firstRow: Int = _uiState.value.firstRow,
         firstCol: Int = _uiState.value.firstCol,
+        modelChanged: Boolean = true,
     ) {
         val engine = engine ?: return
         val allCategories = engine.getCategories()
@@ -378,7 +379,13 @@ class ImprovViewModel(
                 name.isNotBlank() && measures.any { it.name.equals(name, ignoreCase = true) }
             }
             ?: measures.lastOrNull()?.name
-        val analyticsSummary = targetAnalyticsMeasure?.let { engine.getSliceAnalytics(it) }
+        // The statistics read every cell of the slice, so a move of the selection
+        // within one measure keeps them.
+        val analyticsSummary = if (!modelChanged && targetAnalyticsMeasure == current.sliceAnalytics.measureName) {
+            current.sliceAnalytics
+        } else {
+            targetAnalyticsMeasure?.let { engine.getSliceAnalytics(it) }
+        }
 
         // The view name and formula hint derive from the model's real shape, not
         // a demo literal, and only fill in while they are still empty.
@@ -477,7 +484,7 @@ class ImprovViewModel(
 
     fun selectCell(row: Int, col: Int) {
         if (!enterTypedValue()) return
-        refreshFromEngine(selectedRow = row, selectedCol = col)
+        refreshFromEngine(selectedRow = row, selectedCol = col, modelChanged = false)
     }
 
     /** Shows the page of the grid [rowPages] down and [colPages] to the right, if there is one. */

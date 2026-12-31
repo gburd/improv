@@ -29,7 +29,7 @@ this project follows [Semantic Versioning](https://semver.org/).
   and say what went wrong. A new workbook whose file cannot be made is not
   listed.
 - **Android: selecting a cell far down a large sheet no longer crashes.**
-  In a sheet 50 columns wide, any cell past row 54 closed the app.
+  In a sheet 50 columns wide, any cell past row 55 closed the app.
 - **Android: a what-if no longer changes the stored values.** Each "+10%"
   tap multiplied every cell of the measure for good, rounded it to two
   decimals (a rate of 0.004 became 0), and could not be undone. A what-if
@@ -65,6 +65,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   They were left out without a word; the example's six measures reach that
   at 17 items on the rows. A strip above a larger grid now says which part
   it shows, such as "Rows 1 to 100 of 4,000", and has buttons for the rest.
+- **Android: moving between cells of a large sheet does less work.** Each
+  tap recomputed the statistics over the whole sheet; now only a change or
+  another measure does.
 - **Android: `NaN` and `Infinity` are refused as cell values**, typed or
   imported. No store can hold them, so one stopped later saves.
 

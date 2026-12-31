@@ -265,6 +265,36 @@ class ImprovViewModelTest {
         assertEquals(12u, stats.cellCount)
     }
 
+    /** An engine on [real]'s store that counts how often the statistics are computed. */
+    private class CountingEngine(real: ImprovMobileEngine) : ImprovMobileEngine(real.uniffiClonePointer()) {
+        var analyticsRuns = 0
+
+        override fun getSliceAnalytics(measureName: String) =
+            super.getSliceAnalytics(measureName).also { analyticsRuns++ }
+    }
+
+    @Test
+    fun statisticsAreComputedOnlyWhenTheyCanDiffer() {
+        lateinit var engine: CountingEngine
+        val vm = ImprovViewModel(
+            modelStore = ModelStore(tempFolder.root),
+            engineFactory = { path -> ImprovMobileEngine.openOrCreate(path).use { CountingEngine(it) }.also { engine = it } },
+        )
+        vm.createSampleWorkbook("Work")
+        val before = engine.analyticsRuns
+        vm.selectCell(0, 1)
+        vm.selectCell(0, 2)
+        assertEquals(before, engine.analyticsRuns)
+
+        // Another measure, or a new value, has other statistics.
+        vm.selectCell(1, 2)
+        assertEquals("UnitCost", vm.uiState.value.sliceAnalytics.measureName)
+        val sum = vm.uiState.value.sliceAnalytics.sum
+        vm.onSelectedCellEditBufferChanged("341")
+        vm.selectCell(1, 1)
+        assertEquals(sum + 1.0, vm.uiState.value.sliceAnalytics.sum, 1e-9)
+    }
+
     @Test
     fun schemaAuthoringAndCsvRoundTrip() {
         val vm = newViewModel()
