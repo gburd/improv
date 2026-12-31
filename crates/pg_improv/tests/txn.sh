@@ -21,6 +21,9 @@
 #      --single-transaction) and by psql -f of a plain dump: both succeed
 #      (a commit-mode recompute is skipped while its result tables have no
 #      primary key yet) and every model follows writes afterwards
+#   4c. the same dump restored with several jobs, by the runbook's four
+#      commands, and a plain pg_restore -j repaired by its two: every
+#      catalog row is there once, and every model follows writes
 # Usage: tests/txn.sh   (needs pg_improv installed into $PG_BIN's install)
 set -euo pipefail
 PG_BIN=${PG_BIN:-/usr/lib/postgresql/17/bin}
@@ -247,6 +250,7 @@ for m in lg tg cm mn; do
 	for _ in $(seq 200); do [ "$(DB=s q "$W improv_$m.w")" = "a=-4,b=-3" ] && break; sleep 0.05; done
 	eq "$(DB=s q "$W improv_$m.w")" "a=-4,b=-3" "$m before the dump"
 done
+DB=s q "SELECT improv.set_policies('mn', 'permit (principal, action, resource);')" >/dev/null # an audit row
 "$PG_BIN/pg_dump" -h "$D" -p "$P" -U improv -Fc s >"$D/s.dump"
 "$PG_BIN/pg_dump" -h "$D" -p "$P" -U improv -Fp s >"$D/s.sql"
 "$PG_BIN/createdb" -h "$D" -p "$P" -U improv r1
@@ -275,4 +279,28 @@ for db in r1 r2; do
 	eq "$(DB=$db q "$W improv_lg.w")" "a=-2,b=-3" "$db: the logical model recalcs"
 done
 echo "ok: a plain pg_restore and psql -f restore every sync mode; each follows writes"
+
+# ---- 4c. a parallel restore --------------------------------------------------
+# docs/src/runbook-backup.md, "Restoring with several jobs": the extension's
+# tables refer to each other, and pg_restore -j does not know the order.
+restore() { "$PG_BIN/pg_restore" -h "$D" -p "$P" -U improv -d "$1" "${@:2}" "$D/s.dump"; }
+"$PG_BIN/createdb" -h "$D" -p "$P" -U improv r3
+{ restore r3 --section=pre-data && restore r3 --section=data -n improv &&
+	restore r3 --section=data -N improv -j 4 && restore r3 --section=post-data -j 4; } 2>"$D/r3.err" ||
+	fail "the runbook's parallel restore: $(cat "$D/r3.err")"
+"$PG_BIN/createdb" -h "$D" -p "$P" -U improv r4
+restore r4 -j 4 2>"$D/r4.err" || true # loses catalog rows, more or fewer by timing
+echo "   pg_restore -j 4 alone: $(grep -c "violates foreign key" "$D/r4.err" || true) tables of the catalog lost"
+DB=r4 q "TRUNCATE improv.model, improv.policy_audit CASCADE"
+restore r4 -a -n improv 2>"$D/r4.err" || fail "the runbook's repair: $(cat "$D/r4.err")"
+CATALOG=$(DB=s q "SELECT string_agg(format('SELECT %L, count(*) FROM %s', c.oid::regclass, c.oid::regclass), ' UNION ALL ')
+  FROM pg_extension e, unnest(e.extconfig) t(oid) JOIN pg_class c USING (oid) WHERE e.extname = 'pg_improv' AND c.relkind = 'r'")
+for db in r3 r4; do
+	eq "$(DB=$db q "$CATALOG ORDER BY 1")" "$(DB=s q "$CATALOG ORDER BY 1")" "$db: every catalog row, once"
+	for m in lg tg cm mn; do DB=$db q "UPDATE public.f_$m SET v = 3 WHERE k = 'a'"; done
+	for m in mn lg; do DB=$db q "SELECT improv.recalc('$m')" >/dev/null; done
+	for m in lg tg cm mn; do eq "$(DB=$db q "$W improv_$m.w")" "a=-2,b=-3" "$db: $m follows a write"; done
+	DB=$db q "SELECT improv.create_model('fresh')" >/dev/null # ids keep minting
+done
+echo "ok: a parallel restore by the runbook's commands, and its repair of pg_restore -j, keep every model"
 echo PASS

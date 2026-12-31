@@ -625,6 +625,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   that the table was dropped and what to do, and the model can still change
   mode, lose the measure, and be dropped.
 
+- **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
+  in one step loses the models' items, measures and bindings, because the
+  extension's foreign keys exist before its rows load. The README said that
+  `pg_restore` brings models back without naming this exception. The backup
+  runbook now has a parallel procedure that keeps them, and the repair for a
+  database already restored that way; `tests/txn.sh` runs both.
+
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
   function could go far past its 64 MiB by growing a table or declaring many

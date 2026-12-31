@@ -96,6 +96,48 @@ Works for databases with models in any sync mode.
    mode's results: at once in `trigger` and `commit`, within 2 s in
    `logical`, and after `recalc` in `manual`.
 
+### Restoring with several jobs
+
+**Do not run `pg_restore -j` in one step on a database with models.** The
+extension's tables refer to each other with foreign keys, which
+`CREATE EXTENSION` makes before any data loads, and `pg_restore` does not
+know their order. With two or more jobs it starts `improv.measure` before
+`improv.model` is in, prints `violates foreign key constraint
+"measure_model_id_fkey"`, goes on, and ends with `errors ignored on
+restore`. Your tables and the result tables are complete, but the models
+have lost their items, measures and bindings, and nothing syncs.
+
+Restore in four steps instead. Only the extension's own rows, which are
+few, load with one job:
+
+```sh
+createdb shop
+pg_restore -d shop --section=pre-data shop.dump
+pg_restore -d shop --section=data -n improv shop.dump
+pg_restore -d shop --section=data -N improv -j 8 shop.dump
+pg_restore -d shop --section=post-data -j 8 shop.dump
+```
+
+**To repair** a database that a parallel restore has already damaged, empty
+the extension's tables and load them again with one job. Your tables and the
+results are not touched. Models created since the restore are lost, so do
+this first:
+
+```sh
+psql -d shop -c "TRUNCATE improv.model, improv.policy_audit CASCADE"
+pg_restore -d shop -a -n improv shop.dump
+```
+
+**Verify** either one with the queries of step 5 above, and that no model
+came back empty:
+
+```sql
+SELECT m.name FROM improv.model m
+ WHERE NOT EXISTS (SELECT 1 FROM improv.measure s WHERE s.model_id = m.id);
+```
+
+`tests/txn.sh` runs both procedures on every Postgres version CI covers.
+
 ## Base backups and point-in-time recovery
 
 `pg_basebackup` and file-level backups (pgBackRest, Barman, WAL-G) copy the

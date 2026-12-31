@@ -48,6 +48,11 @@ registered with `pg_extension_config_dump`) and their result tables, and
 `pg_restore` (with or without `--single-transaction`) or `psql -f` of a
 plain dump brings them back in every sync mode; `tests/txn.sh` restores a
 model of each mode both ways and checks each follows writes afterwards.
+**`pg_restore -j` in one step loses the models** (their items, measures and
+bindings; not your tables): the catalog's foreign keys exist before its data
+loads, and `pg_restore` does not know their order. Restore the `improv` rows
+with one job and the rest with many, or repair a restore that went wrong, as
+in the [backup runbook](../../docs/src/runbook-backup.md#restoring-with-several-jobs).
 Restore the roles first (`pg_dumpall --globals-only`): a model's owner is
 dumped by name, and its catalog row does not load without that role. A
 restored logical-mode model's worker creates a fresh
