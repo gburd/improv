@@ -222,6 +222,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   model and asked for a save after every pasted cell, so pasting thousands
   of cells into a model with formulas froze the window. A paste, a cut and
   their undo are now one recalculation and one save.
+- **The status bar's Sum in `improv-gui` covers the whole selection.** It
+  stopped after 10,000 cells without saying so, so Select All on a 200 by
+  100 worksheet showed half the total. Copy and Cut still take at most
+  10,000 rows, and the status line now says when they left some out.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

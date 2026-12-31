@@ -327,6 +327,11 @@ fn take_typed(ui: &egui::Ui) -> Option<String> {
 pub struct ImprovApp {
     /// The store path (empty = in-memory scratch); used for saving.
     db: String,
+    /// Counts the changes to what cells hold, input or computed.
+    cells_changed: u64,
+    /// The selection's sum, and what it was summed over: the status bar shows
+    /// it every frame, and adding up a million cells takes longer than one.
+    sum: Option<(SumOf, Option<f64>)>,
     /// Shared with an engine build in flight, which copies it and lets go
     /// (see [`Self::rebuild_engine`]).
     model: Arc<Model>,
@@ -518,6 +523,21 @@ pub struct ImprovApp {
     /// The workspace's size in the last frame: where View ▸ New View has room.
     desk: egui::Vec2,
 }
+
+/// What the selection's sum depends on: [`ImprovApp::cells_changed`], and the
+/// focused matrix as it shows its measure.
+#[derive(PartialEq)]
+struct SumOf {
+    cells: u64,
+    measure: Option<MeasureId>,
+    axes: (Vec<CategoryId>, usize, usize, Vec<usize>, Vec<Filter>),
+    selection: (RangeInclusive<usize>, RangeInclusive<usize>),
+    part: SelPart,
+}
+
+/// The rows a Copy or a Cut takes at most: a bigger text is refused by some
+/// clipboards. The status line says when it cut a selection short.
+const COPY_ROWS: usize = 10_000;
 
 /// Engine builds run in the background, except in tests (see
 /// [`ImprovApp::background`]).
@@ -1593,8 +1613,6 @@ impl Matrix {
             .filter(|c| *c < n_cols)
             .map(|c| line(&col_lists, c))
             .collect();
-        // ponytail: capped at 10,000 cells so a select-all on a huge grid stays
-        // cheap; stream the sum instead if Sum must cover bigger ranges.
         rows.filter(|r| *r < n_rows)
             .flat_map(|r| {
                 let rt = line(&row_lists, r);
@@ -1602,7 +1620,6 @@ impl Matrix {
                     .map(|ct| cell_key_multi(&row_cats, &rt, &col_cats, ct, &pinned))
                     .collect::<Vec<_>>()
             })
-            .take(10_000)
             .collect()
     }
 
@@ -1739,6 +1756,8 @@ impl ImprovApp {
 
         let mut app = ImprovApp {
             db: db.to_string(),
+            cells_changed: 0,
+            sum: None,
             save_token,
             unsaved: Default::default(),
             saving: None,
@@ -1878,6 +1897,7 @@ impl ImprovApp {
         self.focus = 0;
         self.held.clear();
         self.model = Arc::new(model);
+        self.cells_changed += 1;
         self.save_token = token;
         // Anything asked for while it loaded changed the empty model, and
         // was never saved ([`Self::writable`]).
@@ -2104,6 +2124,7 @@ impl ImprovApp {
         at: improv_core_model::Coordinate,
         value: Option<Value>,
     ) {
+        self.cells_changed += 1;
         self.write_held();
         match Arc::get_mut(&mut self.model) {
             Some(model) => put_input(model, measure, at, value),
@@ -2794,6 +2815,7 @@ impl ImprovApp {
         // shortcut: a structural change while such a save runs copies the
         // model (150 ms at 1M cells); only an import or a big delete saves
         // whole, and before H3 their save held the window for all of it.
+        self.cells_changed += 1;
         let save = usize::from(self.saving.as_ref().is_some_and(|s| s.whole));
         while self.building.is_some() && Arc::strong_count(&self.model) > 1 + save {
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -2852,6 +2874,7 @@ impl ImprovApp {
     /// when the structure moved on meanwhile, build again. A failed build
     /// leaves no engine (inputs still show) and says why.
     fn land(&mut self, b: Build, built: Result<(Option<Engine>, Snapshot), String>) {
+        self.cells_changed += 1;
         // The build let go of the model before it answered.
         self.write_held();
         if b.stale {
@@ -3787,6 +3810,7 @@ impl ImprovApp {
         check_engine(&mut model)?;
         self.held.clear();
         self.model = Arc::new(model);
+        self.cells_changed += 1;
         self.rebuild_engine();
         self.save_token = store.take_save_token();
         self.unsaved = Default::default();
@@ -8365,11 +8389,12 @@ impl ImprovApp {
             }
         }
         {
+            let readout = self.selection_readout();
             egui::Panel::bottom("status_bar").show(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(&self.status);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(self.selection_readout())
+                        ui.label(&readout)
                             .on_hover_text("aggregate of the focused matrix's selection");
                         if self.loading.is_some() {
                             ui.label("Loading…")
@@ -8384,17 +8409,33 @@ impl ImprovApp {
         }
     }
 
-    /// The selection aggregate for the focused matrix, as the status bar shows
-    /// it: the reference's `Sum`.
-    ///
-    /// Selection is ONE cell today (there is no range selection yet), so the sum
-    /// over the selection is that cell's number. Written as a sum rather than as
-    /// "the cell's value" because that is what it means and what a range
-    /// selection will widen to: [`Self::selection_sum`] takes the cursor cell's
-    /// numeric value, and a non-numeric or absent cell contributes nothing, so
-    /// the readout says `Sum \u2014` rather than inventing a zero.
-    pub fn selection_readout(&self) -> String {
-        match self.selection_sum() {
+    /// The sum of the focused matrix's selected cells, all of them, as the
+    /// status bar shows it. A cell that is empty or holds no number adds
+    /// nothing; with no number at all it reads `Sum \u2014`, not zero.
+    pub fn selection_readout(&mut self) -> String {
+        let m = self.focused();
+        let of = SumOf {
+            cells: self.cells_changed,
+            measure: m.measure,
+            axes: (
+                m.axis_order.clone(),
+                m.n_rows,
+                m.n_cols,
+                m.page_idx.clone(),
+                m.filters.clone(),
+            ),
+            selection: m.selection(),
+            part: m.part,
+        };
+        let sum = match &self.sum {
+            Some((was, sum)) if *was == of => *sum,
+            _ => {
+                let sum = self.selection_sum();
+                self.sum = Some((of, sum));
+                sum
+            }
+        };
+        match sum {
             // In the measure's format (H1-22); General is Rust's `{v}`, as before.
             Some(v) => match self.selected().and_then(|m| self.number_format(m)) {
                 Some(f) => format!(
@@ -8438,13 +8479,22 @@ impl ImprovApp {
         let m = self.focused();
         let (rows, cols) = m.selection();
         let size = (rows.end() - rows.start() + 1, cols.end() - cols.start() + 1);
-        // ponytail: capped like the Sum (10,000 rows) so a select-all copy of
-        // a huge grid stays bounded; stream it if bigger copies matter.
         m.block_keys(
             &self.model,
             (*rows.start(), *cols.start()),
-            (size.0.min(10_000), size.1),
+            (size.0.min(COPY_ROWS), size.1),
         )
+    }
+
+    /// What the status line adds about a Copy or Cut that left rows out.
+    fn copy_left_out(&self) -> String {
+        let m = self.focused();
+        let (rows, _) = m.selection();
+        let n = rows.end().saturating_sub(*rows.start()) + 1;
+        if n <= COPY_ROWS || matches!(m.part, SelPart::Items { .. }) {
+            return String::new();
+        }
+        format!(" (the selection has {n} rows, and one copy takes the first {COPY_ROWS})")
     }
 
     /// Edit ▸ Cut (Improv's Command-x): the selection as Copy writes it, and
@@ -8478,15 +8528,13 @@ impl ImprovApp {
             return Ok((text, "copied; the cells were already empty".into()));
         }
         let n = cells.len();
+        let left_out = self.copy_left_out();
         let (inverse, saved) = self
             .apply_step(Step::Cells(measure, cells))
             .map_err(|(e, _)| e)?;
         self.record_step(inverse);
         saved?;
-        Ok((
-            text,
-            format!("cut {n} cell{}", if n == 1 { "" } else { "s" }),
-        ))
+        Ok((text, format!("cut {}{}", plural(n, "cell"), left_out)))
     }
 
     /// File ▸ Close (Improv's Command-Shift-w): close the model, leaving an
@@ -9243,7 +9291,7 @@ impl ImprovApp {
             if let Some(text) = self.copy_selection() {
                 let n = text.lines().count();
                 ui.ctx().copy_text(text);
-                self.status = format!("copied {n} row{}", if n == 1 { "" } else { "s" });
+                self.status = format!("copied {}{}", plural(n, "row"), self.copy_left_out());
             }
         }
         if let Some(text) = paste {
@@ -10689,6 +10737,8 @@ mod tests {
         let matrices = vec![Matrix::new(&model, selected)];
         ImprovApp {
             db: String::new(),
+            cells_changed: 0,
+            sum: None,
             save_token: improv_store::SaveToken::default(),
             unsaved: Default::default(),
             saving: None,
@@ -18344,6 +18394,92 @@ mod tests {
         app.run_command(&ctx, Command::SelectAll);
         assert_eq!(app.copy_selection().unwrap(), "100\t50\n120\t80\n");
         assert_eq!(app.selection_sum(), Some(350.0));
+    }
+
+    /// The Sum covers every selected cell, and follows an edit, a page and a
+    /// recalculation; a Copy that stops short says so.
+    #[test]
+    fn the_sum_covers_a_whole_large_selection() {
+        let mut m = Model::new();
+        let (a, b) = (CategoryId(1), CategoryId(2));
+        m.add_category(a, "A");
+        m.add_category(b, "B");
+        for i in 0..12_000 {
+            m.add_item(ItemId(i), a, format!("a{i}"));
+        }
+        for (i, n) in [(20_000, "b0"), (20_001, "b1")] {
+            m.add_item(ItemId(i), b, n);
+        }
+        m.add_measure(Measure {
+            id: MeasureId(1),
+            name: Name("V".into()),
+            value_type: ValueType::Number,
+            categories: vec![a, b],
+            kind: MeasureKind::Input,
+            description: None,
+            format: None,
+        });
+        let at = |i: u32, j: u32| {
+            improv_core_model::Coordinate::from_pairs([(a, ItemId(i)), (b, ItemId(20_000 + j))])
+        };
+        for i in 0..12_000 {
+            m.set_input(MeasureId(1), at(i, 0), Value::Number(1.0));
+            m.set_input(MeasureId(1), at(i, 1), Value::Number(2.0));
+        }
+        let twice = parser::parse_expr(&m, "V * 2").unwrap();
+        m.add_measure(Measure {
+            id: MeasureId(2),
+            name: Name("Twice".into()),
+            value_type: ValueType::Number,
+            categories: vec![a, b],
+            kind: MeasureKind::Derived(twice),
+            description: None,
+            format: None,
+        });
+        let mut app = build_app(m);
+        app.sync_axis_state();
+        let ctx = egui::Context::default();
+        app.run_command(&ctx, Command::SelectAll);
+        assert_eq!(app.selection_readout(), "Sum 36000");
+        // The last row's cell, edited and undone.
+        app.set_cell(
+            MeasureId(1),
+            encode_coord(&at(11_999, 1)),
+            Value::Number(5.0),
+        )
+        .unwrap();
+        assert_eq!(app.selection_readout(), "Sum 36003");
+        app.undo().unwrap();
+        assert_eq!(app.selection_readout(), "Sum 36000");
+        app.focused_mut().select(Some(MeasureId(2)));
+        app.sync_axis_state();
+        app.run_command(&ctx, Command::SelectAll);
+        assert_eq!(app.selection_readout(), "Sum 72000");
+        app.commit_formula(MeasureId(2), "V * 3").unwrap();
+        assert_eq!(app.selection_readout(), "Sum 108000");
+        app.set_axis(b, Axis::Pages);
+        app.focused_mut().cursor_col = 0;
+        app.focused_mut().anchor = Some((0, 0));
+        assert_eq!(app.selection_readout(), "Sum 36000", "page b0 alone");
+        app.focused_mut().page_idx = vec![1];
+        assert_eq!(app.selection_readout(), "Sum 72000", "page b1");
+
+        let mut desk = Desk::new();
+        desk.settle(&mut app);
+        app.run_command(&desk.ctx, Command::SelectAll);
+        let _ = desk.frame(&mut app, vec![egui::Event::Copy]);
+        assert_eq!(
+            app.status,
+            "copied 10000 rows (the selection has 12000 rows, and one copy takes the first 10000)"
+        );
+        app.focused_mut().select(Some(MeasureId(1)));
+        app.sync_axis_state();
+        app.run_command(&desk.ctx, Command::SelectAll);
+        let (_, said) = app.cut_selection().unwrap();
+        assert_eq!(
+            said,
+            "cut 20000 cells (the selection has 12000 rows, and one copy takes the first 10000)"
+        );
     }
 
     /// The worksheet takes egui's clipboard events: a copy event puts the

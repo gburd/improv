@@ -481,7 +481,8 @@ fine in a number cell), or nothing is pasted and the status line says
 which value it refused. A paste is one undo step. Derived cells are
 computed, so a paste there is refused. **Edit ▸ Cut** (Ctrl+X) copies the
 selection as Copy does and clears its input cells, as one undo step; on a
-derived measure use Copy.
+derived measure use Copy. Copy and Cut take at most the first 10,000 rows
+of a selection, and the status line says when there were more.
 
 Every control has an accessible name (through AccessKit, which egui feeds
 to Orca, VoiceOver and Narrator): menu items by their label, a cell by
