@@ -96,6 +96,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **A SQL import with a long query in a non-English script no longer
   crashes.** The query is shortened for the measure's description, and the
   cut could fall inside a character.
+- **Opening a model file never mixes two versions of it.** While another
+  program was saving, a load could take some cells from before the save and
+  some from after, and `eval`, `show` and the exports printed the mixture.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,

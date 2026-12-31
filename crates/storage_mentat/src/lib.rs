@@ -564,17 +564,7 @@ impl ModelStore {
 
     /// Reconstruct the model by querying the store.
     pub fn load_model(&mut self) -> Result<Model> {
-        let tx = self.tx_high_water()?;
-        let mut model = Model::new();
-        self.load_categories(&mut model)?;
-        self.load_items(&mut model)?;
-        self.load_measures(&mut model)?;
-        self.load_cells(&mut model, None)?;
-        self.load_views(&mut model)?;
-        self.load_meta(&mut model)?;
-        self.loaded_tx = Some(tx);
-        self.loaded_scope = None;
-        Ok(model)
+        self.load(None)
     }
 
     /// Load a model containing only the categories/items/measures/cells that
@@ -608,330 +598,348 @@ impl ModelStore {
     /// Saving the result with [`ModelStore::save_model`] writes the closure's
     /// cells and leaves every other measure's cells alone.
     pub fn load_partial(&mut self, measure_ids: &[MeasureId]) -> Result<Model> {
-        let tx = self.tx_high_water()?;
+        self.load(Some(measure_ids))
+    }
+
+    /// The one load path: every cell (`roots` = `None`), or those of `roots`
+    /// and what they depend on. All its queries run in one read transaction,
+    /// so a save that commits meanwhile is seen whole or not at all.
+    fn load(&mut self, roots: Option<&[MeasureId]>) -> Result<Model> {
+        let ip = self.store.begin_read()?.in_progress;
+        let tx = high_water(&ip)?;
         let mut model = Model::new();
-        self.load_categories(&mut model)?;
-        self.load_items(&mut model)?;
-        self.load_measures(&mut model)?;
-        self.load_views(&mut model)?;
-        self.load_meta(&mut model)?; // external_calls populated before the closure walk
-        let closure = model.measure_dependency_closure(measure_ids);
-        self.load_cells(&mut model, Some(&closure))?;
+        load_categories(&ip, &mut model)?;
+        load_items(&ip, &mut model)?;
+        load_measures(&ip, &mut model)?;
+        load_views(&ip, &mut model)?;
+        load_meta(&ip, &mut model)?; // external_calls, for the closure walk
+        let closure = roots.map(|r| model.measure_dependency_closure(r));
+        let _returned = load_cells(&ip, &mut model, closure.as_ref())?;
+        drop(ip);
+        #[cfg(test)]
+        {
+            self.cell_rows_returned = _returned;
+        }
         self.loaded_tx = Some(tx);
-        self.loaded_scope = Some(closure);
+        self.loaded_scope = closure;
         Ok(model)
     }
 
-    // --- load: query each entity kind ---
-
-    fn load_categories(&mut self, model: &mut Model) -> Result<()> {
-        let q = "[:find ?id ?name :where [?e :category/id ?id] [?e :category/name ?name]]";
-        for row in self.rel(q)? {
-            let id = CategoryId(convert::as_u32(&row[0])?);
-            let name = convert::as_string(&row[1])?;
-            model.categories.insert(
-                id,
-                Category {
-                    id,
-                    name: Name(name),
-                    items: Vec::new(),
-                },
-            );
-        }
-        Ok(())
-    }
-
-    fn load_items(&mut self, model: &mut Model) -> Result<()> {
-        let q = "[:find ?id ?cat ?name :where \
-                  [?e :item/id ?id] \
-                  [?e :item/category ?c] [?c :category/id ?cat] \
-                  [?e :item/name ?name]]";
-        for row in self.rel(q)? {
-            let id = ItemId(convert::as_u32(&row[0])?);
-            let category = CategoryId(convert::as_u32(&row[1])?);
-            let name = convert::as_string(&row[2])?;
-            model.items.insert(
-                id,
-                Item {
-                    id,
-                    category,
-                    name: Name(name),
-                },
-            );
-            if let Some(c) = model.categories.get_mut(&category) {
-                c.items.push(id);
-            }
-        }
-        // A query returns its rows in no order, and the item order is what
-        // PREV, LAST and NPV walk: by id, as the other stores load it.
-        for c in model.categories.values_mut() {
-            c.items.sort_unstable();
-        }
-        Ok(())
-    }
-
-    fn load_measures(&mut self, model: &mut Model) -> Result<()> {
-        // Required fields only; optional formula/description fetched per measure.
-        let q = "[:find ?id ?name ?vt ?kind :where \
-                  [?e :measure/id ?id] \
-                  [?e :measure/name ?name] \
-                  [?e :measure/value-type ?vt] \
-                  [?e :measure/kind ?kind]]";
-        for row in self.rel(q)? {
-            let id = MeasureId(convert::as_u32(&row[0])?);
-            let name = convert::as_string(&row[1])?;
-            let value_type = convert::value_type_from_kw(&convert::as_string(&row[2])?)?;
-            let kind_kw = convert::as_string(&row[3])?;
-
-            let mut unreadable = false;
-            let kind = match kind_kw.as_str() {
-                "input" => MeasureKind::Input,
-                "derived" => {
-                    let formula_json = self
-                        .scalar_string(&format!(
-                            "[:find ?f . :where [?e :measure/id {}] [?e :measure/formula ?f]]",
-                            id.0
-                        ))?
-                        .ok_or_else(|| {
-                            StoreError::Integrity(format!(
-                                "derived measure {} has no formula",
-                                id.0
-                            ))
-                        })?;
-                    match Formula::from_json(&formula_json)? {
-                        Some(f) => MeasureKind::Derived(f),
-                        None => {
-                            unreadable = true;
-                            MeasureKind::Input
-                        }
-                    }
-                }
-                other => {
-                    return Err(StoreError::Integrity(format!(
-                        "unknown measure kind {other}"
-                    )))
-                }
-            };
-
-            let description = self.scalar_string(&format!(
-                "[:find ?d . :where [?e :measure/id {}] [?e :measure/description ?d]]",
-                id.0
-            ))?;
-
-            let categories = self.load_measure_categories(id)?;
-
-            // A format this release cannot read (a later one's) is shown as
-            // General rather than refusing the model: it is presentation only.
-            let format = self
-                .scalar_string(&format!(
-                    "[:find ?f . :where [?e :measure/id {}] [?e :measure/format ?f]]",
-                    id.0
-                ))?
-                .and_then(|json| serde_json::from_str(&json).ok());
-
-            // SQL-source metadata (Phase 7), if this measure is SQL-backed.
-            if let Some(json) = self.scalar_string(&format!(
-                "[:find ?s . :where [?e :measure/id {}] [?e :measure/sql-source ?s]]",
-                id.0
-            ))? {
-                let src: improv_core_model::SqlSource = serde_json::from_str(&json)?;
-                model.sql_sources.insert(id, src);
-            }
-
-            let mut measure = Measure {
-                id,
-                name: Name(name),
-                value_type,
-                categories,
-                kind,
-                description,
-                format,
-            };
-            if unreadable {
-                measure.mark_unreadable(UNREADABLE);
-            }
-            model.measures.insert(id, measure);
-        }
-        Ok(())
-    }
-
-    fn load_measure_categories(&mut self, measure: MeasureId) -> Result<Vec<CategoryId>> {
-        let q = format!(
-            "[:find ?cat :where \
-             [?e :measure/id {}] [?e :measure/categories ?c] [?c :category/id ?cat]]",
-            measure.0
-        );
-        let refs = self
-            .rel(&q)?
-            .iter()
-            .map(|row| Ok(CategoryId(convert::as_u32(&row[0])?)))
-            .collect::<Result<std::collections::BTreeSet<_>>>()?;
-        // `:measure/categories` is a set; the saved order lists all of it.
-        // Releases before 0.15.1 did not retract the category a measure had
-        // left, so a ref the order lacks is stale, not the measure's. A
-        // store older than the order loads sorted by id.
-        Ok(
-            match self.scalar_string(&format!(
-                "[:find ?o . :where [?e :measure/id {}] [?e :measure/category-order ?o]]",
-                measure.0
-            ))? {
-                Some(json) => serde_json::from_str::<Vec<CategoryId>>(&json)?
-                    .into_iter()
-                    .filter(|c| refs.contains(c))
-                    .collect(),
-                None => refs.into_iter().collect(),
-            },
-        )
-    }
-
-    fn load_cells(
-        &mut self,
-        model: &mut Model,
-        filter: Option<&std::collections::HashSet<MeasureId>>,
-    ) -> Result<()> {
-        // One query per typed value attribute (three in all), each returning
-        // (measure id, coord, value) rows, so the load is O(value types)
-        // queries, not O(cells). It used to be one query for (mid, coord) and
-        // then one `q_once` per cell for its value: 100k cells took ~290 s.
-        //
-        // The measure filter is applied IN the query, not in this loop: with a
-        // `filter`, `?mid` is `ground`-bound to exactly the closure's measure
-        // ids, so the store returns rows only for those measures. Nothing
-        // proportional to the rest of the model's cells is materialized or
-        // returned.
-        //
-        // Residual cost, stated plainly: the returned row set and all per-row
-        // work are bounded by the closure, but Mentat plans either shape as a
-        // scan of the `:cell/measure` / `:cell/coord` datom slices (`SEARCH ...
-        // USING COVERING INDEX idx_datoms_aevt (a=?)`, verified with
-        // `Store::q_explain`), so inside SQLite the query still walks every
-        // cell datom. Making the scan itself seek-bounded needs a Mentat/schema
-        // change (an AVET-indexed `:cell/measure` usable as a leading index
-        // column), not a query rewrite.
-        let ground = match filter {
-            None => String::new(),
-            Some(keep) if keep.is_empty() => {
-                // `ground` rejects an empty collection, and an empty closure
-                // needs no cells: skip the queries entirely.
-                #[cfg(test)]
-                {
-                    self.cell_rows_returned = 0;
-                }
-                return Ok(());
-            }
-            Some(keep) => {
-                // Sorted so the query text is stable/reproducible.
-                let mut ids: Vec<u32> = keep.iter().map(|m| m.0).collect();
-                ids.sort_unstable();
-                let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
-                format!("[(ground [{}]) [?mid ...]] ", ids.join(" "))
-            }
-        };
-        #[cfg(test)]
-        {
-            self.cell_rows_returned = 0;
-        }
-        for attr in [VALUE_NUMBER, VALUE_BOOLEAN, VALUE_TEXT] {
-            let q = format!(
-                "[:find ?mid ?coord ?v :where {ground}\
-                 [?m :measure/id ?mid] [?e :cell/measure ?m] \
-                 [?e :cell/coord ?coord] [?e :cell/{attr} ?v]]"
-            );
-            let rows = self.rel(&q)?;
-            #[cfg(test)]
-            {
-                self.cell_rows_returned += rows.len();
-            }
-            for row in rows {
-                let mid = MeasureId(convert::as_u32(&row[0])?);
-                let vt = model
-                    .measures
-                    .get(&mid)
-                    .map(|m| m.value_type)
-                    .ok_or_else(|| {
-                        StoreError::Integrity(format!("cell for unknown measure {mid:?}"))
-                    })?;
-                let coord: Coordinate = serde_json::from_str(&convert::as_string(&row[1])?)?;
-                let value = match (attr, vt) {
-                    (VALUE_NUMBER, ValueType::Enum) => {
-                        Value::Enum(convert::as_f64(&row[2])? as u32)
-                    }
-                    (VALUE_NUMBER, _) => Value::Number(convert::as_f64(&row[2])?),
-                    (VALUE_BOOLEAN, _) => Value::Boolean(convert::as_bool(&row[2])?),
-                    (_, ValueType::DateTime) => {
-                        let text = convert::as_string(&row[2])?;
-                        match chrono::DateTime::parse_from_rfc3339(&text) {
-                            Ok(dt) => Value::DateTime(dt.with_timezone(&chrono::Utc)),
-                            Err(_) => Value::Text(text),
-                        }
-                    }
-                    _ => Value::Text(convert::as_string(&row[2])?),
-                };
-                // A cell carries one value attribute, but a store written
-                // before re-saves retracted the old one may hold several: the
-                // attribute matching the measure's declared type wins.
-                let key = (mid, coord);
-                if attr == value_attr(vt) || !model.inputs.contains_key(&key) {
-                    model.inputs.insert(key, value);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn load_views(&mut self, model: &mut Model) -> Result<()> {
-        let q = "[:find ?json :where [?e :view/id _] [?e :view/json ?json]]";
-        for row in self.rel(q)? {
-            let json = convert::as_string(&row[0])?;
-            let v: improv_core_model::View = serde_json::from_str(&json)?;
-            model.views.insert(v.id, v);
-        }
-        Ok(())
-    }
-
-    fn load_meta(&mut self, model: &mut Model) -> Result<()> {
-        if let Some(json) = self.scalar_string(
-            "[:find ?j . :where [?e :meta/singleton 1] [?e :meta/external-fns ?j]]",
-        )? {
-            model.external_fns = serde_json::from_str(&json)?;
-        }
-        if let Some(json) = self.scalar_string(
-            "[:find ?j . :where [?e :meta/singleton 1] [?e :meta/external-calls ?j]]",
-        )? {
-            model.external_calls = serde_json::from_str(&json)?;
-        }
-        if let Some(json) = self
-            .scalar_string("[:find ?j . :where [?e :meta/singleton 1] [?e :meta/scenarios ?j]]")?
-        {
-            model.scenarios = serde_json::from_str(&json)?;
-        }
-        if let Some(json) =
-            self.scalar_string("[:find ?j . :where [?e :meta/singleton 1] [?e :meta/lambdas ?j]]")?
-        {
-            model.lambdas = improv_core_model::json::from_str(&json)?;
-        }
-        Ok(())
-    }
-
     fn scalar(&self, query: &str) -> Result<Option<TypedValue>> {
-        use mentat::Queryable;
-        let out = self.store.q_once(query, None)?;
-        let s = out
-            .results
-            .into_scalar()
-            .map_err(|e| StoreError::Mentat(e.to_string()))?;
-        Ok(s.and_then(|b| b.into_scalar()))
-    }
-
-    fn scalar_string(&self, query: &str) -> Result<Option<String>> {
-        match self.scalar(query)? {
-            Some(tv) => Ok(Some(convert::as_string(&tv)?)),
-            None => Ok(None),
-        }
+        scalar_on(&self.store, query)
     }
 
     fn rel(&self, query: &str) -> Result<Vec<Vec<TypedValue>>> {
         rel_on(&self.store, query)
+    }
+}
+
+// --- load: query each entity kind ---
+
+fn load_categories(q: &impl mentat::Queryable, model: &mut Model) -> Result<()> {
+    let query = "[:find ?id ?name :where [?e :category/id ?id] [?e :category/name ?name]]";
+    for row in rel_on(q, query)? {
+        let id = CategoryId(convert::as_u32(&row[0])?);
+        let name = convert::as_string(&row[1])?;
+        model.categories.insert(
+            id,
+            Category {
+                id,
+                name: Name(name),
+                items: Vec::new(),
+            },
+        );
+    }
+    Ok(())
+}
+
+fn load_items(q: &impl mentat::Queryable, model: &mut Model) -> Result<()> {
+    let query = "[:find ?id ?cat ?name :where \
+              [?e :item/id ?id] \
+              [?e :item/category ?c] [?c :category/id ?cat] \
+              [?e :item/name ?name]]";
+    for row in rel_on(q, query)? {
+        let id = ItemId(convert::as_u32(&row[0])?);
+        let category = CategoryId(convert::as_u32(&row[1])?);
+        let name = convert::as_string(&row[2])?;
+        model.items.insert(
+            id,
+            Item {
+                id,
+                category,
+                name: Name(name),
+            },
+        );
+        if let Some(c) = model.categories.get_mut(&category) {
+            c.items.push(id);
+        }
+    }
+    // A query returns its rows in no order, and the item order is what
+    // PREV, LAST and NPV walk: by id, as the other stores load it.
+    for c in model.categories.values_mut() {
+        c.items.sort_unstable();
+    }
+    Ok(())
+}
+
+fn load_measures(q: &impl mentat::Queryable, model: &mut Model) -> Result<()> {
+    // Required fields only; optional formula/description fetched per measure.
+    let query = "[:find ?id ?name ?vt ?kind :where \
+              [?e :measure/id ?id] \
+              [?e :measure/name ?name] \
+              [?e :measure/value-type ?vt] \
+              [?e :measure/kind ?kind]]";
+    for row in rel_on(q, query)? {
+        let id = MeasureId(convert::as_u32(&row[0])?);
+        let name = convert::as_string(&row[1])?;
+        let value_type = convert::value_type_from_kw(&convert::as_string(&row[2])?)?;
+        let kind_kw = convert::as_string(&row[3])?;
+
+        let mut unreadable = false;
+        let kind = match kind_kw.as_str() {
+            "input" => MeasureKind::Input,
+            "derived" => {
+                let formula_json = scalar_string(
+                    q,
+                    &format!(
+                        "[:find ?f . :where [?e :measure/id {}] [?e :measure/formula ?f]]",
+                        id.0
+                    ),
+                )?
+                .ok_or_else(|| {
+                    StoreError::Integrity(format!("derived measure {} has no formula", id.0))
+                })?;
+                match Formula::from_json(&formula_json)? {
+                    Some(f) => MeasureKind::Derived(f),
+                    None => {
+                        unreadable = true;
+                        MeasureKind::Input
+                    }
+                }
+            }
+            other => {
+                return Err(StoreError::Integrity(format!(
+                    "unknown measure kind {other}"
+                )))
+            }
+        };
+
+        let description = scalar_string(
+            q,
+            &format!(
+                "[:find ?d . :where [?e :measure/id {}] [?e :measure/description ?d]]",
+                id.0
+            ),
+        )?;
+
+        let categories = load_measure_categories(q, id)?;
+
+        // A format this release cannot read (a later one's) is shown as
+        // General rather than refusing the model: it is presentation only.
+        let format = scalar_string(
+            q,
+            &format!(
+                "[:find ?f . :where [?e :measure/id {}] [?e :measure/format ?f]]",
+                id.0
+            ),
+        )?
+        .and_then(|json| serde_json::from_str(&json).ok());
+
+        // SQL-source metadata (Phase 7), if this measure is SQL-backed.
+        if let Some(json) = scalar_string(
+            q,
+            &format!(
+                "[:find ?s . :where [?e :measure/id {}] [?e :measure/sql-source ?s]]",
+                id.0
+            ),
+        )? {
+            let src: improv_core_model::SqlSource = serde_json::from_str(&json)?;
+            model.sql_sources.insert(id, src);
+        }
+
+        let mut measure = Measure {
+            id,
+            name: Name(name),
+            value_type,
+            categories,
+            kind,
+            description,
+            format,
+        };
+        if unreadable {
+            measure.mark_unreadable(UNREADABLE);
+        }
+        model.measures.insert(id, measure);
+    }
+    Ok(())
+}
+
+fn load_measure_categories(
+    q: &impl mentat::Queryable,
+    measure: MeasureId,
+) -> Result<Vec<CategoryId>> {
+    let query = format!(
+        "[:find ?cat :where \
+         [?e :measure/id {}] [?e :measure/categories ?c] [?c :category/id ?cat]]",
+        measure.0
+    );
+    let refs = rel_on(q, &query)?
+        .iter()
+        .map(|row| Ok(CategoryId(convert::as_u32(&row[0])?)))
+        .collect::<Result<std::collections::BTreeSet<_>>>()?;
+    // `:measure/categories` is a set; the saved order lists all of it.
+    // Releases before 0.15.1 did not retract the category a measure had
+    // left, so a ref the order lacks is stale, not the measure's. A
+    // store older than the order loads sorted by id.
+    let order = format!(
+        "[:find ?o . :where [?e :measure/id {}] [?e :measure/category-order ?o]]",
+        measure.0
+    );
+    Ok(match scalar_string(q, &order)? {
+        Some(json) => serde_json::from_str::<Vec<CategoryId>>(&json)?
+            .into_iter()
+            .filter(|c| refs.contains(c))
+            .collect(),
+        None => refs.into_iter().collect(),
+    })
+}
+
+/// Load the cells of the measures in `filter` (`None`: all). Returns how
+/// many rows the queries returned.
+fn load_cells(
+    q: &impl mentat::Queryable,
+    model: &mut Model,
+    filter: Option<&std::collections::HashSet<MeasureId>>,
+) -> Result<usize> {
+    // One query per typed value attribute (three in all), each returning
+    // (measure id, coord, value) rows, so the load is O(value types)
+    // queries, not O(cells). It used to be one query for (mid, coord) and
+    // then one `q_once` per cell for its value: 100k cells took ~290 s.
+    //
+    // The measure filter is applied IN the query, not in this loop: with a
+    // `filter`, `?mid` is `ground`-bound to exactly the closure's measure
+    // ids, so the store returns rows only for those measures. Nothing
+    // proportional to the rest of the model's cells is materialized or
+    // returned.
+    //
+    // Residual cost, stated plainly: the returned row set and all per-row
+    // work are bounded by the closure, but Mentat plans either shape as a
+    // scan of the `:cell/measure` / `:cell/coord` datom slices (`SEARCH ...
+    // USING COVERING INDEX idx_datoms_aevt (a=?)`, verified with
+    // `Store::q_explain`), so inside SQLite the query still walks every
+    // cell datom. Making the scan itself seek-bounded needs a Mentat/schema
+    // change (an AVET-indexed `:cell/measure` usable as a leading index
+    // column), not a query rewrite.
+    let ground = match filter {
+        None => String::new(),
+        Some(keep) if keep.is_empty() => {
+            // `ground` rejects an empty collection, and an empty closure
+            // needs no cells: skip the queries entirely.
+            return Ok(0);
+        }
+        Some(keep) => {
+            // Sorted so the query text is stable/reproducible.
+            let mut ids: Vec<u32> = keep.iter().map(|m| m.0).collect();
+            ids.sort_unstable();
+            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            format!("[(ground [{}]) [?mid ...]] ", ids.join(" "))
+        }
+    };
+    let mut returned = 0;
+    for attr in [VALUE_NUMBER, VALUE_BOOLEAN, VALUE_TEXT] {
+        let query = format!(
+            "[:find ?mid ?coord ?v :where {ground}\
+             [?m :measure/id ?mid] [?e :cell/measure ?m] \
+             [?e :cell/coord ?coord] [?e :cell/{attr} ?v]]"
+        );
+        let rows = rel_on(q, &query)?;
+        returned += rows.len();
+        for row in rows {
+            let mid = MeasureId(convert::as_u32(&row[0])?);
+            let vt = model
+                .measures
+                .get(&mid)
+                .map(|m| m.value_type)
+                .ok_or_else(|| {
+                    StoreError::Integrity(format!("cell for unknown measure {mid:?}"))
+                })?;
+            let coord: Coordinate = serde_json::from_str(&convert::as_string(&row[1])?)?;
+            let value = match (attr, vt) {
+                (VALUE_NUMBER, ValueType::Enum) => Value::Enum(convert::as_f64(&row[2])? as u32),
+                (VALUE_NUMBER, _) => Value::Number(convert::as_f64(&row[2])?),
+                (VALUE_BOOLEAN, _) => Value::Boolean(convert::as_bool(&row[2])?),
+                (_, ValueType::DateTime) => {
+                    let text = convert::as_string(&row[2])?;
+                    match chrono::DateTime::parse_from_rfc3339(&text) {
+                        Ok(dt) => Value::DateTime(dt.with_timezone(&chrono::Utc)),
+                        Err(_) => Value::Text(text),
+                    }
+                }
+                _ => Value::Text(convert::as_string(&row[2])?),
+            };
+            // A cell carries one value attribute, but a store written
+            // before re-saves retracted the old one may hold several: the
+            // attribute matching the measure's declared type wins.
+            let key = (mid, coord);
+            if attr == value_attr(vt) || !model.inputs.contains_key(&key) {
+                model.inputs.insert(key, value);
+            }
+        }
+    }
+    Ok(returned)
+}
+
+fn load_views(q: &impl mentat::Queryable, model: &mut Model) -> Result<()> {
+    let query = "[:find ?json :where [?e :view/id _] [?e :view/json ?json]]";
+    for row in rel_on(q, query)? {
+        let json = convert::as_string(&row[0])?;
+        let v: improv_core_model::View = serde_json::from_str(&json)?;
+        model.views.insert(v.id, v);
+    }
+    Ok(())
+}
+
+fn load_meta(q: &impl mentat::Queryable, model: &mut Model) -> Result<()> {
+    if let Some(json) = scalar_string(
+        q,
+        "[:find ?j . :where [?e :meta/singleton 1] [?e :meta/external-fns ?j]]",
+    )? {
+        model.external_fns = serde_json::from_str(&json)?;
+    }
+    if let Some(json) = scalar_string(
+        q,
+        "[:find ?j . :where [?e :meta/singleton 1] [?e :meta/external-calls ?j]]",
+    )? {
+        model.external_calls = serde_json::from_str(&json)?;
+    }
+    if let Some(json) = scalar_string(
+        q,
+        "[:find ?j . :where [?e :meta/singleton 1] [?e :meta/scenarios ?j]]",
+    )? {
+        model.scenarios = serde_json::from_str(&json)?;
+    }
+    if let Some(json) = scalar_string(
+        q,
+        "[:find ?j . :where [?e :meta/singleton 1] [?e :meta/lambdas ?j]]",
+    )? {
+        model.lambdas = improv_core_model::json::from_str(&json)?;
+    }
+    Ok(())
+}
+
+fn scalar_on(q: &impl mentat::Queryable, query: &str) -> Result<Option<TypedValue>> {
+    let out = q.q_once(query, None)?;
+    let s = out
+        .results
+        .into_scalar()
+        .map_err(|e| StoreError::Mentat(e.to_string()))?;
+    Ok(s.and_then(|b| b.into_scalar()))
+}
+
+fn scalar_string(q: &impl mentat::Queryable, query: &str) -> Result<Option<String>> {
+    match scalar_on(q, query)? {
+        Some(tv) => Ok(Some(convert::as_string(&tv)?)),
+        None => Ok(None),
     }
 }
 
@@ -2373,6 +2381,57 @@ mod tests {
         s.save_changes(&m, &many, false).expect("bulk");
         let back = ModelStore::open(&path).unwrap().load_model().unwrap();
         assert_eq!(back, m);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Every save writes one number to N's cells and its text to T's, so a
+    /// load that reads the two on either side of a save shows it.
+    #[test]
+    fn a_load_never_mixes_two_saves() {
+        let path = temp_store_path("torn");
+        let fill = |m: &mut Model, v: u32| {
+            for i in 0..4 {
+                let a = (CategoryId(1), ItemId(10 + i));
+                let at = Coordinate::from_pairs([a, (CategoryId(2), ItemId(20))]);
+                m.set_input(MeasureId(100), at, Value::Number(f64::from(v)));
+                let at = Coordinate::from_pairs([a]);
+                m.set_input(MeasureId(101), at, Value::Text(v.to_string()));
+            }
+        };
+        let mut m = edit_model();
+        fill(&mut m, 0);
+        let mut writer = ModelStore::open(&path).expect("open");
+        writer.save_model(&m).expect("seed");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut v = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    v += 1;
+                    fill(&mut m, v);
+                    writer.save_model(&m).expect("save");
+                }
+            });
+            let mut reader = ModelStore::open(&path).expect("open");
+            let mut mixed = Vec::new();
+            for _ in 0..300 {
+                let m = reader.load_model().expect("load");
+                let mut seen: Vec<String> = (m.inputs.values())
+                    .map(|v| match v {
+                        Value::Number(n) => n.to_string(),
+                        Value::Text(t) => t.clone(),
+                        v => panic!("{v:?}"),
+                    })
+                    .collect();
+                seen.sort();
+                seen.dedup();
+                if seen.len() > 1 {
+                    mixed.push(seen);
+                }
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(mixed.is_empty(), "{} of 300: {mixed:?}", mixed.len());
+        });
         let _ = std::fs::remove_file(&path);
     }
 

@@ -202,7 +202,8 @@ writer's changes are picked up.
 
 ## Load
 
-`load_model` runs Datalog queries and rebuilds the `Model`:
+`load_model` runs Datalog queries, all in one read transaction (so it never
+sees half of another program's save), and rebuilds the `Model`:
 
 - categories, then items (each relinked to its category, which lists them by
   id: the order `PREV`, `LAST` and `NPV` walk);
