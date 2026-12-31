@@ -274,7 +274,7 @@ Usage: improv export <db>
 
 Import a SQLite query into a new SQL-backed input measure.
 
-Each dimension spec maps a result column to a category (its distinct values become items); the value column holds the numbers. Re-run the query with refresh-sql. Example: improv import-sql m.db sales.db 100 Revenue "SELECT t,p,r FROM sales" r t:1:Time p:2:Product
+Each dimension spec maps a result column to a category (its distinct values become items); the value column holds the numbers. Re-run the query with refresh-sql. An import that would stop a formula from building is refused. Example: improv import-sql m.db sales.db 100 Revenue "SELECT t,p,r FROM sales" r t:1:Time p:2:Product
 
 ```text
 Usage: improv import-sql [OPTIONS] <db> <source.sqlite> <measure-id> <measure-name> <SELECT> <value-col> <dim-col:cat-id:cat-name>...
@@ -360,7 +360,7 @@ Usage: improv export-sql <db> <target.sqlite> <measure> <table> <value-col>
 
 Import a CSV or TSV file into a new input measure.
 
-Columns are header names, or 0-based indices with --no-header. The delimiter is a comma unless --tsv is given or the file ends in .tsv. Example: improv import-csv m.db sales.csv 100 Revenue r t:1:Time p:2:Product
+Columns are header names, or 0-based indices with --no-header. The delimiter is a comma unless --tsv is given or the file ends in .tsv. An import that would stop a formula from building is refused. Example: improv import-csv m.db sales.csv 100 Revenue r t:1:Time p:2:Product
 
 ```text
 Usage: improv import-csv [OPTIONS] <db> <file.csv> <measure-id> <measure-name> <value-col> <dim-col:cat-id:cat-name>...

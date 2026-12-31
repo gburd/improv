@@ -9,7 +9,7 @@ improv\-import\-csv \- Import a CSV or TSV file into a new input measure
 .SH DESCRIPTION
 Import a CSV or TSV file into a new input measure.
 .PP
-Columns are header names, or 0\-based indices with \-\-no\-header. The delimiter is a comma unless \-\-tsv is given or the file ends in .tsv. Example: improv import\-csv m.db sales.csv 100 Revenue r t:1:Time p:2:Product
+Columns are header names, or 0\-based indices with \-\-no\-header. The delimiter is a comma unless \-\-tsv is given or the file ends in .tsv. An import that would stop a formula from building is refused. Example: improv import\-csv m.db sales.csv 100 Revenue r t:1:Time p:2:Product
 .SH OPTIONS
 .TP
 \fB\-\-tsv\fR

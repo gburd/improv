@@ -2344,3 +2344,59 @@ fn a_failed_command_leaves_nothing_behind() {
     assert!(!Path::new(&missing).exists());
     assert!(!Path::new(&new).exists());
 }
+
+/// An import that would stop a formula from building is refused, naming
+/// it; in a model that does not build already, an import is the way out.
+#[test]
+fn an_import_may_not_break_a_formula() {
+    let (dir, db) = model("import-breaks");
+    ok(&[
+        "add-measure",
+        &db,
+        "110",
+        "Flag",
+        "boolean",
+        "input",
+        "Product",
+    ]);
+    ok(&["define", &db, "111", "Flagged = IF(Flag, 1, 0)"]);
+    let csv = file(&dir, "f.csv");
+    std::fs::write(&csv, "p,v\nWidgetA,1\n").unwrap();
+    let before = load(&db);
+    let import: Vec<&str> = vec!["import-csv", &db, &csv, "110", "Flag", "v", "p:2:Product"];
+    fails_with(
+        &import,
+        "nothing imported: it would break the formula of Flagged: ",
+    );
+    let src = file(&dir, "s.sqlite");
+    rusqlite::Connection::open(&src)
+        .unwrap()
+        .execute_batch("CREATE TABLE s(p TEXT, v REAL); INSERT INTO s VALUES ('WidgetA', 1);")
+        .unwrap();
+    fails_with(
+        &[
+            "import-sql",
+            &db,
+            &src,
+            "110",
+            "Flag",
+            "SELECT p, v FROM s",
+            "v",
+            "p:2:Product",
+        ],
+        "nothing imported: it would break the formula of Flagged: ",
+    );
+    assert_eq!(load(&db), before);
+    // As an import by an older release left it.
+    let mut m = before;
+    let flag = m
+        .measures
+        .get_mut(&improv_core_model::MeasureId(110))
+        .unwrap();
+    flag.value_type = improv_core_model::ValueType::Number;
+    improv_store::Store::open(&db)
+        .unwrap()
+        .save_model(&m)
+        .unwrap();
+    ok(&import);
+}

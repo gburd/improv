@@ -569,6 +569,43 @@ fn build_engine(model: &Model) -> Result<(Option<Engine>, Snapshot), String> {
     Ok((Some(e), s))
 }
 
+/// The derived measures whose formulas do not compile, in id order, and why.
+fn broken_formulas(model: &Model) -> Vec<(MeasureId, String)> {
+    let ctx = improv_engine::compiler::CompileContext::for_model(model);
+    measure_order(model)
+        .into_iter()
+        .filter_map(|id| match &model.measures[&id].kind {
+            MeasureKind::Derived(f) => improv_engine::compiler::compile_formula(&ctx, id, f)
+                .err()
+                .map(|e| (id, e.to_string())),
+            MeasureKind::Input => None,
+        })
+        .collect()
+}
+
+/// A formula of `after` that does not compile, and did in `before` or is the
+/// one just given to `defined`: `Name: why`.
+fn newly_broken(before: &Model, after: &Model, defined: Option<MeasureId>) -> Option<String> {
+    let old = broken_formulas(before);
+    let known = |id| Some(id) != defined && old.iter().any(|(o, _)| *o == id);
+    let (id, why) = (broken_formulas(after).into_iter()).find(|(id, _)| !known(*id))?;
+    Some(format!("{}: {why}", after.measures[&id].name))
+}
+
+/// Why [`build_engine`] failed on `model` with `error`: the first formula
+/// that does not compile, named, or `error` itself (a cycle names its own).
+fn why_not_built(model: &Model, error: String) -> String {
+    let broken = broken_formulas(model);
+    let Some((id, why)) = broken.first() else {
+        return error;
+    };
+    let more = match broken.len() - 1 {
+        0 => String::new(),
+        n => format!(" (and {n} more)"),
+    };
+    format!("{}: {why}{more}", model.measures[id].name)
+}
+
 /// How many changes `u` can undo.
 const UNDO_DEPTH: usize = 50;
 
@@ -662,6 +699,9 @@ pub struct App {
     pub engine: Option<Engine>,
     /// Latest derived-measure values from the engine.
     pub snapshot: Snapshot,
+    /// Why there is no engine although there are formulas: one of them does
+    /// not build. The status box says so until it does.
+    pub broken: Option<String>,
     /// The last saved view applied via `cycle_view`, so cycling advances.
     pub applied_view: Option<ViewId>,
     /// When `Some`, edit mode is active and this holds the in-progress text:
@@ -764,11 +804,18 @@ pub fn save_error(e: improv_store::StoreError) -> String {
 }
 
 impl App {
-    pub fn new(model: Model) -> Result<App, String> {
+    /// The session over `model`. A formula that does not build (an import
+    /// by an older release changed what it reads, say) leaves every derived
+    /// cell blank and [`App::broken`] set, so that it can be mended here.
+    pub fn new(model: Model) -> App {
         let measures = measure_order(&model);
 
         // Track every derived measure in one engine, built once.
-        let (engine, snapshot) = build_engine(&model)?;
+        let (built, broken) = match build_engine(&model) {
+            Ok(built) => (built, None),
+            Err(e) => (Default::default(), Some(why_not_built(&model, e))),
+        };
+        let (engine, snapshot) = built;
 
         let selected = 0;
         let natural_axes = |mid: MeasureId| -> Vec<CategoryId> {
@@ -783,7 +830,7 @@ impl App {
         let axis_order = natural_axes(first);
         let grid = build_grid(&model, first, &snapshot);
         let page_idx = vec![0; grid.pages.len()];
-        Ok(App {
+        App {
             model,
             measures,
             selected,
@@ -793,6 +840,7 @@ impl App {
             should_quit: false,
             engine,
             snapshot,
+            broken,
             applied_view: None,
             edit: None,
             status: None,
@@ -817,7 +865,7 @@ impl App {
             confirm_constant: None,
             unsaved: false,
             autosave_due: false,
-        })
+        }
     }
 
     fn reselect(&mut self) {
@@ -1282,7 +1330,7 @@ impl App {
         }
         m.value_type = value_type;
         m.kind = MeasureKind::Derived(formula);
-        self.commit_model(candidate)?;
+        self.commit_model(candidate, Some(id))?;
         if reshaped {
             self.relayout(Some(id));
         } else {
@@ -1383,16 +1431,29 @@ impl App {
                 )
             }
         };
-        self.commit_model(model)?;
+        self.commit_model(model, show)?;
         self.relayout(show);
         Ok(msg)
     }
 
-    /// Make `candidate` the model and the replaced one an undo point. It is
-    /// built into a fresh engine first, so on failure nothing changes. The
-    /// caller refreshes the grid.
-    fn commit_model(&mut self, candidate: Model) -> Result<(), String> {
-        (self.engine, self.snapshot) = build_engine(&candidate)?;
+    /// Make `candidate`, which gives `defined` a formula, the model, and the
+    /// replaced one an undo point. It is built into a fresh engine first, so
+    /// on failure nothing changes. The caller refreshes the grid.
+    fn commit_model(&mut self, candidate: Model, defined: Option<MeasureId>) -> Result<(), String> {
+        match build_engine(&candidate) {
+            Ok(built) => ((self.engine, self.snapshot), self.broken) = (built, None),
+            Err(e) if self.broken.is_none() => return Err(e),
+            // The model did not build before either: its formulas are mended
+            // one at a time, so one that breaks no other is taken.
+            Err(e) => {
+                improv_engine::dataflow::derived_build_order(&candidate, defined.as_slice())
+                    .map_err(|e| e.to_string())?;
+                if let Some(why) = newly_broken(&self.model, &candidate, defined) {
+                    return Err(why);
+                }
+                self.broken = Some(why_not_built(&candidate, e));
+            }
+        }
         let prior = std::mem::replace(&mut self.model, candidate);
         self.record_history(prior);
         Ok(())
@@ -1916,6 +1977,11 @@ impl App {
         let mut model = self.model.clone();
         match import_csv(&mut model, &spec) {
             Ok(n) => {
+                if let Some(why) = newly_broken(&self.model, &model, None) {
+                    return format!(
+                        "import-csv: nothing imported: it would break the formula of {why}"
+                    );
+                }
                 let msg = format!("imported {n} cell(s) into measure '{measure_name}'");
                 self.adopt(model, None, msg)
             }
@@ -1948,6 +2014,7 @@ impl App {
     fn rebuild(&mut self, show: Option<MeasureId>) -> Result<(), String> {
         let built = build_engine(&self.model);
         let err = built.as_ref().err().cloned();
+        self.broken = err.clone().map(|e| why_not_built(&self.model, e));
         (self.engine, self.snapshot) = built.unwrap_or_default();
         self.relayout(show);
         err.map_or(Ok(()), Err)
@@ -2416,7 +2483,7 @@ pub(crate) mod tests {
     #[test]
     fn derived_grid_has_right_dims_and_values() {
         let model = revenue_model();
-        let app = App::new(model).unwrap();
+        let app = App::new(model);
         let grid = build_grid(&app.model, MeasureId(102), &app.snapshot); // Revenue[Time, Product]
         assert_eq!(grid.n_rows(), 2, "two Time items");
         assert_eq!(grid.n_cols(), 2, "two Product items");
@@ -2452,7 +2519,7 @@ pub(crate) mod tests {
             Coordinate::from_pairs([(p, ItemId(20))]),
             Value::Text("hello".into()),
         );
-        let app = App::new(model).unwrap();
+        let app = App::new(model);
         let grid = build_grid(&app.model, MeasureId(300), &app.snapshot);
         assert_eq!(grid.display_at(0, 0), "hello");
         assert_eq!(grid.value_at(0, 0), None, "text cell has no numeric value");
@@ -2482,7 +2549,7 @@ pub(crate) mod tests {
     #[test]
     fn measure_cycling_wraps_in_id_order() {
         let model = revenue_model();
-        let mut app = App::new(model).unwrap();
+        let mut app = App::new(model);
         assert_eq!(app.grid.measure, MeasureId(100), "Price, not Revenue");
         app.next_measure();
         assert_eq!(app.grid.measure, MeasureId(101)); // then Quantity (id 101)
@@ -2496,7 +2563,7 @@ pub(crate) mod tests {
     /// with none it stays on its first measure.
     #[test]
     fn a_model_opens_on_its_first_view_else_its_first_measure() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.open_first_view();
         assert_eq!((app.grid.measure, app.applied_view), (MeasureId(100), None));
         let mut m = revenue_model();
@@ -2510,7 +2577,7 @@ pub(crate) mod tests {
                 vec![],
             ));
         }
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         app.open_first_view();
         assert_eq!(app.grid.measure, MeasureId(102));
         assert_eq!(app.applied_view, Some(ViewId(2)));
@@ -2527,7 +2594,7 @@ pub(crate) mod tests {
     #[test]
     fn cursor_stays_in_bounds() {
         let model = revenue_model();
-        let mut app = App::new(model).unwrap();
+        let mut app = App::new(model);
         view(&mut app, MeasureId(102));
         // Revenue grid is 2x2. Push cursor past every edge.
         app.move_cursor(-5, -5);
@@ -2563,7 +2630,7 @@ pub(crate) mod tests {
     /// a text measure has none.
     #[test]
     fn the_format_prompt_formats_the_viewed_measure() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         app.apply_edit(0, 0, 1234567.891).unwrap();
         let w0 = app.grid.widths[0];
@@ -2606,7 +2673,7 @@ pub(crate) mod tests {
         let mut m = revenue_model();
         m.measures.remove(&MeasureId(102));
         m.measures.get_mut(&MeasureId(100)).unwrap().value_type = ValueType::Text;
-        let mut t = App::new(m).unwrap();
+        let mut t = App::new(m);
         view(&mut t, MeasureId(100));
         t.begin_format();
         assert!(t.command.is_none());
@@ -2614,7 +2681,7 @@ pub(crate) mod tests {
             t.status.as_deref(),
             Some("Price holds no numbers to format")
         );
-        let mut empty = App::new(Model::new()).unwrap();
+        let mut empty = App::new(Model::new());
         empty.begin_format();
         assert_eq!(empty.status.as_deref(), Some(EMPTY));
         empty.command = Some((CommandKind::Format, "2".into()));
@@ -2626,7 +2693,7 @@ pub(crate) mod tests {
     /// (one parser, `Locale::parse_number`), and in German `1.500,25`.
     #[test]
     fn a_number_cell_takes_1_500_and_a_currency_sign() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         for (typed, want) in [
             ("1,500", "1500"),
@@ -2660,7 +2727,7 @@ pub(crate) mod tests {
 
     #[test]
     fn editing_input_recomputes_derived_via_engine() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         // View Quantity[Time, Product]; rows=Time(2025,2026), cols=Product(WidgetA,WidgetB).
         view(&mut app, MeasureId(101));
         // Cell [0,0] = Quantity[2025, WidgetA]; confirm the mapping first.
@@ -2702,7 +2769,7 @@ pub(crate) mod tests {
     /// derived cell it explains; on no cell it says so.
     #[test]
     fn typing_on_a_cell_starts_an_edit_with_that_key() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         app.type_into_cell('-');
         assert_eq!(app.edit.as_deref(), Some("-"));
@@ -2713,7 +2780,7 @@ pub(crate) mod tests {
         app.type_into_cell('7');
         assert!(app.edit.is_none());
         assert_eq!(app.status.as_deref(), Some(DERIVED));
-        let mut empty = App::new(Model::new()).unwrap();
+        let mut empty = App::new(Model::new());
         empty.type_into_cell('1');
         assert!(empty.edit.is_none());
         assert_eq!(empty.status.as_deref(), Some(EMPTY));
@@ -2724,7 +2791,7 @@ pub(crate) mod tests {
     /// Enter on the same text. Esc, or a changed text, starts over.
     #[test]
     fn a_formula_does_not_become_a_constant_by_accident() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(102));
         let formula = app.model.measures[&MeasureId(102)].kind.clone();
         app.enter_cell();
@@ -2771,7 +2838,7 @@ pub(crate) mod tests {
     /// undoable change; clearing an empty cell records nothing.
     #[test]
     fn an_empty_edit_clears_the_cell() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         app.begin_edit();
         app.edit = Some("  ".into());
@@ -2795,7 +2862,7 @@ pub(crate) mod tests {
 
     #[test]
     fn editing_derived_cell_is_rejected() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(102)); // Revenue is derived
         let before = app.model.clone();
         let err = app.apply_edit(0, 0, 42.0);
@@ -2826,7 +2893,7 @@ pub(crate) mod tests {
             description: None,
             format: None,
         });
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         view(&mut app, MeasureId(103));
         assert_eq!(
             app.formula_text().as_deref(),
@@ -2877,7 +2944,7 @@ pub(crate) mod tests {
 
     #[test]
     fn editing_a_formula_recomputes_or_reports_the_error() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(102));
         app.begin_edit();
         // The seeded controlled English commits back unchanged.
@@ -2934,7 +3001,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cursor_maps_to_expected_coordinate() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101)); // Quantity[Time, Product], 2x2
 
         // [1,1] = Quantity[2026, WidgetB] = Time(11), Product(21).
@@ -2994,7 +3061,7 @@ pub(crate) mod tests {
             Value::Number(250.0),
         );
 
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         // One page dimension (Region), starting on North (index 0).
         assert_eq!(app.grid.pages.len(), 1);
         assert_eq!(app.grid.pages[0].item_name, "North");
@@ -3032,7 +3099,7 @@ pub(crate) mod tests {
     fn engine_only_for_formulas_that_build() {
         let mut m = revenue_model();
         m.measures.remove(&MeasureId(102));
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         assert!(app.engine.is_none());
         view(&mut app, MeasureId(101));
         app.apply_edit(0, 0, 7.0).unwrap();
@@ -3046,13 +3113,15 @@ pub(crate) mod tests {
             .err()
             .unwrap()
             .to_string();
-        assert_eq!(App::new(m).err(), Some(want));
+        let app = App::new(m);
+        assert!(app.engine.is_none());
+        assert_eq!(app.broken, Some(want.replace("compile error", "Revenue")));
     }
 
     #[test]
     fn pivot_swaps_axes() {
         // Revenue[Time, Product]: rows=Time, cols=Product initially.
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101)); // Quantity[Time, Product] input, 2x2
         assert_eq!(app.grid.row_cat.as_ref().unwrap().1, "Time");
         assert_eq!(app.grid.col_cat.as_ref().unwrap().1, "Product");
@@ -3088,7 +3157,7 @@ pub(crate) mod tests {
                 format: None,
             });
         }
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         let at = Coordinate::from_pairs([(time, ItemId(10))]);
         view(&mut app, MeasureId(200));
         app.edit = Some("hi there".into());
@@ -3148,7 +3217,7 @@ pub(crate) mod tests {
             description: None,
             format: None,
         });
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         let key = encode_coord(&at);
         let hot_at = |app: &App| app.snapshot[&MeasureId(202)].get(&key).cloned();
         assert_eq!(hot_at(&app), Some(CellValue::Bool(true)));
@@ -3186,7 +3255,7 @@ pub(crate) mod tests {
 
     #[test]
     fn paging_past_an_empty_page_dim_wraps_and_edits_are_refused() {
-        let mut app = App::new(model_with_empty_page()).unwrap();
+        let mut app = App::new(model_with_empty_page());
         view(&mut app, MeasureId(300));
         app.page_idx.clear(); // stale/short page_idx is resynced
         app.page(-1);
@@ -3207,7 +3276,7 @@ pub(crate) mod tests {
 
     #[test]
     fn small_branches_pivot_click_seed_and_no_buffer_commits() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         // Pivot on a 1-D measure is a no-op with a message.
         view(&mut app, MeasureId(100));
         app.axis_order = app.natural_axis_order();
@@ -3266,7 +3335,7 @@ pub(crate) mod tests {
 
     #[test]
     fn views_cycle_wrap_and_tolerate_missing_measures() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.cycle_view();
         assert!(app.status.as_deref().unwrap().starts_with("no saved views"));
         view(&mut app, MeasureId(101));
@@ -3301,7 +3370,7 @@ pub(crate) mod tests {
 
     #[test]
     fn re_showing_every_filtered_item_drops_the_filter() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         let time = CategoryId(1);
         app.toggle_filter_item(time, ItemId(10));
         app.toggle_filter_item(time, ItemId(11));
@@ -3342,7 +3411,7 @@ pub(crate) mod tests {
         let g = build_grid(&m, MeasureId(400), &s);
         assert_eq!(g.rows.last().unwrap().1, "29");
         assert_eq!(g.col_cat.unwrap().1, "8");
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         view(&mut app, MeasureId(400));
         app.axis_order = app.natural_axis_order();
         app.pivot();
@@ -3351,7 +3420,7 @@ pub(crate) mod tests {
 
     #[test]
     fn shift_arrows_select_a_range_and_sum_it() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101)); // [[100, 50], [120, 80]]
         assert_eq!(app.selection_sum(), Some(100.0));
         app.step(1, 0, true);
@@ -3371,14 +3440,14 @@ pub(crate) mod tests {
         assert_eq!(app.formula_text().as_deref(), Some("Price * Quantity"));
         let mut m = revenue_model();
         m.inputs.clear();
-        assert_eq!(App::new(m).unwrap().selection_sum(), None);
+        assert_eq!(App::new(m).selection_sum(), None);
     }
 
     #[test]
     fn edit_on_fully_filtered_axis_is_refused_not_written() {
         // Regression: filtering out every row left a cursor on "no row"; an
         // edit then stored a cell whose coordinate lacked the row category.
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         let time = CategoryId(1);
         app.toggle_filter_item(time, ItemId(10));
@@ -3394,7 +3463,7 @@ pub(crate) mod tests {
 
     #[test]
     fn click_moves_cursor_to_cell() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101)); // 2x2
                                         // Simulate the geometry a render would record.
         app.grid_geom = Some(GridGeom {
@@ -3420,7 +3489,7 @@ pub(crate) mod tests {
 
     #[test]
     fn filter_hides_a_row_item_from_the_grid() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101)); // Quantity[Time, Product]: rows=Time(2025,2026)
         assert_eq!(app.grid.n_rows(), 2);
         // Hide 2026 (ItemId 11) from the Time row axis.
@@ -3437,7 +3506,7 @@ pub(crate) mod tests {
 
     #[test]
     fn save_view_captures_axis_order_and_filters() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101)); // Quantity[Time, Product]
         app.pivot(); // rows=Product, cols=Time
         app.toggle_filter_item(CategoryId(2), ItemId(21)); // hide WidgetB
@@ -3458,13 +3527,13 @@ pub(crate) mod tests {
     #[test]
     fn apply_view_restores_axis_order_and_filters() {
         // Build a view from one app, apply it to a fresh app -> layout matches.
-        let mut src = App::new(revenue_model()).unwrap();
+        let mut src = App::new(revenue_model());
         view(&mut src, MeasureId(101));
         src.pivot(); // rows=Product, cols=Time
         src.toggle_filter_item(CategoryId(2), ItemId(21)); // hide WidgetB
         let v = src.build_view(ViewId(1), "L1");
 
-        let mut dst = App::new(revenue_model()).unwrap();
+        let mut dst = App::new(revenue_model());
         assert_ne!(dst.grid.measure, MeasureId(101)); // starts on Price
         dst.apply_view(&v);
 
@@ -3519,13 +3588,13 @@ pub(crate) mod tests {
             Value::Number(250.0),
         );
 
-        let mut src = App::new(m.clone()).unwrap();
+        let mut src = App::new(m.clone());
         src.page(1); // page Region to South
         assert_eq!(src.grid.pages[0].item_name, "South");
         let v = src.build_view(ViewId(1), "south");
         assert_eq!(v.page_items, vec![(region, ItemId(31))]);
 
-        let mut dst = App::new(m).unwrap();
+        let mut dst = App::new(m);
         assert_eq!(dst.grid.pages[0].item_name, "North");
         dst.apply_view(&v);
         assert_eq!(dst.grid.pages[0].item_name, "South", "page item restored");
@@ -3644,7 +3713,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        let mut app = App::new(starter_model()).unwrap();
+        let mut app = App::new(starter_model());
         app.begin_import_csv();
         assert_eq!(app.command.as_ref().unwrap().0, CommandKind::ImportCsv);
         app.command.as_mut().unwrap().1 = format!(
@@ -3664,16 +3733,16 @@ pub(crate) mod tests {
         assert!(app.measures.contains(&MeasureId(100)));
     }
 
-    /// An import that changes a measure a formula uses reports that the
-    /// formulas no longer build, instead of a bare success (the derived
-    /// measures would silently go blank). One that does not keeps them live.
+    /// An import that would stop a formula from building is refused, naming
+    /// it: every derived measure would go blank. One that does not break any
+    /// keeps them live.
     #[test]
-    fn import_reports_formulas_it_breaks() {
+    fn an_import_may_not_break_a_formula() {
         let csv_path = tmp_path(".csv");
         let _guard = TmpFile(csv_path.clone());
         std::fs::write(&csv_path, "region,v\nNorth,1\nSouth,2\n").unwrap();
         let import = |spec: &str| {
-            let mut app = App::new(revenue_model()).unwrap();
+            let mut app = App::new(revenue_model());
             app.begin_import_csv();
             app.command.as_mut().unwrap().1 = format!("{} {spec}", csv_path.display());
             app.commit_command();
@@ -3683,10 +3752,11 @@ pub(crate) mod tests {
         let app = import("100 Price v region:7:Region");
         let s = app.status.clone().unwrap();
         assert!(
-            s.starts_with("imported 2 cell(s) into measure 'Price'; formulas not recomputed: "),
+            s.starts_with("import-csv: nothing imported: it would break the formula of Revenue: "),
             "{s}"
         );
-        assert!(app.engine.is_none());
+        assert_eq!(app.model, revenue_model());
+        assert!(app.engine.is_some() && app.undo_stack.is_empty());
         // A new measure leaves Revenue computing.
         let mut app = import("200 Sales v region:7:Region");
         assert_eq!(
@@ -3697,7 +3767,7 @@ pub(crate) mod tests {
         view(&mut app, MeasureId(102));
         assert_eq!(app.grid.display_at(0, 0), "1000");
         // The viewed measure stays, re-paged from its first item.
-        let mut app = App::new(model_with_empty_page()).unwrap();
+        let mut app = App::new(model_with_empty_page());
         view(&mut app, MeasureId(300));
         app.page(1);
         assert_eq!(app.grid.pages[0].item_name, "South");
@@ -3716,7 +3786,7 @@ pub(crate) mod tests {
 
     #[test]
     fn undo_and_redo_walk_cell_and_formula_changes() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         let start = app.model.clone();
         app.undo();
         assert_eq!(app.status.as_deref(), Some("nothing to undo"));
@@ -3766,7 +3836,7 @@ pub(crate) mod tests {
     fn undo_keeps_the_cursor_cell() {
         let mut m = revenue_model();
         m.add_item(ItemId(22), CategoryId(2), "WidgetC");
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         view(&mut app, MeasureId(101));
         app.pivot();
         assert_eq!(app.grid.n_rows(), 3, "rows: Product");
@@ -3783,7 +3853,7 @@ pub(crate) mod tests {
 
     #[test]
     fn categories_items_and_input_measures_from_nothing() {
-        let mut app = App::new(Model::new()).unwrap();
+        let mut app = App::new(Model::new());
         assert!(app.measures.is_empty());
         app.begin_edit();
         assert_eq!(app.status.as_deref(), Some(EMPTY));
@@ -3871,7 +3941,7 @@ pub(crate) mod tests {
         m.measures.get_mut(&MeasureId(102)).unwrap().kind = MeasureKind::Derived(Formula::new(
             Expr::Ref(MeasureId(102), DimensionSpec::default()),
         ));
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.model = m;
         app.begin_command(CommandKind::Category);
         app.command.as_mut().unwrap().1 = "Region".into();
@@ -3895,7 +3965,7 @@ pub(crate) mod tests {
     /// GUI's clash rules hold, and each rename undoes.
     #[test]
     fn renames_follow_into_formulas_and_undo() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         let start = app.model.clone();
         let r = |app: &mut App, text: &str| line(app, CommandKind::Rename, text);
         assert_eq!(r(&mut app, "Price"), "rename: type Old = New");
@@ -3958,7 +4028,7 @@ pub(crate) mod tests {
     /// undo step that brings it all back.
     #[test]
     fn deletes_name_their_blockers_and_undo() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         app.save_view("Quantities");
         let start = app.model.clone();
@@ -4033,7 +4103,7 @@ pub(crate) mod tests {
     /// deletes one; each is an undo step, and names stay unique.
     #[test]
     fn views_are_named_renamed_and_deleted() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         let s = |app: &mut App, text: &str| line(app, CommandKind::SaveView, text);
         let v = |app: &mut App, text: &str| line(app, CommandKind::Views, text);
         assert_eq!(
@@ -4094,7 +4164,7 @@ pub(crate) mod tests {
         app.cycle_view();
         app.undo();
         assert_eq!(app.applied_view, None);
-        let mut empty = App::new(Model::new()).unwrap();
+        let mut empty = App::new(Model::new());
         assert_eq!(s(&mut empty, "x"), EMPTY);
     }
 
@@ -4120,7 +4190,7 @@ pub(crate) mod tests {
             )]
             .into(),
         });
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         let d = |app: &mut App, text: &str| line(app, CommandKind::Delete, text);
         assert_eq!(
             d(&mut app, "2025"),
@@ -4142,7 +4212,7 @@ pub(crate) mod tests {
             "delete: Revenue still reads Price (delete or redefine it first)"
         );
         // Deleting with formulas that no longer build still deletes, and says so.
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.model.measures.get_mut(&MeasureId(102)).unwrap().kind = MeasureKind::Derived(
             Formula::new(Expr::Ref(MeasureId(102), DimensionSpec::default())),
         );
@@ -4153,7 +4223,7 @@ pub(crate) mod tests {
         m.add_category(CategoryId(3), "Year");
         let pos = parse_formula_text(&m, "Price * POSITION(Year)").unwrap();
         m.measures.get_mut(&MeasureId(102)).unwrap().kind = MeasureKind::Derived(pos);
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         assert_eq!(
             d(&mut app, "Year"),
             "delete: Revenue still uses Year (delete or redefine it first)"
@@ -4169,7 +4239,7 @@ pub(crate) mod tests {
             },
         );
         m.measures.remove(&MeasureId(102));
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         assert_eq!(
             d(&mut app, "Price"),
             "delete: Quantity still reads Price (delete or redefine it first)"
@@ -4178,7 +4248,7 @@ pub(crate) mod tests {
 
     #[test]
     fn define_line_adds_measures_and_lambdas() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         let define = |app: &mut App, text: &str| {
             app.begin_define();
             app.edit = Some(text.into());
@@ -4278,7 +4348,7 @@ pub(crate) mod tests {
         let path = tmp_path("tui-incr.db");
         let _guard = TmpFile(path.clone());
         let p = path.to_str().unwrap();
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.save(p).unwrap();
         view(&mut app, MeasureId(101));
         app.apply_edit(0, 0, 5.0).unwrap();
@@ -4300,7 +4370,7 @@ pub(crate) mod tests {
         let path = tmp_path("tui-write.db");
         let _guard = TmpFile(path.clone());
         let p = path.to_str().unwrap();
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.write(p);
         assert_eq!(app.status.as_deref(), Some("saved"));
         view(&mut app, MeasureId(101));
@@ -4318,29 +4388,28 @@ pub(crate) mod tests {
         let csv_path = tmp_path(".csv");
         let _guard = TmpFile(csv_path.clone());
         std::fs::write(&csv_path, "region,v\nNorth,1\nSouth,2\n").unwrap();
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut m = revenue_model();
+        m.measures.remove(&MeasureId(102)); // it would refuse the imports
+        let mut app = App::new(m);
         let start = app.model.clone();
         let import = |app: &mut App, line: String| {
             app.begin_import_csv();
             app.command.as_mut().unwrap().1 = line;
             app.commit_command();
         };
-        // Price becomes Price[Region]: the formulas no longer build.
+        // Price becomes Price[Region].
         view(&mut app, MeasureId(100));
         import(
             &mut app,
             format!("{} 100 Price v region:7:Region", csv_path.display()),
         );
-        assert!(app.engine.is_none());
         assert_eq!(app.grid.row_cat.as_ref().unwrap().1, "Region");
         app.undo();
         assert_eq!(app.model, start);
-        assert!(app.engine.is_some());
         // The undo changed Price's categories: its natural layout is back.
         assert_eq!(app.grid.row_cat.as_ref().unwrap().1, "Product");
         app.redo();
-        let s = app.status.clone().unwrap();
-        assert!(s.starts_with("redone; formulas not recomputed: "), "{s}");
+        assert_eq!(app.status.as_deref(), Some("redone"));
         app.undo();
         let missing = tmp_path(".csv");
         import(
@@ -4363,7 +4432,7 @@ pub(crate) mod tests {
 
     #[test]
     fn undo_history_is_bounded() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         for i in 0..UNDO_DEPTH + 5 {
             app.apply_edit(0, 0, i as f64).unwrap();
@@ -4382,7 +4451,7 @@ pub(crate) mod tests {
 
     #[test]
     fn import_command_reports_parse_error_and_exits_mode() {
-        let mut app = App::new(starter_model()).unwrap();
+        let mut app = App::new(starter_model());
         app.begin_import_csv();
         app.command.as_mut().unwrap().1 = "sales.csv notanumber Revenue revenue".to_string();
         app.commit_command();
@@ -4412,7 +4481,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        let mut app = App::new(starter_model()).unwrap();
+        let mut app = App::new(starter_model());
         app.begin_import_csv();
         app.command.as_mut().unwrap().1 = format!(
             "{} 100 Revenue revenue time:1:Time product:2:Product",
@@ -4439,7 +4508,7 @@ pub(crate) mod tests {
 
     #[test]
     fn export_command_reports_error_for_unknown_measure() {
-        let mut app = App::new(starter_model()).unwrap();
+        let mut app = App::new(starter_model());
         app.begin_export_csv();
         app.command.as_mut().unwrap().1 = "out.csv 999".to_string();
         app.commit_command();
@@ -4453,7 +4522,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cancel_command_clears_state_without_side_effects() {
-        let mut app = App::new(starter_model()).unwrap();
+        let mut app = App::new(starter_model());
         app.begin_import_csv();
         app.command.as_mut().unwrap().1 = "whatever".to_string();
         app.cancel_command();
@@ -4481,7 +4550,7 @@ pub(crate) mod tests {
         let path = tmp_path(".undo-theirs.db");
         let _guard = TmpFile(path.clone());
         let p = path.to_str().unwrap();
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         // The session holds a token, as one that loaded the file does.
         let mut s = improv_store::Store::open(p).unwrap();
         s.save_model(&app.model).unwrap();
@@ -4551,7 +4620,7 @@ pub(crate) mod tests {
         let path = tmp_path(".undo-same.db");
         let _guard = TmpFile(path.clone());
         let p = path.to_str().unwrap();
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         let mut s = improv_store::Store::open(p).unwrap();
         s.save_model(&app.model).unwrap();
         s.load_model().unwrap();

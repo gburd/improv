@@ -279,7 +279,8 @@ pub enum Cmd {
     ///
     /// Each dimension spec maps a result column to a category (its distinct
     /// values become items); the value column holds the numbers. Re-run the
-    /// query with refresh-sql. Example: improv import-sql m.db sales.db 100
+    /// query with refresh-sql. An import that would stop a formula from
+    /// building is refused. Example: improv import-sql m.db sales.db 100
     /// Revenue "SELECT t,p,r FROM sales" r t:1:Time p:2:Product
     ImportSql(ImportSql),
     /// Re-run an SQL-backed measure's query and replace its cells.
@@ -348,6 +349,7 @@ pub enum Cmd {
     ///
     /// Columns are header names, or 0-based indices with --no-header. The
     /// delimiter is a comma unless --tsv is given or the file ends in .tsv.
+    /// An import that would stop a formula from building is refused.
     /// Example: improv import-csv m.db sales.csv 100 Revenue r t:1:Time
     /// p:2:Product
     ImportCsv(ImportCsv),

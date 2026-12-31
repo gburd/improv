@@ -196,6 +196,9 @@ fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     if let Some(msg) = &app.status {
         lines.push(Line::from(msg.clone()));
     }
+    if let Some(why) = &app.broken {
+        lines.push(Line::from(format!("formulas not computed: {why}")));
+    }
     if !g.pages.is_empty() {
         let pages = g
             .pages
@@ -598,7 +601,7 @@ mod tests {
     /// lines say "error:".
     #[test]
     fn nothing_is_shown_by_color_alone() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         crate::app::tests::view(&mut app, improv_core_model::MeasureId(102));
         app.step(1, 0, true);
         let buf = draw(&mut app, 100, 30);
@@ -626,7 +629,7 @@ mod tests {
             }
         }
         // A formula error: the bad token underlined, the lines say error.
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.begin_define();
         for c in "Bad = Prise * 2".chars() {
             app.edit_key(crossterm::event::KeyCode::Char(c));
@@ -703,7 +706,7 @@ mod tests {
     #[test]
     fn wide_numbers_widen_their_column_and_never_lose_digits() {
         use improv_core_model::{CategoryId, Coordinate, ItemId, MeasureId};
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         crate::app::tests::view(&mut app, MeasureId(101));
         app.apply_edit(0, 0, 12345678901234.0).unwrap();
         app.apply_edit(1, 0, -1234567590.125).unwrap();
@@ -753,7 +756,7 @@ mod tests {
     #[test]
     fn a_number_format_shows_in_the_grid_and_the_sum() {
         use improv_core_model::{MeasureId, NumberFormat};
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         crate::app::tests::view(&mut app, MeasureId(101));
         app.apply_edit(0, 0, 1234.5).unwrap();
         app.begin_format();
@@ -788,7 +791,7 @@ mod tests {
         // Regression: the grid never scrolled (cursor could sit off-screen),
         // and click hit-testing ignored the row-label column, so clicking a
         // cell selected the column to its right.
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         crate::app::tests::view(&mut app, improv_core_model::MeasureId(101));
         app.cursor_col = 1;
         // 32 cols: border + 14 label + 1 + one 12-wide column fits.
@@ -813,7 +816,7 @@ mod tests {
 
     #[test]
     fn tiny_terminals_render_without_panicking() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.status = Some("a long status message that will not fit".into());
         for (w, h) in [(20, 5), (1, 1), (0, 0), (5, 40), (200, 3)] {
             draw(&mut app, w, h);
@@ -836,7 +839,7 @@ mod tests {
         );
         q.categories.push(improv_core_model::CategoryId(3));
         m.add_measure(q);
-        let mut app = App::new(m).unwrap();
+        let mut app = App::new(m);
         crate::app::tests::view(&mut app, improv_core_model::MeasureId(102));
         let lines = text(&draw(&mut app, 100, 30));
         row_of(&lines, "Revenue = Price * Quantity");
@@ -862,7 +865,7 @@ mod tests {
 
     #[test]
     fn formula_edit_shows_signature_and_ghost_text() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         crate::app::tests::view(&mut app, improv_core_model::MeasureId(102));
         app.begin_edit();
         app.edit = Some("Price * PMT(0.05, 12, ".into());
@@ -904,7 +907,7 @@ mod tests {
 
     #[test]
     fn formula_errors_are_located_and_hinted() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         crate::app::tests::view(&mut app, improv_core_model::MeasureId(102));
         app.begin_edit();
         app.edit = Some("Price * Quantty".into());
@@ -964,7 +967,7 @@ mod tests {
 
     #[test]
     fn help_overlay_lists_searches_and_details() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.help = Some(FnHelp::new());
         let lines = text(&draw(&mut app, 100, 30));
         row_of(&lines, "search> ");
@@ -990,7 +993,7 @@ mod tests {
         let lines = text(&draw(&mut app, 100, 30));
         row_of(&lines, "aliases: AVG");
         // Paging scrolls the list so the selection stays visible.
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         app.help = Some(FnHelp::new());
         draw(&mut app, 100, 30);
         let h = app.help.as_mut().unwrap();
@@ -1014,7 +1017,7 @@ mod tests {
 
     #[test]
     fn empty_model_and_build_prompts_render() {
-        let mut app = App::new(improv_core_model::Model::new()).unwrap();
+        let mut app = App::new(improv_core_model::Model::new());
         let lines = text(&draw(&mut app, 100, 30));
         row_of(&lines, "no measures yet: c adds a category");
         // H1-24: an empty prompt shows its syntax, dimmed; typing hides it.
@@ -1075,7 +1078,7 @@ mod tests {
     /// shows them all.
     #[test]
     fn the_status_box_has_one_line_of_keys() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         // A formula's line above the keys.
         crate::app::tests::view(&mut app, improv_core_model::MeasureId(102));
         for (w, h) in [(80, 24), (110, 32), (30, 24)] {
@@ -1115,7 +1118,7 @@ mod tests {
         // Regression: a fixed 5-row status box (3 inner lines) pushed the
         // edit prompt off-screen once a pages: or filters: line appeared, and
         // the one-line help was cut off at the right edge.
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         crate::app::tests::view(&mut app, improv_core_model::MeasureId(101));
         app.toggle_filter_item(
             improv_core_model::CategoryId(1),

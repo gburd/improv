@@ -264,6 +264,13 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Item names with a comma or a space can be named** in the CLI's `--at`
   (`--at 'Customer=Smith, J'`) and in an `improv stream` line (`Price 15
   Region=North America`). Both were refused.
+- **A broken formula no longer locks a model in the TUI, and an import may
+  not break one.** An import can give a measure another type or other
+  categories, and a formula that reads it may then not build; `improv-tui`
+  refused to open such a model at all. It now opens it with the derived
+  cells blank, names the formula and the reason in the status box, and
+  computes again once it is mended. `improv import-csv`, `import-sql` and
+  the TUI's `I` refuse an import that would break a formula, naming it.
 - **A failed `improv` command leaves nothing behind.** `import-sql` and
   `refresh-sql` made an empty file for a source that did not exist, a failed
   `import-csv` or `import-sql` left a new empty model, and `define` printed

@@ -68,7 +68,7 @@ fn load(path: &str) -> Result<App, String> {
         .and_then(|mut s| Ok((s.load_model()?, s.take_save_token())))
         .map_err(|e| format!("cannot open model '{path}': {e}"))?;
     let saved = model.clone();
-    let mut app = App::new(model)?;
+    let mut app = App::new(model);
     app.save_token = save_token;
     app.saved = Some(saved);
     app.heard = listen(path);
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn typing_an_edit_updates_the_model() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         let mut ev = vec![key(KeyCode::Enter), key(KeyCode::Backspace)];
         ev.extend(chars("x"));
@@ -531,7 +531,7 @@ mod tests {
     /// starts an edit holding just that digit.
     #[test]
     fn typing_replaces_a_cell_and_a_digit_starts_an_edit() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         let mut ev = chars("e350");
         ev.push(key(KeyCode::Enter));
@@ -558,7 +558,7 @@ mod tests {
     /// formula: Enter says why and names `e`.
     #[test]
     fn enter_on_a_derived_cell_keeps_its_formula() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(102));
         let formula = app.model.measures[&MeasureId(102)].kind.clone();
         let ev = vec![
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn navigation_keys_and_release_events() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         let mut release = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
         release.kind = KeyEventKind::Release;
@@ -608,7 +608,7 @@ mod tests {
 
     #[test]
     fn layout_keys_page_pivot_filter_and_status() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         let ev = vec![
             key(KeyCode::Char('[')),
@@ -636,14 +636,14 @@ mod tests {
             description: None,
             format: None,
         });
-        let mut scalar = App::new(m).unwrap();
+        let mut scalar = App::new(m);
         run_events(&mut scalar, "", chars("f")).unwrap();
         assert_eq!(scalar.status.as_deref(), Some("no row category to filter"));
     }
 
     #[test]
     fn mouse_selects_only_in_normal_mode() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         // Status box is 4 rows here (title + 2 help + border); data starts
         // after the grid border + header. Click well inside row 1, col 1.
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn shift_arrows_extend_the_selection() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         let shift = |c| Ok(Event::Key(KeyEvent::new(c, KeyModifiers::SHIFT)));
         let ev = vec![
@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn command_prompt_keys() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         let mut ev = vec![key(KeyCode::Char('E'))];
         ev.extend(chars("xy"));
         ev.extend([
@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn tab_completes_in_a_formula_only() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(102));
         let mut ev = vec![key(KeyCode::Char('e'))];
         ev.extend((0..30).map(|_| key(KeyCode::Backspace)));
@@ -759,7 +759,7 @@ mod tests {
 
     #[test]
     fn help_overlay_keys() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         let mut ev = vec![key(KeyCode::Char('?'))];
         ev.extend(chars("pmtx"));
@@ -804,7 +804,7 @@ mod tests {
     /// shifted text, mid-'€' here, and drawing the marker would panic.
     #[test]
     fn help_insert_drops_the_stale_diagnostic() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(102));
         let mut ev = vec![key(KeyCode::Char('e'))];
         ev.extend((0..30).map(|_| key(KeyCode::Backspace)));
@@ -822,7 +822,7 @@ mod tests {
 
     #[test]
     fn event_errors_stop_the_loop() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         let err = run_events(&mut app, "", vec![Err(io::Error::other("boom"))]);
         assert_eq!(err.unwrap_err().to_string(), "boom");
     }
@@ -835,7 +835,7 @@ mod tests {
             load(p).unwrap().model.measures.is_empty(),
             "a new file opens empty"
         );
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         save(&mut app, p).unwrap();
         // H1-15: S asks for the name; Enter on an empty line takes the default.
         run_events(&mut app, p, chars("S")).unwrap();
@@ -867,7 +867,7 @@ mod tests {
         ev.push(key(KeyCode::Enter));
         run_events(&mut app, p, ev).unwrap();
         assert_eq!(load(p).unwrap().model.views.len(), 1);
-        let mut empty = App::new(improv_core_model::Model::new()).unwrap();
+        let mut empty = App::new(improv_core_model::Model::new());
         run_events(&mut empty, "", chars("S")).unwrap();
         assert_eq!(empty.status.as_deref(), Some(app::EMPTY));
         assert!(empty.command.is_none());
@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn undo_and_redo_keys() {
-        let mut app = App::new(revenue_model()).unwrap();
+        let mut app = App::new(revenue_model());
         view(&mut app, MeasureId(101));
         let mut ev = vec![key(KeyCode::Enter)];
         ev.extend(chars("1000"));
@@ -979,7 +979,7 @@ mod tests {
         let path = tmp_path("tui-h1-5.db");
         let _guard = crate::app::tests::TmpFile(path.clone());
         let p = path.to_str().unwrap();
-        save(&mut App::new(revenue_model()).unwrap(), p).unwrap();
+        save(&mut App::new(revenue_model()), p).unwrap();
         let mut app = load(p).unwrap();
         view(&mut app, MeasureId(101));
         let stored = |m: MeasureId, at: &Coordinate| {
@@ -1053,7 +1053,7 @@ mod tests {
         let path = tmp_path("tui-h1-20.db");
         let _guard = crate::app::tests::TmpFile(path.clone());
         let p = path.to_str().unwrap();
-        save(&mut App::new(revenue_model()).unwrap(), p).unwrap();
+        save(&mut App::new(revenue_model()), p).unwrap();
         let mut app = load(p).unwrap();
         run_events(&mut app, p, chars("R")).unwrap();
         assert_eq!(app.status.as_deref(), Some("reverted to the saved model"));
@@ -1087,7 +1087,7 @@ mod tests {
     fn revert_key_recovers_from_a_save_conflict() {
         let path = tmp_path("tui-revert.db");
         let p = path.to_str().unwrap();
-        save(&mut App::new(revenue_model()).unwrap(), p).unwrap();
+        save(&mut App::new(revenue_model()), p).unwrap();
         let mut a = load(p).unwrap();
         let mut b = load(p).unwrap();
         run_events(
@@ -1298,7 +1298,7 @@ mod tests {
     /// stays, free the space, save, and check the store.
     fn h6_child_disk_full(dir: &str) {
         let db = format!("{dir}/model.db");
-        save(&mut App::new(revenue_model()).unwrap(), &db).expect("seed");
+        save(&mut App::new(revenue_model()), &db).expect("seed");
         let mut app = load(&db).expect("load");
         view(&mut app, MeasureId(101));
         let filler = format!("{dir}/filler");
@@ -1412,7 +1412,7 @@ mod tests {
         let path = tmp_path("tui-h6-two.db");
         let _guard = crate::app::tests::TmpFile(path.clone());
         let p = path.to_str().unwrap();
-        save(&mut App::new(revenue_model()).unwrap(), p).unwrap();
+        save(&mut App::new(revenue_model()), p).unwrap();
         let mut a = load(p).unwrap();
         let mut b = load(p).unwrap();
         for app in [&mut a, &mut b] {
@@ -1486,7 +1486,7 @@ mod tests {
     fn a_key_after_another_writers_save_offers_reload() {
         let path = tmp_path("tui-h9.db");
         let p = path.to_str().unwrap();
-        save(&mut App::new(revenue_model()).unwrap(), p).unwrap();
+        save(&mut App::new(revenue_model()), p).unwrap();
         let mut a = load(p).unwrap();
         run_events(&mut a, p, chars("w")).unwrap();
         run_events(&mut a, p, vec![key(KeyCode::Down)]).unwrap();
@@ -1513,10 +1513,7 @@ mod tests {
         assert_eq!(a.status.as_deref(), Some("reverted to the saved model"));
         // An unreadable store or an unsaved model offers nothing.
         assert_eq!(outside_save(&mut a, "/nonexistent/dir/x.db"), None);
-        assert_eq!(
-            outside_save(&mut App::new(revenue_model()).unwrap(), p),
-            None
-        );
+        assert_eq!(outside_save(&mut App::new(revenue_model()), p), None);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1661,5 +1658,54 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    /// A formula that does not build (an import changed what it reads) does
+    /// not shut the user out: the model opens, says which formula and why,
+    /// its inputs can be edited, and mending the formula computes again.
+    #[test]
+    fn a_model_with_a_broken_formula_opens() {
+        use improv_core_model::ValueType;
+        let path = tmp_path("tui-broken.db");
+        let _guard = crate::app::tests::TmpFile(path.clone());
+        let p = path.to_str().unwrap();
+        let mut m = revenue_model();
+        for id in [103, 104] {
+            let mut x = m.measures[&MeasureId(100)].clone();
+            (x.id, x.name.0) = (MeasureId(id), format!("Twice{id}"));
+            x.kind = improv_core_model::MeasureKind::Derived(
+                app::parse_formula_text(&m, "Price * 2").unwrap(),
+            );
+            m.add_measure(x);
+        }
+        // Text, which none of the three formulas can multiply.
+        m.measures.get_mut(&MeasureId(100)).unwrap().value_type = ValueType::Text;
+        Store::open(p).unwrap().save_model(&m).unwrap();
+
+        let mut app = load(p).unwrap();
+        let screen = lines(&mut app).join("\n");
+        assert!(
+            screen.contains("formulas not computed: Revenue: "),
+            "{screen}"
+        );
+        view(&mut app, MeasureId(101));
+        let mut ev = chars("7");
+        ev.push(key(KeyCode::Enter));
+        run_events(&mut app, p, ev).unwrap();
+        assert_eq!(app.grid.value_at(0, 0), Some(7.0), "inputs still edit");
+        // One formula is mended at a time; the last one brings them all back.
+        for (id, computed) in [(102, false), (103, false), (104, true)] {
+            view(&mut app, MeasureId(id));
+            app.edit = Some("Quantity * 2".into());
+            run_events(&mut app, p, vec![key(KeyCode::Enter)]).unwrap();
+            assert!(app.edit.is_none(), "{id}: {:?}", app.status);
+            let screen = lines(&mut app).join("\n");
+            assert_eq!(
+                !screen.contains("formulas not computed"),
+                computed,
+                "{screen}"
+            );
+        }
+        assert_eq!(app.grid.value_at(0, 0), Some(14.0));
     }
 }

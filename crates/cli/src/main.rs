@@ -1304,9 +1304,33 @@ fn import(db: &str, run: impl Fn(&mut Model) -> Result<usize, String>) -> Result
         }
     };
     let mut model = store.load_model().map_err(|e| e.to_string())?;
+    // An import may give a measure another type or other categories. A formula
+    // that did not build before is no reason to refuse one: it may mend it.
+    let broken: Vec<MeasureId> = broken_formulas(&model).iter().map(|b| b.0).collect();
     let n = run(&mut model)?;
+    if let Some((id, why)) = (broken_formulas(&model).into_iter()).find(|b| !broken.contains(&b.0))
+    {
+        let name = &model.measures[&id].name;
+        return Err(format!(
+            "nothing imported: it would break the formula of {name}: {why}"
+        ));
+    }
     store.save_model(&model).map_err(|e| e.to_string())?;
     Ok(n)
+}
+
+/// The derived measures whose formulas do not compile, by id, and why.
+fn broken_formulas(model: &Model) -> Vec<(MeasureId, String)> {
+    let ctx = improv_engine::compiler::CompileContext::for_model(model);
+    sorted_by(model.measures.values(), |m| m.id.0)
+        .into_iter()
+        .filter_map(|m| match &m.kind {
+            MeasureKind::Derived(f) => improv_engine::compiler::compile_formula(&ctx, m.id, f)
+                .err()
+                .map(|e| (m.id, e.to_string())),
+            MeasureKind::Input => None,
+        })
+        .collect()
 }
 
 fn cmd_import_sql(a: args::ImportSql) -> Result<(), String> {

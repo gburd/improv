@@ -9,7 +9,7 @@ improv\-import\-sql \- Import a SQLite query into a new SQL\-backed input measur
 .SH DESCRIPTION
 Import a SQLite query into a new SQL\-backed input measure.
 .PP
-Each dimension spec maps a result column to a category (its distinct values become items); the value column holds the numbers. Re\-run the query with refresh\-sql. Example: improv import\-sql m.db sales.db 100 Revenue "SELECT t,p,r FROM sales" r t:1:Time p:2:Product
+Each dimension spec maps a result column to a category (its distinct values become items); the value column holds the numbers. Re\-run the query with refresh\-sql. An import that would stop a formula from building is refused. Example: improv import\-sql m.db sales.db 100 Revenue "SELECT t,p,r FROM sales" r t:1:Time p:2:Product
 .SH OPTIONS
 .TP
 \fB\-\-refresh\fR \fI<policy>\fR [default: manual]

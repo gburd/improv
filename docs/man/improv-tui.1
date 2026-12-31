@@ -44,6 +44,10 @@ A new file, or a model with nothing in it, opens empty: build it with
 .BR c ,
 .BR n " and"
 .BR = .
+A model with a formula that does not build opens with its derived cells
+blank, and the status box says which formula and why until it is mended
+.RB ( e
+on that measure).
 .PP
 When another program saves the model, the status line says so (press
 .B R
@@ -147,6 +151,7 @@ deletes it.
 .TP
 .BR I " / " E
 Import a CSV into a new measure / export the shown measure (a prompt opens).
+An import that would stop a formula from building is refused, naming it.
 .TP
 .B c
 Add a category and its items (each prompt shows its syntax, dimmed, until
