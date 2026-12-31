@@ -604,10 +604,7 @@ impl Authority {
         // holds now, so they are told, and it is not overwritten.
         let mut tries = 0;
         let (before, after) = loop {
-            let mut checked = Vec::with_capacity(req.edits.len());
-            for (i, e) in req.edits.iter().enumerate() {
-                checked.push(self.check_edit(who, e).map_err(|r| r.at(i))?);
-            }
+            let checked = self.check_edits(who, &req.edits)?;
             match self.apply_cells(checked.clone()) {
                 Err(r) if r.status == 409 && tries < 3 => {
                     tries += 1;
@@ -632,13 +629,15 @@ impl Authority {
         })
     }
 
-    fn check_edit(
-        &self,
-        who: &Principal,
-        e: &CellEdit,
-    ) -> Answer<(MeasureId, Coordinate, Option<Value>)> {
+    /// `edits`, each checked for `who`; a refusal names the edit's index.
+    fn check_edits(&self, who: &Principal, edits: &[CellEdit]) -> Answer<Cells> {
         let access = self.access(who);
         let g = self.gate(&access);
+        let check = |(i, e)| self.check_edit(&g, e).map_err(|r| r.at(i));
+        edits.iter().enumerate().map(check).collect()
+    }
+
+    fn check_edit(&self, g: &Gate, e: &CellEdit) -> Answer<(MeasureId, Coordinate, Option<Value>)> {
         let mid = MeasureId(e.measure);
         let gone = || Refusal::not_found("such cell in measure", e.measure);
         let x = self
@@ -1456,28 +1455,16 @@ impl Authority {
             }
             Step::Cells(before, after) => {
                 let cells = if redo { &after } else { &before };
-                let mut checked = Vec::with_capacity(cells.len());
-                let mut refused = None;
-                for (i, (m, at, v)) in cells.iter().enumerate() {
-                    let e = CellEdit {
+                let edits: Vec<CellEdit> = (cells.iter())
+                    .map(|(m, at, v)| CellEdit {
                         measure: m.0,
                         at: encode_coord(at).to_vec(),
                         value: v.as_ref().map(WireValue::from_value),
-                    };
-                    match self.check_edit(who, &e) {
-                        Ok(x) => checked.push(x),
-                        Err(r) => {
-                            refused = Some(r.at(i));
-                            break;
-                        }
-                    }
-                }
-                match refused {
-                    Some(r) => Err(r),
-                    None => self
-                        .apply_cells(checked)
-                        .map(|_| Step::Cells(before, after)),
-                }
+                    })
+                    .collect();
+                self.check_edits(who, &edits)
+                    .and_then(|checked| self.apply_cells(checked))
+                    .map(|_| Step::Cells(before, after))
             }
         };
         let inverse = result?;

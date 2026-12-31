@@ -555,6 +555,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   every connect, listed every cell of each input measure's grid, filled or
   not: 600 MB for a grid of 4 million cells, while every other request waited.
   It now looks at one cell of each kind the policies can tell apart.
+- **A batch of edits reads the access policies once on improv-server**, not
+  once for each edit: on a Postgres model a 10,000-cell batch made 20,000
+  round trips for it.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

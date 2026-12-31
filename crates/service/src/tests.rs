@@ -761,6 +761,14 @@ fn a_request_asks_the_policy_for_one_session_not_one_per_cell() {
     // Restricted: each of the 4 cells is one class lookup, plus its measure
     // and items, and the model.
     assert!(checks.load(Ordering::Relaxed) <= 16, "{checks:?}");
+    // A batch of edits, and its undo, ask for one too, not one per edit.
+    let cells = [A25, [(1, 10), (2, 21)], [(1, 11), (2, 20)]];
+    let edits = cells.iter().map(|at| set(101, at, Some(1.0))).collect();
+    for req in [Request::Edit(EditReq { edits }), Request::Undo] {
+        sessions.store(0, Ordering::Relaxed);
+        a.serve(&ann(), "s", req).unwrap();
+        assert_eq!(sessions.load(Ordering::Relaxed), 2);
+    }
 }
 
 // --- Cedar (crate::cedar) ---
