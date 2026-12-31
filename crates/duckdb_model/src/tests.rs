@@ -15,6 +15,36 @@ fn line_of(e: Error) -> usize {
     }
 }
 
+/// One result row of `improv(source, model)`, as the extension writes it.
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    measure: String,
+    /// Per category; `None` where the measure does not range over it.
+    dims: Vec<Option<String>>,
+    value: Option<f64>,
+    text: String,
+}
+
+/// [`cells`], collected as one [`Row`] per derived cell.
+fn run(
+    spec: &Spec,
+    bound: &Bound,
+    items: &[Vec<String>],
+    facts: Vec<Vec<FactRow>>,
+) -> Result<Vec<Row>> {
+    let c = cells(spec, bound, items, facts)?;
+    Ok(c.range(0..c.len())
+        .map(|r| Row {
+            measure: r.measure.to_string(),
+            dims: (0..spec.categories.len())
+                .map(|i| r.dim(i).map(str::to_string))
+                .collect(),
+            value: calc::number(r.value),
+            text: r.value.to_string(),
+        })
+        .collect())
+}
+
 const REVENUE: &str = "
 # Time x Product revenue
 category Time = year
@@ -610,7 +640,7 @@ fn calc_errors() {
         let e = c.calc(f, inputs).unwrap_err();
         assert!(e.contains(want), "{f}: {e}");
     }
-    assert!(c.is_empty(), "compile errors are not cached");
+    assert_eq!(c.len(), 0, "compile errors are not cached");
 }
 
 #[test]

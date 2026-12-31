@@ -9,7 +9,7 @@
 //! * [`parse_spec`], [`bind`], the `*_sql` builders and [`cells`]:
 //!   `improv(source, model)`, a small model spec over a table or query, the
 //!   SQL that reads it, and the engine's cells in result order, which the
-//!   extension writes out a chunk at a time ([`run`] collects them as rows).
+//!   extension writes out a chunk at a time.
 //!
 //! The model spec has one item per line (blank lines and `#` / `--`
 //! comments are skipped):
@@ -385,41 +385,6 @@ pub fn input_sql(source: &str, spec: &Spec, bound: &Bound, i: usize) -> Result<S
 
 /// One fact row: the category values (in declaration order) and the value.
 pub type FactRow = (Vec<Option<String>>, Option<CellValue>);
-
-/// One result row of `improv(source, model)`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Row {
-    /// The derived measure.
-    pub measure: String,
-    /// One item per category (declaration order); `None` where the measure
-    /// does not range over that category.
-    pub dims: Vec<Option<String>>,
-    /// The value when it is a number.
-    pub value: Option<f64>,
-    /// The value as text: numbers to 15 significant digits, errors as their
-    /// code (`#DIV/0!`).
-    pub text: String,
-}
-
-/// [`cells`], collected as one [`Row`] per derived cell.
-pub fn run(
-    spec: &Spec,
-    bound: &Bound,
-    items: &[Vec<String>],
-    facts: Vec<Vec<FactRow>>,
-) -> Result<Vec<Row>> {
-    let c = cells(spec, bound, items, facts)?;
-    Ok(c.range(0..c.len())
-        .map(|r| Row {
-            measure: r.measure.to_string(),
-            dims: (0..spec.categories.len())
-                .map(|i| r.dim(i).map(str::to_string))
-                .collect(),
-            value: calc::number(r.value),
-            text: r.value.to_string(),
-        })
-        .collect())
-}
 
 /// The derived cells of a model, in result order: measures in declaration
 /// order, each one's cells in item order. Rows are read a range at a time
