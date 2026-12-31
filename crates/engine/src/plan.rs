@@ -115,7 +115,7 @@ pub enum PlanNodeKind {
     /// is true and `then` has one, where it is false and `otherwise` has one,
     /// and the test's error where it is an error. Where the test lacks some
     /// of the result's categories, each branch that has the rest
-    /// ([`completes`]) supplies its own coordinates in them; a branch that
+    /// (`completes`) supplies its own coordinates in them; a branch that
     /// has not (a literal) lands on the other branch's.
     If {
         test: Box<PlanNode>,
