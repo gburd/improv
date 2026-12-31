@@ -355,11 +355,18 @@ class ImprovViewModelTest {
         vm.selectCell(1, 1)
         assertEquals(1 to 1, vm.uiState.value.run { selectedRow to selectedCol })
 
+        // A computed text that ends in a space was not typed.
+        vm.submitFormula("Tag = \"a \"")
+        vm.selectCell(1, 0)
+        assertEquals("a ", vm.uiState.value.selectedCellFormatted)
+        vm.selectCell(2, 1)
+        assertEquals(2 to 1, vm.uiState.value.run { selectedRow to selectedCol })
+
         vm.onSelectedCellEditBufferChanged("7")
         vm.closeModel()
         vm.openModel(id)
         assertEquals("500", vm.uiState.value.viewport.cellAt(0, 0)!!.formatted)
-        assertEquals("7", vm.uiState.value.viewport.cellAt(1, 1)!!.formatted)
+        assertEquals("7", vm.uiState.value.viewport.cellAt(2, 1)!!.formatted)
     }
 
     @Test

@@ -288,8 +288,8 @@ class ImprovViewModel(
     private fun enterTypedValue(): Boolean {
         val engine = engine ?: return true
         val state = _uiState.value
+        if (state.selectedCellEditBuffer == editText(state.selectedCellFormatted)) return true
         val typed = state.selectedCellEditBuffer.trim()
-        if (typed == editText(state.selectedCellFormatted)) return true
         val number = typed.toDoubleOrNull()
         val problem = when {
             state.selectedCellIsDerived ->
