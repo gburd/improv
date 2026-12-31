@@ -1177,18 +1177,19 @@ async fn require_token(
             None => "ip:unknown".into(),
         },
     };
-    if scope == Scope::Write {
-        // Refused attempts are audited too.
-        let who = caller.as_ref().map_or("unauthenticated", |c| &c.name);
-        if let Some(a) = req.extensions().get::<Audited>() {
-            a.mark(who);
-        }
-    }
     if let Err(wait) = state.rate.check(&key) {
         let secs = wait.as_secs() + 1;
         let body = Json(json!({ "error": "rate limit exceeded" }));
         let retry = [(header::RETRY_AFTER, secs.to_string())];
         return (StatusCode::TOO_MANY_REQUESTS, retry, body).into_response();
+    }
+    if scope == Scope::Write {
+        // Refused attempts are audited too, but not past the rate limit:
+        // that is what keeps a client without a token from filling the log.
+        let who = caller.as_ref().map_or("unauthenticated", |c| &c.name);
+        if let Some(a) = req.extensions().get::<Audited>() {
+            a.mark(who);
+        }
     }
     if let (Auth::Disabled, false, Some(host)) = (&state.auth, state.tls, rebindable(&req)) {
         return ApiError::Forbidden(format!(
@@ -3919,6 +3920,31 @@ pub(crate) mod tests {
             !text.contains("wsecret-9f3c") && !text.contains("rsecret-7a1d"),
             "a secret leaked"
         );
+    }
+
+    /// Writes past the rate limit do nothing and are not logged, so the log
+    /// grows no faster than the limit, whoever sends them.
+    #[tokio::test(start_paused = true)]
+    async fn audit_log_skips_writes_over_the_rate_limit() {
+        let log = temp_path("audit.log");
+        let state = scoped_state(&[
+            ("IMPROV_AUDIT_LOG", log.to_str().unwrap()),
+            ("IMPROV_RATE_LIMIT", "2"),
+        ]);
+        let app = app(state);
+        let cell = json!({"coord": {"dims": {"2": 20}}, "value": 5.0});
+        for (tok, first) in [(None, 401), (Some("wsecret-9f3c"), 200)] {
+            for want in [first, first, 429, 429, 429] {
+                let r = post_cell("/v1/measures/100/cells", cell.clone(), tok);
+                let status = app.clone().oneshot(r).await.unwrap().status();
+                assert_eq!(status.as_u16(), want);
+            }
+        }
+        let logged: Vec<u64> = audit_lines(&log)
+            .iter()
+            .map(|l| l["status"].as_u64().unwrap())
+            .collect();
+        assert_eq!(logged, [401, 401, 200, 200]);
     }
 
     // A write that times out is still audited, with its 408.

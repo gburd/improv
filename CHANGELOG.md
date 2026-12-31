@@ -653,6 +653,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   characters get the hint now, in the desktop and terminal editors too, and
   a new name has at most 500 characters on the server.  Longer names that a
   model already has stay, and what they name can still be edited.
+- **The audit log no longer grows with writes over the rate limit.** Each one
+  was logged with its 429, so a client without a token could fill the disk.
+  They are not logged now; refused writes within the limit still are.
 
 ## [0.15.0] - 2026-11-23
 
