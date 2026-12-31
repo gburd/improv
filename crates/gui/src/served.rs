@@ -8,12 +8,13 @@
 //! here, and every refusal is shown on the status line.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use egui::{vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
 use improv_client::diagnostics::Diagnostic;
 use improv_client::wire::{
-    Capabilities, Cell, CellEdit, DefineReq, EditReq, Event, ModelService, NameReq, Request,
-    Response, Structure, UpdateMeasureReq, ViewReq,
+    Capabilities, Cell, CellEdit, DefineReq, EditReq, Event, ItemOut, ModelService, NameReq,
+    Request, Response, Structure, UpdateMeasureReq, ViewReq, WindowReq,
 };
 use improv_core_model::{Locale, Model, NumberFormat};
 
@@ -25,6 +26,13 @@ const ROW_H: f32 = 20.0;
 const COL_W: f32 = 90.0;
 const HEAD_W: f32 = 100.0;
 const TILE_H: f32 = 17.0;
+/// The most cells one request may ask for (the server's `MAX_WINDOW`). A page
+/// with more is read in blocks of [`BLOCK`] rows and columns, as they come on
+/// screen.
+const PAGE_CELLS: usize = 200_000;
+const BLOCK: (usize, usize) = (64, 32);
+/// Seconds before cells that could not be read are asked for again.
+const RETRY_SECS: f64 = 5.0;
 /// The app in a native window (improv-gui).
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Served<S: ModelService>(pub WebApp<S>);
@@ -68,22 +76,67 @@ pub struct Probe {
     pub live: bool,
 }
 
+/// One axis's lines, outer category first and the inner one fastest, decoded
+/// by number: a grid of any length costs what it shows.
+struct Lines<'a>(Vec<(u32, &'a [ItemOut])>);
+
+impl<'a> Lines<'a> {
+    fn new(s: &'a Structure, cats: &[u32]) -> Self {
+        let items = |c: u32| s.category(c).map_or(&[][..], |k| &k.items[..]);
+        Lines(cats.iter().map(|c| (*c, items(*c))).collect())
+    }
+
+    /// How many lines: one for an axis with no category, none when a category
+    /// has no visible item.
+    fn len(&self) -> usize {
+        self.0.iter().map(|(_, items)| items.len()).product()
+    }
+
+    /// Line `i`'s categories and items, outer first (`i` below [`Self::len`]).
+    fn line(&self, mut i: usize) -> Vec<(u32, &'a ItemOut)> {
+        let mut out = Vec::with_capacity(self.0.len());
+        for (c, items) in self.0.iter().rev() {
+            out.push((*c, &items[i % items.len()]));
+            i /= items.len();
+        }
+        out.reverse();
+        out
+    }
+
+    fn at(&self, i: usize) -> Vec<(u32, u32)> {
+        self.line(i).into_iter().map(|(c, x)| (c, x.id)).collect()
+    }
+
+    fn label(&self, i: usize) -> String {
+        let names: Vec<&str> = self.line(i).iter().map(|(_, x)| x.name.as_str()).collect();
+        names.join(" ")
+    }
+}
+
+/// The numbers of the lines, `size` long each and the first at `start`, that
+/// `clip` shows, of `n`.
+fn on_screen(clip: egui::Rangef, start: f32, size: f32, n: usize) -> Range<usize> {
+    let line = |x: f32| ((x - start) / size).max(0.0) as usize;
+    line(clip.min).min(n)..(line(clip.max) + 1).min(n)
+}
+
 /// What a grid's frame asks of its window: a cell's edit to commit (an
 /// empty coordinate: cancelled), an edit to start (its text, and whether
-/// to select it), and where the cursor went (and whether it takes the
-/// focus next frame).
+/// to select it), where the cursor went (and whether it takes the focus
+/// next frame), and the rows and columns it showed.
 struct GridOut<'a> {
     commit: &'a mut Option<(improv_client::wire::At, String)>,
     start_edit: &'a mut Option<(improv_client::wire::At, String, bool)>,
     cursor: &'a mut Option<(usize, usize)>,
     focus: &'a mut bool,
+    seen: &'a mut (Range<usize>, Range<usize>),
 }
 
 /// What a sent request was for, so its reply lands in the right place.
 enum Pending {
     Structure,
     Capabilities,
-    Window(u32, improv_client::wire::WindowReq),
+    Window(u32, WindowReq),
     /// A change from the formula pane, a cell edit, a rename…: its status.
     Change(What),
 }
@@ -107,6 +160,8 @@ struct Win {
     /// back next frame (an edit ended).
     cursor: (usize, usize),
     refocus: bool,
+    /// The rows and columns its grid showed last.
+    seen: (Range<usize>, Range<usize>),
 }
 
 pub struct WebApp<S: ModelService> {
@@ -123,6 +178,9 @@ pub struct WebApp<S: ModelService> {
     wins: Vec<Win>,
     next_uid: u64,
     pending: BTreeMap<u64, Pending>,
+    /// Cells that could not be read, and when (egui time).
+    failed: Vec<(u32, WindowReq, f64)>,
+    now: f64,
     status: String,
     menu: menu::MenuState,
     locale: Locale,
@@ -201,6 +259,8 @@ impl<S: ModelService> WebApp<S> {
             wins: Vec::new(),
             next_uid: 1,
             pending: BTreeMap::new(),
+            failed: Vec::new(),
+            now: 0.0,
             status: String::new(),
             menu: menu::MenuState::default(),
             locale: Locale::en(),
@@ -307,6 +367,10 @@ impl<S: ModelService> WebApp<S> {
                 let cells = c.cells.into_iter().map(|x| (x.at, x.value)).collect();
                 self.cache.fill(m, &w, cells);
             }
+            (Pending::Window(m, w), Err(f)) => {
+                self.status = f.error;
+                self.failed.push((m, w, self.now));
+            }
             (Pending::Change(what), Ok(Response::Done(d))) => {
                 self.status = d.message;
                 match what {
@@ -343,7 +407,7 @@ impl<S: ModelService> WebApp<S> {
     fn adopt(&mut self, s: Structure) {
         self.model = s.to_model();
         self.structure = s;
-        self.cache.clear();
+        self.reload_windows();
         let st = &self.structure;
         self.wins.retain(|w| st.measure(w.sheet.measure).is_some());
         for w in &mut self.wins {
@@ -388,6 +452,7 @@ impl<S: ModelService> WebApp<S> {
 
     fn reload_windows(&mut self) {
         self.cache.clear();
+        self.failed.clear();
     }
 
     fn open_sheet(&mut self, measure: u32) {
@@ -399,7 +464,7 @@ impl<S: ModelService> WebApp<S> {
     fn push_win(&mut self, sheet: Sheet, n: f32) {
         // Wide enough for its columns, a cascade down and to the right of
         // the menu, so each title bar and its tiles stay in view.
-        let cols = Sheet::tuples(&self.structure, sheet.cols()).len().max(1) as f32;
+        let cols = Lines::new(&self.structure, sheet.cols()).len().max(1) as f32;
         let w = (HEAD_W + COL_W * cols + 40.0).clamp(320.0, 720.0);
         let at = egui::pos2(MENU_CLEAR + 40.0 * n, 8.0 + 200.0 * n);
         self.wins.push(Win {
@@ -410,6 +475,7 @@ impl<S: ModelService> WebApp<S> {
             editing: None,
             cursor: (0, 0),
             refocus: false,
+            seen: (0..0, 0..0),
         });
         self.next_uid += 1;
     }
@@ -432,20 +498,57 @@ impl<S: ModelService> WebApp<S> {
         self.status = format!("view: {}", v.name.0);
     }
 
-    /// Ask for each open window's cells it has not read yet.
-    fn fetch_windows(&mut self) {
-        let want: Vec<(u32, improv_client::wire::WindowReq)> = self
-            .wins
-            .iter()
-            .filter(|w| w.open)
-            .map(|w| (w.sheet.measure, w.sheet.window(&self.structure)))
-            .collect();
+    /// The requests that read what window `w` shows: its whole page, or the
+    /// blocks on screen of a page too big for one.
+    fn windows_of(&self, w: &Win) -> Vec<WindowReq> {
+        let (st, page) = (&self.structure, w.sheet.window(&self.structure));
+        let rows = Lines::new(st, w.sheet.rows());
+        let cols = Lines::new(st, w.sheet.cols());
+        if rows.len().saturating_mul(cols.len()) <= PAGE_CELLS {
+            return vec![page];
+        }
+        let blocks = |seen: &Range<usize>, size: usize, n: usize| -> Vec<Range<usize>> {
+            (seen.start / size..seen.end.min(n).div_ceil(size))
+                .map(|b| b * size..((b + 1) * size).min(n))
+                .collect()
+        };
+        let cols_seen = blocks(&w.seen.1, BLOCK.1, cols.len());
+        let mut out = Vec::new();
+        for r in blocks(&w.seen.0, BLOCK.0, rows.len()) {
+            for c in &cols_seen {
+                let mut req = page.clone();
+                let lines = r.clone().map(|i| rows.at(i));
+                for (cat, item) in lines.chain(c.clone().map(|i| cols.at(i))).flatten() {
+                    let items = req.at.entry(cat).or_default();
+                    if !items.contains(&item) {
+                        items.push(item);
+                    }
+                }
+                out.push(req);
+            }
+        }
+        out
+    }
+
+    /// Ask for the cells the open windows show and have not read yet.
+    fn fetch_windows(&mut self, ctx: &egui::Context) {
+        self.now = ctx.input(|i| i.time);
+        self.failed.retain(|f| self.now < f.2 + RETRY_SECS);
+        if !self.failed.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY_SECS));
+        }
+        let mut want: Vec<(u32, WindowReq)> = Vec::new();
+        for w in self.wins.iter().filter(|w| w.open) {
+            let m = w.sheet.measure;
+            want.extend(self.windows_of(w).into_iter().map(|r| (m, r)));
+        }
         for (m, w) in want {
             let asked = self
                 .pending
                 .values()
                 .any(|p| matches!(p, Pending::Window(x, y) if *x == m && *y == w));
-            if !self.cache.has(m, &w) && !asked {
+            let failed = self.failed.iter().any(|(x, y, _)| *x == m && *y == w);
+            if !self.cache.has(m, &w) && !asked && !failed {
                 self.ask(Request::Window(m, w.clone()), Pending::Window(m, w));
             }
         }
@@ -470,7 +573,7 @@ impl<S: ModelService> WebApp<S> {
             return;
         }
         self.commit_on_press(ctx);
-        self.fetch_windows();
+        self.fetch_windows(ctx);
         self.keys(ctx);
         let mut browser_button = None;
         egui::Panel::bottom("status")
@@ -805,6 +908,7 @@ impl<S: ModelService> WebApp<S> {
         let mut start_edit: Option<(improv_client::wire::At, String, bool)> = None;
         let mut cursor = None;
         let mut focus_cursor = false;
+        let mut seen = self.wins[i].seen.clone();
         let mut formula_commit: Option<(u32, String)> = None;
         let mut new_commit: Option<String> = None;
         let id = crate::nxwin::NxWindow::new(("ws", uid), "").id();
@@ -837,6 +941,7 @@ impl<S: ModelService> WebApp<S> {
                     start_edit: &mut start_edit,
                     cursor: &mut cursor,
                     focus: &mut focus_cursor,
+                    seen: &mut seen,
                 };
                 self.grid(ui, i, &m, probe, &mut out);
             });
@@ -863,6 +968,11 @@ impl<S: ModelService> WebApp<S> {
             w.cursor = c;
         }
         w.refocus = focus_cursor;
+        if w.seen != seen {
+            // The next frame asks for what scrolled in.
+            w.seen = seen;
+            ctx.request_repaint();
+        }
         if let Some((at, text, select)) = start_edit {
             w.editing = Some((at, text, select));
         }
@@ -1083,19 +1193,8 @@ impl<S: ModelService> WebApp<S> {
         let w = &self.wins[i];
         let st = &self.structure;
         let editable = self.may_edit(m);
-        let rows = Sheet::tuples(st, w.sheet.rows());
-        let cols = Sheet::tuples(st, w.sheet.cols());
-        let name = |c: u32, it: u32| {
-            st.category(c)
-                .and_then(|k| k.items.iter().find(|x| x.id == it))
-                .map_or_else(String::new, |x| x.name.clone())
-        };
-        let label = |t: &[(u32, u32)]| {
-            t.iter()
-                .map(|(c, i)| name(*c, *i))
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
+        let rows = Lines::new(st, w.sheet.rows());
+        let cols = Lines::new(st, w.sheet.cols());
         let size = vec2(
             HEAD_W + COL_W * cols.len() as f32,
             ROW_H * (rows.len() + 1) as f32,
@@ -1150,6 +1249,20 @@ impl<S: ModelService> WebApp<S> {
                 };
                 let clip = ui.clip_rect();
                 let p = ui.painter().clone();
+                // The lines on screen, and the cursor's, which stays drawn
+                // scrolled off or not: it is the grid's Tab stop.
+                *out.seen = (
+                    on_screen(clip.y_range(), area.top() + ROW_H, ROW_H, rows.len()),
+                    on_screen(clip.x_range(), area.left() + HEAD_W, COL_W, cols.len()),
+                );
+                let with = |seen: &Range<usize>, at: usize, n: usize| -> Vec<usize> {
+                    let (seen, off) = (seen.clone(), at < n && !seen.contains(&at));
+                    let before = (off && at < seen.start).then_some(at);
+                    let after = (off && at >= seen.end).then_some(at);
+                    before.into_iter().chain(seen).chain(after).collect()
+                };
+                let shown_rows = with(&out.seen.0, cursor.0, rows.len());
+                let shown_cols = with(&out.seen.1, cursor.1, cols.len());
                 let cell = |r: usize, c: usize| {
                     let x = if c == 0 {
                         0.0
@@ -1169,11 +1282,13 @@ impl<S: ModelService> WebApp<S> {
                     p.text(pos, al, t, font.clone(), BLACK);
                 };
                 head(cell(0, 0), "", true);
-                let col_names: Vec<String> = cols.iter().map(|c| label(c)).collect();
+                let shown_cols: Vec<_> = (shown_cols.into_iter())
+                    .map(|ci| (ci, cols.at(ci), cols.label(ci)))
+                    .collect();
                 let top = row_ui(&mut grid, 0);
                 let ch = egui::accesskit::Role::ColumnHeader;
                 ax_head(&top, cell(0, 0), top.unique_id().with(0), ch, "", 0);
-                for (ci, col) in col_names.iter().enumerate() {
+                for (ci, _, col) in &shown_cols {
                     head(cell(0, ci + 1), col, false);
                     ax_head(
                         &top,
@@ -1185,16 +1300,11 @@ impl<S: ModelService> WebApp<S> {
                     );
                 }
                 drop(top);
-                for (ri, row) in rows.iter().enumerate() {
-                    let row_name = label(row);
+                // Rows scrolled off have no nodes (the grid's row count says
+                // how many there are).
+                for ri in shown_rows {
+                    let (row, row_name) = (rows.at(ri), rows.label(ri));
                     head(cell(ri + 1, 0), &row_name, true);
-                    // Rows scrolled off have no nodes (the grid's row count
-                    // says how many there are), except the cursor's.
-                    if !clip.intersects(cell(ri + 1, 0).union(cell(ri + 1, cols.len())))
-                        && ri != cursor.0
-                    {
-                        continue;
-                    }
                     let mut ui = row_ui(&mut grid, ri + 1);
                     let rh = egui::accesskit::Role::RowHeader;
                     ax_head(
@@ -1205,15 +1315,14 @@ impl<S: ModelService> WebApp<S> {
                         &row_name,
                         0,
                     );
-                    for (ci, col) in cols.iter().enumerate() {
+                    for (ci, col, col_name) in &shown_cols {
+                        let ci = *ci;
                         let r = cell(ri + 1, ci + 1);
                         let mine = (ri, ci) == cursor;
-                        // The cursor cell stays, scrolled off or not: it is
-                        // the grid's Tab stop.
                         if !clip.intersects(r) && !mine {
                             continue;
                         }
-                        let at = w.sheet.at(st, row, col);
+                        let at = w.sheet.at(st, &row, col);
                         let (text, typed) = match self.cache.get(m.id, &at) {
                             Cell::Value(v) => (v.shown(m.format.as_ref(), &self.locale), v.typed()),
                             Cell::Blank => (String::new(), String::new()),
@@ -1243,9 +1352,7 @@ impl<S: ModelService> WebApp<S> {
                                         .align(egui::Align2::RIGHT_CENTER),
                                 )
                                 .accessible_name(improv_client::layout::cell_name(
-                                    &row_name,
-                                    &col_names[ci],
-                                    "editing",
+                                    &row_name, col_name, "editing",
                                 ));
                             if !resp.has_focus() {
                                 resp.request_focus();
@@ -1301,8 +1408,7 @@ impl<S: ModelService> WebApp<S> {
                             false => Sense::CLICK,
                         };
                         let resp = ui.interact(r, egui::Id::unique(("cell", w.uid, &at)), sense);
-                        let name =
-                            improv_client::layout::cell_name(&row_name, &col_names[ci], &text);
+                        let name = improv_client::layout::cell_name(&row_name, col_name, &text);
                         resp.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::GridCell, true, &name)
                         });
@@ -1346,7 +1452,7 @@ impl<S: ModelService> WebApp<S> {
                             // The cursor shows where the keyboard is.
                             p.rect_stroke(r, 0.0, Stroke::new(2.0, BLACK), StrokeKind::Inside);
                             let cell_id = |r: usize, c: usize| {
-                                let at = w.sheet.at(st, &rows[r], &cols[c]);
+                                let at = w.sheet.at(st, &rows.at(r), &cols.at(c));
                                 egui::Id::unique(("cell", w.uid, &at))
                             };
                             self.cell_keys(
@@ -2729,6 +2835,155 @@ mod tests {
         }
         frame(&ctx, &mut app, vec![]);
         assert_eq!(app.title, "improv-web: log in");
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The in-process service, counting the cells asked for, and refusing
+    /// them all while told to.
+    struct Counting {
+        svc: improv_service::local::Local,
+        asked: std::rc::Rc<std::cell::Cell<usize>>,
+        refuse: std::rc::Rc<std::cell::Cell<bool>>,
+        refused: Vec<Event>,
+    }
+
+    impl ModelService for Counting {
+        fn send(&mut self, req: Request) -> u64 {
+            let window = matches!(req, Request::Window(..));
+            let ticket = self.svc.send(req);
+            if window {
+                self.asked.set(self.asked.get() + 1);
+                if self.refuse.get() {
+                    let _ = self.svc.poll();
+                    let failure = improv_client::wire::Failure {
+                        error: "network: down".into(),
+                        ..Default::default()
+                    };
+                    self.refused.push(Event::Reply(ticket, Err(failure)));
+                }
+            }
+            ticket
+        }
+        fn poll(&mut self) -> Vec<Event> {
+            let mut events = std::mem::take(&mut self.refused);
+            events.extend(self.svc.poll());
+            events
+        }
+        fn authenticate(&mut self, secret: String) {
+            self.svc.authenticate(secret);
+        }
+        fn live(&self) -> bool {
+            self.svc.live()
+        }
+    }
+
+    /// A page of 500 x 500 cells, more than one request may ask for: the grid
+    /// asks for what is on screen, once, draws no more than that, and reads
+    /// the far corner when the cursor goes there. A request that fails is not
+    /// repeated on every frame.
+    #[test]
+    fn a_page_too_big_for_one_request_loads_as_it_scrolls() {
+        let mut m = Model::new();
+        let (a, b) = (CategoryId(1), CategoryId(2));
+        m.add_category(a, "A");
+        m.add_category(b, "B");
+        for i in 0..500 {
+            m.add_item(ItemId(1_000 + i), a, format!("a{i}"));
+            m.add_item(ItemId(2_000 + i), b, format!("b{i}"));
+        }
+        m.add_measure(Measure {
+            id: MeasureId(1),
+            name: Name("V".into()),
+            value_type: ValueType::Number,
+            categories: vec![a, b],
+            kind: MeasureKind::Input,
+            description: None,
+            format: None,
+        });
+        for (i, v) in [(0, 7.0), (499, 9.0)] {
+            let at = Coordinate::from_pairs([(a, ItemId(1_000 + i)), (b, ItemId(2_000 + i))]);
+            m.set_input(MeasureId(1), at, Value::Number(v));
+        }
+        let path =
+            std::env::temp_dir().join(format!("improv-served-big-{}.db", std::process::id()));
+        let p = path.to_str().unwrap();
+        improv_store::Store::open(p)
+            .unwrap()
+            .save_model(&m)
+            .unwrap();
+        let authority = improv_service::authority::Authority::open(p).unwrap();
+        let (asked, refuse) = (std::rc::Rc::default(), std::rc::Rc::default());
+        let svc = Counting {
+            svc: improv_service::local::Local::new(authority, improv_policy::Principal::user("me")),
+            asked: std::rc::Rc::clone(&asked),
+            refuse: std::rc::Rc::clone(&refuse),
+            refused: Vec::new(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut app = WebApp::new(&ctx, svc, Some(String::new()));
+        let run = |app: &mut WebApp<Counting>, frames: usize, events: Vec<egui::Event>| {
+            let mut out = egui::FullOutput::default();
+            for i in 0..frames {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                    events: if i == 0 { events.clone() } else { vec![] },
+                    ..Default::default()
+                };
+                out = ctx.test_ui(raw, |ui| app.frame(ui));
+            }
+            out
+        };
+        let shows = |app: &WebApp<Counting>, text: &str| {
+            let cells = &app.probe.cells;
+            assert!(cells.iter().all(|c| c["text"] != "\u{2026}"), "all read");
+            cells.iter().any(|c| c["text"] == text)
+        };
+        let out = run(&mut app, 50, vec![]);
+        assert!(shows(&app, "7"), "{}", app.status);
+        assert!((1..5).contains(&asked.get()), "{} requests", asked.get());
+        assert!(out.shapes.len() < 2_000, "{} shapes", out.shapes.len());
+        // The last cell: Ctrl+End from the first.
+        let first = at(&app.probe.cells[0]);
+        run(
+            &mut app,
+            1,
+            vec![
+                egui::Event::PointerMoved(first),
+                press(first, true, egui::PointerButton::Primary),
+                press(first, false, egui::PointerButton::Primary),
+            ],
+        );
+        run(&mut app, 3, vec![]);
+        let end = egui::Event::Key {
+            key: egui::Key::End,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        run(
+            &mut app,
+            50,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), end],
+        );
+        assert_eq!(app.wins[0].cursor, (499, 499));
+        assert!(shows(&app, "9"), "{:?}", app.wins[0].seen);
+        // The view glides there over some frames, past blocks it asks for.
+        let n = asked.get();
+        assert!(n < 40, "{n} requests");
+        run(&mut app, 50, vec![]);
+        assert_eq!(asked.get(), n, "and then no more");
+        // A server that cannot be reached: asked again after a while.
+        refuse.set(true);
+        asked.set(0);
+        app.reload_windows();
+        run(&mut app, 100, vec![]);
+        assert_eq!(app.status, "network: down");
+        assert!((1..5).contains(&asked.get()), "{} requests", asked.get());
+        refuse.set(false);
+        run(&mut app, 400, vec![]);
+        assert!(shows(&app, "9"), "back by itself");
         std::fs::remove_file(path).ok();
     }
 }

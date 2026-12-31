@@ -230,6 +230,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   editable in `improv-gui`.** They showed as an English sentence instead of
   the formula as typed. Such names now show in quotes (`SUM(Quantity OVER
   'All')`), as in the other programs.
+- **Large worksheets work in the web GUI and in `improv-gui` on a server's
+  model.** A page with more than 200,000 cells showed only "…" while the
+  window asked the server for it again on every frame. The window now asks
+  for the cells on screen, and for more as you scroll. It also draws only
+  the rows on screen, so a worksheet of thousands of rows no longer slows
+  every frame, and a request that fails is repeated every five seconds, not
+  on every frame.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly
