@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use tower::ServiceBuilder;
 
+mod conn;
 mod gui;
 mod scheduler;
 use scheduler::SharedStatus;
@@ -213,6 +214,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_IN_FLIGHT: usize = 64;
 /// Default deadline for a client to finish sending request headers (S10).
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// What one connection may buffer: a request's headers, or the part of a
+/// response its client has not taken yet (hyper's default is 408 KiB).
+const MAX_CONN_BUFFER: usize = 64 << 10;
 /// Default requests per minute per caller (token name, or client IP).
 const RATE_PER_MIN: u32 = 600;
 /// Callers the rate limiter tracks before it forgets idle ones.
@@ -574,6 +578,14 @@ async fn main() {
         eprintln!("improv-server: {e}");
         std::process::exit(2);
     }
+    let limits = conn::Limits::new(
+        state.max_streams,
+        std::env::var("IMPROV_HEADER_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(HEADER_READ_TIMEOUT),
+    );
     let state = Arc::new(state);
     if let Some(status) = scheduler_status {
         let allow = match std::env::var("IMPROV_EXTFN_ALLOW") {
@@ -603,16 +615,11 @@ async fn main() {
     let stop = shutdown_signal();
     let scheme = if tls.is_some() { " (TLS)" } else { "" };
     eprintln!("improv-server listening on {addr}{scheme}");
-    let header_timeout = std::env::var("IMPROV_HEADER_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(HEADER_READ_TIMEOUT);
     // SIGTERM (docker stop, systemd) and Ctrl-C end the server at once. A
     // request in flight is cut off; its save is one store transaction, so
     // it lands whole or not at all.
     tokio::select! {
-        () = serve(listener, app(state), header_timeout, tls) => {}
+        () = serve(listener, app(state), limits, tls) => {}
         () = stop => eprintln!("improv-server: shutting down"),
     }
 }
@@ -716,13 +723,15 @@ pub fn tls_acceptor(
 /// line holds a socket forever (slow-loris). HTTP/1 only: the `hyper-util`
 /// `auto` builder would pull in h2, which the API does not need. With `tls`
 /// every connection is TLS; its handshake gets the header timeout too, and
-/// a client that does not speak TLS is dropped.
+/// a client that does not speak TLS is dropped.  A connection past
+/// [`conn::Limits::connections`] is closed at once, unanswered.
 async fn serve(
     listener: tokio::net::TcpListener,
     app: Router,
-    header_timeout: Duration,
+    limits: conn::Limits,
     tls: Option<tokio_rustls::TlsAcceptor>,
 ) {
+    let open = Arc::default();
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(v) => v,
@@ -733,6 +742,10 @@ async fn serve(
                 continue;
             }
         };
+        let Some(place) = conn::place(&open, &limits, peer.ip()) else {
+            continue;
+        };
+        let stream = conn::Stall::new(stream, limits.write_stall);
         // The peer address keys the rate limiter for callers without a token.
         let svc = tower::ServiceExt::map_request(
             app.clone(),
@@ -744,12 +757,14 @@ async fn serve(
         let svc = hyper_util::service::TowerToHyperService::new(svc);
         let tls = tls.clone();
         tokio::spawn(async move {
+            let _place = place;
             match tls {
-                None => serve_connection(stream, svc, header_timeout).await,
+                None => serve_connection(stream, svc, limits.header_read).await,
                 Some(acceptor) => {
-                    let handshake = tokio::time::timeout(header_timeout, acceptor.accept(stream));
+                    let handshake =
+                        tokio::time::timeout(limits.header_read, acceptor.accept(stream));
                     if let Ok(Ok(stream)) = handshake.await {
-                        serve_connection(stream, svc, header_timeout).await;
+                        serve_connection(stream, svc, limits.header_read).await;
                     }
                 }
             }
@@ -772,6 +787,7 @@ where
     let _ = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(header_timeout)
+        .max_buf_size(MAX_CONN_BUFFER)
         .serve_connection(TokioIo::new(io), svc)
         .await;
 }
@@ -1003,6 +1019,9 @@ async fn cors(State(state): State<Arc<AppState>>, req: Request, next: Next) -> R
 /// Paths that leave the directory (`..`, symlinks out) are 404, as are
 /// missing files. Public, like `/health`: a web front end's files hold no
 /// model data; the API calls it makes still need their tokens.
+///
+/// The file is sent a piece at a time, each read when the connection has
+/// room for it, so a slow client costs a few pieces of memory and not the file.
 async fn static_file(State(state): State<Arc<AppState>>, req: Request) -> Response {
     let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
     let Some(root) = state.static_dir.clone() else {
@@ -1017,16 +1036,66 @@ async fn static_file(State(state): State<Arc<AppState>>, req: Request) -> Respon
             p = p.join("index.html");
         }
         let p = p.canonicalize().ok().filter(|p| p.starts_with(&root))?;
-        std::fs::read(&p).ok().map(|bytes| (p, bytes))
+        let (piece, stamp) = read_piece(&p, 0, None).ok()?;
+        Some((p, piece, stamp))
     })
     .await
     .ok()
     .flatten();
-    let Some((path, bytes)) = file else {
+    let Some((path, first, stamp)) = file else {
         return not_found();
     };
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    ([(header::CONTENT_TYPE, content_type(ext))], bytes).into_response()
+    let head = [
+        (header::CONTENT_TYPE, content_type(ext).to_owned()),
+        (header::CONTENT_LENGTH, stamp.0.to_string()),
+    ];
+    let sent = first.len() as u64;
+    let rest = futures_util::stream::try_unfold((path, sent), move |(path, at)| async move {
+        if at >= stamp.0 {
+            return Ok(None);
+        }
+        let read = tokio::task::spawn_blocking(move || {
+            read_piece(&path, at, Some(stamp)).map(|(piece, _)| (piece, path))
+        });
+        let (piece, path) = read.await.map_err(std::io::Error::other)??;
+        let next = at + piece.len() as u64;
+        Ok::<_, std::io::Error>(Some((piece, (path, next))))
+    });
+    let first = futures_util::stream::iter([Ok(first)]);
+    let body = axum::body::Body::from_stream(futures_util::StreamExt::chain(first, rest));
+    (head, body).into_response()
+}
+
+/// A file's length and modification time: what says it is still the same.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+/// The next piece of `path` from byte `at` (empty only for an empty file),
+/// and the file's stamp.  An error when the file is no longer the one with
+/// the stamp `was`: the rest of a new file must not follow the start of an
+/// old one.  The file is open only for this read, since a client that reads
+/// slowly would otherwise hold a second descriptor.
+fn read_piece(
+    path: &std::path::Path,
+    at: u64,
+    was: Option<Stamp>,
+) -> std::io::Result<(Bytes, Stamp)> {
+    use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
+    const PIECE: u64 = 64 << 10;
+    let mut file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    let stamp = (meta.len(), meta.modified().ok());
+    if was.is_some_and(|w| w != stamp) {
+        return Err(Error::other("the file changed while it was sent"));
+    }
+    file.seek(SeekFrom::Start(at))?;
+    let mut piece = Vec::new();
+    let left = stamp.0.saturating_sub(at);
+    file.take(PIECE.min(left)).read_to_end(&mut piece)?;
+    if piece.is_empty() && left > 0 {
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
+    Ok((piece.into(), stamp))
 }
 
 /// The content type for a file extension, for what a web build holds.
@@ -1836,8 +1905,13 @@ pub(crate) mod tests {
         path
     }
 
+    /// The binary's connection limits, with this header timeout.
+    pub(crate) fn limits(header_read: Duration) -> conn::Limits {
+        conn::Limits::new(gui::MAX_STREAMS, header_read)
+    }
+
     // Seed a fresh on-disk store in a temp dir and return the router + path.
-    fn seeded_app() -> (Router, std::path::PathBuf) {
+    pub(crate) fn seeded_app() -> (Router, std::path::PathBuf) {
         let path = temp_path("model.db");
         let mut store = Store::open(path.to_str().unwrap()).unwrap();
         store.save_model(&revenue_model()).unwrap();
@@ -1926,6 +2000,45 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .to_vec()
+    }
+
+    /// A file goes out in pieces, not read whole for each request; one that
+    /// changes under a slow client ends the response, not mixes two files.
+    #[tokio::test]
+    async fn static_files_are_sent_in_pieces() {
+        use futures_util::StreamExt;
+        let dir = temp_path("web");
+        std::fs::create_dir_all(&dir).unwrap();
+        let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(dir.join("app.wasm"), &big).unwrap();
+        std::fs::write(dir.join("empty.txt"), "").unwrap();
+        let (app, _p) = app_with(|s| s.serve_static(&dir).unwrap());
+        let get = |uri: &str| {
+            app.clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        };
+        let r = get("/app.wasm").await.unwrap();
+        assert_eq!(r.headers()[header::CONTENT_LENGTH], "300000");
+        let mut pieces = r.into_body().into_data_stream();
+        let mut got = Vec::new();
+        while let Some(piece) = pieces.next().await {
+            let piece = piece.unwrap();
+            assert!(piece.len() <= 64 << 10, "{} bytes at once", piece.len());
+            got.extend_from_slice(&piece);
+        }
+        assert!(got == big, "the pieces are not the file");
+        let r = get("/empty.txt").await.unwrap();
+        assert_eq!(r.headers()[header::CONTENT_LENGTH], "0");
+        assert!(body_bytes(r).await.is_empty());
+
+        let mut pieces = get("/app.wasm")
+            .await
+            .unwrap()
+            .into_body()
+            .into_data_stream();
+        assert!(pieces.next().await.unwrap().is_ok());
+        std::fs::write(dir.join("app.wasm"), &big[1..]).unwrap();
+        assert!(pieces.next().await.unwrap().is_err());
     }
 
     /// `--static DIR` serves its files (index.html for `/` and a directory)
@@ -2888,7 +3001,7 @@ pub(crate) mod tests {
         let (app, _p) = seeded_app();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(serve(listener, app, header_timeout, None));
+        let server = tokio::spawn(serve(listener, app, limits(header_timeout), None));
         let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
         c.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n")
             .await
@@ -3039,7 +3152,12 @@ pub(crate) mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let acceptor = tls_acceptor(&cert, &key).unwrap();
-        let server = tokio::spawn(serve(listener, app, HEADER_READ_TIMEOUT, Some(acceptor)));
+        let server = tokio::spawn(serve(
+            listener,
+            app,
+            limits(HEADER_READ_TIMEOUT),
+            Some(acceptor),
+        ));
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca).unwrap();
@@ -3619,7 +3737,12 @@ pub(crate) mod tests {
         let state = Arc::new(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(serve(listener, app(state), HEADER_READ_TIMEOUT, None));
+        let server = tokio::spawn(serve(
+            listener,
+            app(state),
+            limits(HEADER_READ_TIMEOUT),
+            None,
+        ));
         let mut codes = Vec::new();
         for _ in 0..2 {
             let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();

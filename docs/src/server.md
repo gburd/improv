@@ -254,6 +254,8 @@ An undo is such a write too.
 | Request time | 30 s (408), including time queued for a slot | |
 | Requests in flight | 64; the rest queue | |
 | Header read | 10 s | `IMPROV_HEADER_TIMEOUT_MS` |
+| Response unread | 60 s in which the client takes none of it; the connection is then closed | |
+| Connections open | the change streams' total plus 256, so 512; one address at most 128 fewer, so 384. One past either is closed unanswered | `IMPROV_MAX_STREAMS` moves both |
 | Change streams open (`/v1/changes`) | 256 in all, 8 per caller (429 above) | `IMPROV_MAX_STREAMS` (the total) |
 
 The rate limit is a token bucket per token name. A request without a valid
@@ -261,6 +263,17 @@ token (and every request in open mode) is counted against the client's IP
 address instead. Behind a reverse proxy every client has the proxy's
 address, so in open mode set the limit in the proxy. Public routes are not
 limited.
+
+The connection limits hold for everyone, with a token or not, so that
+clients who open connections, or ask for a page and never read it, cannot
+use up the server's memory or file descriptors.  An IPv6 client counts as
+its /64 network.  Behind a reverse proxy every client has the proxy's
+address and shares its 384 connections: enough for all 256 change streams
+and 128 requests beside them.  A connection past that is an error to the
+proxy (a 502 to its client), so limit each client there (nginx's
+`limit_conn`).  The limits assume the usual 1,024 file descriptors: raise
+that (`ulimit -n`, systemd's `LimitNOFILE`) together with
+`IMPROV_MAX_STREAMS`.
 
 A change stream is long-lived: it is not bound by the request time and
 takes no in-flight slot, so open streams never hold up other requests.
@@ -401,8 +414,10 @@ another front end too.
 **Static files.** `--static DIR` serves the files under `DIR` at `/`,
 beside the API: `/` and a directory are their `index.html`, `.wasm` is
 `application/wasm`, and a path outside `DIR` (`..`, a symlink out) is a
-404. The files are public, like `/health`; the API calls the page makes
-still need their tokens. Same-origin, the page needs no CORS.
+404. A file is read from disk as it is sent; one replaced in the middle of
+that ends the response early, and a reload gets the new one. The files are
+public, like `/health`; the API calls the page makes still need their
+tokens. Same-origin, the page needs no CORS.
 
 ```sh
 IMPROV_API_TOKEN_FILE=/etc/improv/tokens improv-server sales.db 127.0.0.1:3000 --static ./web/dist

@@ -615,6 +615,14 @@ this project follows [Semantic Versioning](https://semver.org/).
   user in no policy got 403 from every other route of improv-server, but `GET
   /v1/changes` still told them that the model had changed, and when. It now
   answers 403 too, and an open stream ends when its user loses the right.
+- **Clients without a token can no longer use up improv-server's memory or
+  file descriptors.** One that asked for a response and never read it held
+  its connection for good, nothing limited how many it opened, and each
+  request for a `--static` file held a whole copy of the file.  A connection
+  is now closed when its client takes nothing of a response for 60 seconds;
+  the server keeps at most 512 connections open, 384 from one address (a
+  reverse proxy counts as one); and static files are sent as they are read.
+  See [Limits](docs/src/server.md#limits).
 
 ## [0.15.0] - 2026-11-23
 
