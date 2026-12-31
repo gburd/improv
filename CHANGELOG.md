@@ -50,6 +50,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   a formula with no way back; a formula named after an input measure is now
   refused, as in the TUI. A formula such an edit already left blank shows
   its value once you enter it again.
+- **Android: an edit no longer changes cells you did not touch.** A measure
+  that does not vary by a category on the rows or columns shows the same
+  value for each of its items, and typing in one changed them all. Such an
+  edit is now refused; with the category on the page axis it works.
 - **Android: `NaN` and `Infinity` are refused as cell values**, typed or
   imported. No store can hold them, so one stopped later saves.
 

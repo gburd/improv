@@ -1619,6 +1619,18 @@ impl ImprovMobileEngine {
             )));
         }
         state.check_not_under_what_if(measure)?;
+        // The value stands in every row or column of a category the measure
+        // lacks, so an edit in one of them would change them all.
+        for (c, _) in row_coords.iter().chain(&col_coords) {
+            if !measure.categories.contains(c) {
+                let category = &state.model.categories[c].name.0;
+                return Err(ImprovFfiError::Message(format!(
+                    "'{}' has one value for every {category}; \
+                     move {category} to the page axis to change it",
+                    measure.name.0
+                )));
+            }
+        }
 
         let mut coord_map = BTreeMap::new();
         for (c, i) in &state.page_items {
@@ -1626,11 +1638,8 @@ impl ImprovMobileEngine {
                 coord_map.insert(*c, *i);
             }
         }
-        for (c, i) in row_coords.iter().chain(col_coords.iter()) {
-            if measure.categories.contains(c) {
-                coord_map.insert(*c, *i);
-            }
-        }
+        coord_map.extend(row_coords);
+        coord_map.extend(col_coords);
         let coord = Coordinate { dims: coord_map };
         state
             .model
@@ -2844,37 +2853,24 @@ mod tests {
     }
 
     #[test]
-    fn set_cell_value_ignores_coords_outside_the_measure() {
+    fn an_edit_that_would_change_every_item_is_refused() {
         let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
-        // Add a new row category the existing input measures do not span.
-        eng.add_category(
-            "Scenario".to_string(),
-            vec!["Base".to_string(), "Upside".to_string()],
-            AxisOrientation::Row,
-        )
-        .unwrap();
-        // Find a Price (input) row and set it: the Scenario row-coord is not a
-        // category of Price, so that coordinate is skipped when building the
-        // cell key (the `measure.categories.contains` false branch).
-        let grid = eng.get_viewport(0, 200, 0, 50);
-        let price = grid
-            .cells
-            .iter()
-            .find(|c| c.measure_name == "Price")
+        eng.create_blank_model().unwrap();
+        // Budget does not vary by Scenario, so both columns show one value.
+        let items = vec!["Base".to_string(), "Upside".to_string()];
+        eng.add_category("Scenario".to_string(), items, AxisOrientation::Column)
             .unwrap();
-        eng.set_cell_value(price.row_index, price.col_index, 1234.0)
-            .unwrap();
-        let after = eng.get_viewport(0, 200, 0, 50);
-        let updated = after
-            .cells
-            .iter()
-            .find(|c| {
-                c.measure_name == "Price"
-                    && c.row_index == price.row_index
-                    && c.col_index == price.col_index
-            })
-            .unwrap();
-        assert_eq!(updated.numeric_value, 1234.0);
+        let shown = || {
+            let cells = eng.get_viewport(0, 1, 0, 2).cells;
+            cells.iter().map(|c| c.numeric_value).collect::<Vec<_>>()
+        };
+        let refused = eng.set_cell_value(0, 1, 999.0).unwrap_err();
+        assert!(refused.to_string().contains("page axis"), "{refused}");
+        assert_eq!(shown(), [0.0, 0.0]);
+
+        eng.pivot_category("Scenario".to_string(), AxisOrientation::Page, 0);
+        eng.set_cell_value(0, 1, 999.0).unwrap();
+        assert_eq!(shown(), [0.0, 999.0]);
     }
 
     // ---- measures / formulas listing ----
