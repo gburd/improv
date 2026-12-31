@@ -667,6 +667,8 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **The audit log no longer grows with writes over the rate limit.** Each one
   was logged with its 429, so a client without a token could fill the disk.
   They are not logged now; refused writes within the limit still are.
+- **A write whose client hangs up is in the audit log.** It was saved but
+  not logged, so a client could write unseen by not waiting for the answer.
 
 ## [0.15.0] - 2026-11-23
 

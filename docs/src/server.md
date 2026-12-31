@@ -318,7 +318,8 @@ detail is logged to stderr under the same id.
 Every write is logged as one JSON object per line: `POST /cells`, and
 `/eval` with `"persist": true`. Refused writes are logged too, with the
 status they got (401, 403, 400, 409, 408, …), except those over the rate
-limit (429): so the log cannot grow faster than the limit lets writes in:
+limit (429): so the log cannot grow faster than the limit lets writes in.
+A write whose client hung up before the answer is logged like any other:
 
 ```json
 {"ts":"2026-10-22T09:14:03.512Z","audit":"write","who":"loader","route":"POST /v1/measures/100/cells","model":"postgres://me@db/sales?model=plan","status":200}

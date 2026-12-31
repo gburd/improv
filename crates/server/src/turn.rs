@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use tokio::sync::{MutexGuard, Semaphore};
 use tokio::time::Instant;
 
-use crate::{ApiError, AppState};
+use crate::{ApiError, AppState, Audited};
 
 /// Requests in flight across all routes; the rest wait for a slot.
 pub const MAX_IN_FLIGHT: usize = 64;
@@ -32,7 +32,8 @@ pub fn slots() -> Arc<Semaphore> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum First {
-    Write,
+    /// The handler: it began to write, or it was done.
+    Work,
     TimeLimit,
 }
 
@@ -45,7 +46,7 @@ impl Turn {
     /// Whether the request may write now.  From then on it is not answered
     /// 408: its client waits to hear what became of the write.
     pub fn may_write(&self) -> bool {
-        *self.0.get_or_init(|| First::Write) == First::Write
+        *self.0.get_or_init(|| First::Work) == First::Work
     }
 
     /// Whether the client has been told 408, so that its answer is not
@@ -54,7 +55,7 @@ impl Turn {
         self.0.get() == Some(&First::TimeLimit)
     }
 
-    /// Whether the time limit comes before any write.
+    /// Whether the time limit comes before any write, and before the end.
     fn time_out(&self) -> bool {
         *self.0.get_or_init(|| First::TimeLimit) == First::TimeLimit
     }
@@ -72,7 +73,11 @@ impl Turn {
     }
 }
 
-/// Hold a request to its slot and its time, the wait for the slot included.
+/// Hold a request to its slot and its time, the wait for the slot included,
+/// and log it when it is a write ([`Audited`]), once, with what became of
+/// it.  When the client hangs up this future is dropped and the handler's
+/// task goes on, so that task writes the log: nobody can write unseen by
+/// not waiting for the answer.
 pub async fn limit(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let late = || (StatusCode::REQUEST_TIMEOUT, TIMED_OUT).into_response();
     let deadline = Instant::now() + state.request_timeout;
@@ -81,6 +86,16 @@ pub async fn limit(State(state): State<Arc<AppState>>, req: Request, next: Next)
         return late();
     };
     let turn = Turn::default();
+    let audited = Audited::default();
+    let route = format!("{} {}", req.method(), req.uri().path());
+    let log = {
+        let audited = audited.clone();
+        move |status: StatusCode| {
+            if let Some(who) = audited.who() {
+                state.audit_write(&who, &route, status.as_u16());
+            }
+        }
+    };
     // The handler outlives a 408, so a body still arriving ends at the
     // deadline: a client that sends one slowly must not keep the slot.
     let late_body = turn.clone();
@@ -92,15 +107,23 @@ pub async fn limit(State(state): State<Arc<AppState>>, req: Request, next: Next)
         Body::from_stream(body.into_data_stream().take_until(Box::pin(until)))
     });
     req.extensions_mut().insert(turn.clone());
+    req.extensions_mut().insert(audited);
+    let (ends, log_end) = (turn.clone(), log.clone());
     let mut work = tokio::spawn(async move {
         let _slot = slot;
-        next.run(req).await
+        let resp = next.run(req).await;
+        if ends.may_write() {
+            log_end(resp.status());
+        }
+        resp
     });
     let done = match tokio::time::timeout_at(deadline, &mut work).await {
-        Ok(_) if turn.timed_out() => return late(),
-        Ok(done) => done,
-        Err(_) if turn.time_out() => return late(),
-        Err(_) => work.await,
+        Ok(done) if !turn.timed_out() => done,
+        Err(_) if !turn.time_out() => work.await,
+        _ => {
+            log(StatusCode::REQUEST_TIMEOUT);
+            return late();
+        }
     };
     done.unwrap_or_else(|e| ApiError::Internal(format!("request: {e}")).into_response())
 }

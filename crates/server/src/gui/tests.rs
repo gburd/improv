@@ -694,6 +694,24 @@ fn with_time_limit(state: Arc<AppState>, limit: Duration) -> (axum::Router, Arc<
     (app(state.clone()), state)
 }
 
+/// Keep every other request waiting for the model, until what this
+/// returns is called.
+fn hold_authority(state: &Arc<AppState>) -> impl FnOnce() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (locked, ready) = std::sync::mpsc::channel();
+    let st = state.clone();
+    let holder = std::thread::spawn(move || {
+        let _authority = st.gui.authority.lock().unwrap();
+        locked.send(()).unwrap();
+        held.recv().unwrap();
+    });
+    ready.recv().unwrap();
+    move || {
+        release.send(()).unwrap();
+        holder.join().unwrap();
+    }
+}
+
 /// Wait until every request is done and has given its slot back.
 async fn all_slots_free(state: &AppState) {
     for _ in 0..500 {
@@ -715,15 +733,7 @@ async fn a_request_answered_408_writes_nothing_and_keeps_its_slot() {
     let (app, state) = with_time_limit(state, Duration::from_millis(300));
     let before = stored_quantity(&path);
 
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let (locked, ready) = std::sync::mpsc::channel();
-    let st = state.clone();
-    let holder = std::thread::spawn(move || {
-        let _authority = st.gui.authority.lock().unwrap();
-        locked.send(()).unwrap();
-        held.recv().unwrap();
-    });
-    ready.recv().unwrap();
+    let release = hold_authority(&state);
     for write in quantity_writes(777.0) {
         let resp = app.clone().oneshot(write).await.unwrap();
         assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
@@ -745,10 +755,37 @@ async fn a_request_answered_408_writes_nothing_and_keeps_its_slot() {
         .await;
     assert_eq!(probe.unwrap().status(), StatusCode::OK);
 
-    release.send(()).unwrap();
-    holder.join().unwrap();
+    release();
     all_slots_free(&state).await;
     assert_eq!(stored_quantity(&path), before, "written after a 408");
+}
+
+/// A write goes on when its client hangs up, and is in the audit log with
+/// what became of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_whose_client_hung_up_is_audited() {
+    let (router, state, path) = served();
+    drop(router);
+    let log = temp_path("audit.log");
+    let mut st = Arc::try_unwrap(state).ok().unwrap();
+    st.audit = crate::AuditLog::open(log.to_str()).unwrap();
+    let (app, state) = with_time_limit(Arc::new(st), Duration::from_secs(20));
+    let release = hold_authority(&state);
+    for write in quantity_writes(777.0) {
+        let hung_up = Duration::from_millis(200);
+        let resp = tokio::time::timeout(hung_up, app.clone().oneshot(write));
+        assert!(resp.await.is_err());
+    }
+    release();
+    all_slots_free(&state).await;
+    let v = improv_core_model::Value::Number(777.0);
+    assert_eq!(stored_quantity(&path), Some(v));
+    let logged: Vec<JsonValue> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<JsonValue>(l).unwrap()["status"].clone())
+        .collect();
+    assert_eq!(logged, [200, 200]);
 }
 
 /// A policy that takes this long the first time it is asked, so that a

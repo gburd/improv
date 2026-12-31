@@ -185,9 +185,8 @@ impl Caller {
     }
 }
 
-/// Request extension set by [`audit`]: marking it (with the caller's name)
-/// makes the request a write the audit log records. Shared, so that a
-/// request answered 408 while its handler goes on is recorded too.
+/// Request extension set by [`turn::limit`]: marking it (with the caller's
+/// name) makes the request a write, which it logs with the final status.
 #[derive(Clone, Default)]
 struct Audited(Arc<std::sync::Mutex<Option<String>>>);
 
@@ -940,10 +939,7 @@ pub fn app(state: Arc<AppState>) -> Router {
     if state.static_dir.is_some() {
         router = router.fallback(get(static_file).layer(limits));
     }
-    let router = router
-        // Outside the time limit, so a write that times out is audited too.
-        .layer(middleware::from_fn_with_state(state.clone(), audit))
-        .layer(DefaultBodyLimit::max(state.max_body));
+    let router = router.layer(DefaultBodyLimit::max(state.max_body));
     // Outermost, so a preflight is answered before auth and limits.
     let router = if state.cors_origins.is_empty() {
         router
@@ -1125,19 +1121,6 @@ fn content_type(ext: &str) -> &'static str {
         "ttf" => "font/ttf",
         _ => "application/octet-stream",
     }
-}
-
-/// Write audit: a handler (or [`require_token`]) marks a request as a write
-/// with [`Audited::mark`]; this logs it with the final status.
-async fn audit(State(state): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
-    let audited = Audited::default();
-    req.extensions_mut().insert(audited.clone());
-    let route = format!("{} {}", req.method(), req.uri().path());
-    let resp = next.run(req).await;
-    if let Some(who) = audited.who() {
-        state.audit_write(&who, &route, resp.status().as_u16());
-    }
-    resp
 }
 
 /// Bearer-token gate for a route needing `scope`. A missing or unknown token
