@@ -39,7 +39,13 @@ pub fn start() {
                     let svc = net::Remote::new(session, repaint);
                     // A server without tokens takes an empty one.
                     let probe = Some(String::new());
-                    Ok(Box::new(Shell(app::WebApp::new(&cc.egui_ctx, svc, probe))))
+                    let mut app = app::WebApp::new(&cc.egui_ctx, svc, probe);
+                    // Numbers are typed and shown as the browser's language
+                    // writes them, as the desktop programs follow the system's.
+                    if let Some(tag) = window.navigator().language() {
+                        app.locale = improv_core_model::Locale::from_tag(&tag);
+                    }
+                    Ok(Box::new(Shell(app)))
                 }),
             )
             .await;

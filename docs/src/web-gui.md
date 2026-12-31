@@ -122,9 +122,7 @@ from the same code (`crates/gui/src/served.rs`).
 
 The CSV wizard, graphs, the Info panel, the Inspector and the Format
 panel, printing, context help, function help (F1), scenarios, item
-filters, and range selection with Copy and Paste are desktop-only. A model with more
-than about 200,000 cells on one page needs paging the grid does not do
-yet.
+filters, and range selection with Copy and Paste are desktop-only.
 
 ## Access
 

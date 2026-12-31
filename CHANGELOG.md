@@ -414,6 +414,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   orphaned, and formulas that read it read the new one. Giving a measure a
   new formula, by its own id and name, works as before.
 
+- **The web GUI reads and shows numbers in the browser's language.** It took
+  `1,500` as 1500 for everyone; in a German browser it is now 1.5, as in the
+  desktop GUI on a German system.
+- **`improv-tui https://…` does not ask over and over for a page it cannot
+  have.** On a page of more than 200,000 cells it sent the same refused request
+  several times a second. It asks again after five seconds, or when the model
+  changes.
 - **A path that is not an Improv model is refused, and left alone.**
   `import-csv` and `import-sql` into another program's SQLite file wrote the
   model's tables into it, which is easy to do with `import-sql`'s two paths

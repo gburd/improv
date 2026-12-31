@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use improv_client::layout::{Cache, Sheet};
@@ -26,6 +26,9 @@ use ratatui::{Frame, Terminal};
 
 use crate::edit::{self, LineEdit};
 use crate::ui;
+
+/// How long after a page could not be read it is asked for again.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// What a sent request was for.
 enum Pending {
@@ -50,6 +53,9 @@ pub struct Served<S: ModelService> {
     /// The first row and column on screen: the last drawing's.
     scroll: (usize, usize),
     pending: BTreeMap<u64, Pending>,
+    /// The page that could not be read, and when: asked for again on each
+    /// pass, a page too big for one request would keep the server busy.
+    failed: Option<(u32, WindowReq, Instant)>,
     pub status: String,
     /// The cell being edited, a measure's coordinate, and its new text.
     edit: Option<(u32, At, LineEdit)>,
@@ -78,6 +84,7 @@ impl<S: ModelService> Served<S> {
             cursor: (0, 0),
             scroll: (0, 0),
             pending: BTreeMap::new(),
+            failed: None,
             status: String::new(),
             edit: None,
             token: asking.then(LineEdit::default),
@@ -143,6 +150,10 @@ impl<S: ModelService> Served<S> {
                 let cells = c.cells.into_iter().map(|x| (x.at, x.value)).collect();
                 self.cache.fill(m, &w, cells);
             }
+            (Pending::Window(m, w), Err(f)) => {
+                self.status = f.error;
+                self.failed = Some((m, w, Instant::now()));
+            }
             (Pending::Edit | Pending::Other, Ok(Response::Done(d))) => self.status = d.message,
             (Pending::Edit, Err(f)) => {
                 self.status = format!("not saved: {}", f.error);
@@ -161,6 +172,7 @@ impl<S: ModelService> Served<S> {
         self.model = s.to_model();
         let keep = self.sheet.take();
         self.structure = s;
+        self.failed = None;
         self.cache.clear();
         let m = keep
             .as_ref()
@@ -198,7 +210,9 @@ impl<S: ModelService> Served<S> {
             .pending
             .values()
             .any(|p| matches!(p, Pending::Window(x, y) if *x == m && *y == w));
-        if !self.cache.has(m, &w) && !asked {
+        let failed = (self.failed.as_ref())
+            .is_some_and(|(x, y, at)| *x == m && *y == w && at.elapsed() < RETRY);
+        if !self.cache.has(m, &w) && !asked && !failed {
             self.ask(Request::Window(m, w.clone()), Pending::Window(m, w));
         }
     }
@@ -988,6 +1002,62 @@ mod tests {
         );
         let screen = run_keys(&mut app, vec![key(KeyCode::Up); 40]).join("\n");
         assert!(screen.contains("city000 "), "and back up: {screen}");
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The local service, but no page can be read; it counts the requests.
+    struct Refusing {
+        svc: improv_service::local::Local,
+        asked: std::rc::Rc<std::cell::Cell<usize>>,
+        refused: Vec<SvcEvent>,
+    }
+
+    impl ModelService for Refusing {
+        fn send(&mut self, req: Request) -> u64 {
+            if !matches!(req, Request::Window(..)) {
+                return self.svc.send(req);
+            }
+            self.asked.set(self.asked.get() + 1);
+            // Tickets the service itself does not reach.
+            let ticket = u64::MAX - self.asked.get() as u64;
+            let failure = Failure {
+                error: "a window of 250000 cells".into(),
+                index: None,
+                diagnostic: None,
+            };
+            self.refused.push(SvcEvent::Reply(ticket, Err(failure)));
+            ticket
+        }
+        fn poll(&mut self) -> Vec<SvcEvent> {
+            let mut events = self.svc.poll();
+            events.append(&mut self.refused);
+            events
+        }
+    }
+
+    /// A page the server will not read is asked for once, not on each pass, and
+    /// the status line keeps saying why. A changed model is asked again: its
+    /// page may fit.
+    #[test]
+    fn a_refused_page_is_not_asked_for_on_each_pass() {
+        let (app, path) = open_wide("refused");
+        drop(app);
+        let a = improv_service::authority::Authority::open(path.to_str().unwrap()).unwrap();
+        let asked = std::rc::Rc::default();
+        let svc = Refusing {
+            svc: improv_service::local::Local::new(a, improv_policy::Principal::user("me")),
+            asked: std::rc::Rc::clone(&asked),
+            refused: Vec::new(),
+        };
+        let mut app = Served::new(svc, String::new(), Some(String::new()));
+        for want in [1, 2] {
+            for _ in 0..20 {
+                app.drain();
+            }
+            assert_eq!(asked.get(), want);
+            assert_eq!(app.status, "a window of 250000 cells");
+            app.reload();
+        }
         std::fs::remove_file(path).ok();
     }
 
