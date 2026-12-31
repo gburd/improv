@@ -25,7 +25,9 @@
 //! pinned too, so a value has one text whoever writes it. All of it is
 //! restored afterwards, on error too.
 
+use pgrx::pg_sys::panic::{CaughtError, ErrorReport};
 use pgrx::prelude::*;
+use pgrx::PgLogLevel;
 
 use super::Res;
 
@@ -131,6 +133,55 @@ pub(crate) fn as_role<R>(role: Option<pg_sys::Oid>, f: impl FnOnce() -> Res<R>) 
         }
     })
     .execute()
+}
+
+/// Run `f`, which works with a model owner's rights for a role that has
+/// fewer.  A Postgres error in it can quote what that role may not read: a
+/// CHECK or NOT NULL prints the whole row in its DETAIL, a failed cast the
+/// value, and a constraint's name often a column's.  So the role gets
+/// `failed` with the error's SQLSTATE and kind, and the server log the rest.
+/// An `Err` of `f` is returned as it is: its text is the caller's to check.
+pub(crate) fn conceal<R>(failed: &str, f: impl FnOnce() -> Res<R>) -> Res<R> {
+    let f = std::panic::AssertUnwindSafe(f);
+    let r = PgTryBuilder::new(move || {
+        // The whole wrapper, not its field: closures capture disjointly.
+        let f = f;
+        Ok((f.0)().map_err(|e| e.to_string()))
+    })
+    .catch_others(|e| {
+        Err(match e {
+            CaughtError::PostgresError(r)
+            | CaughtError::ErrorReport(r)
+            | CaughtError::RustPanic { ereport: r, .. } => (
+                r.sql_error_code(),
+                r.message().to_string(),
+                r.detail().unwrap_or_default().to_string(),
+            ),
+        })
+    })
+    .execute();
+    let (code, message, detail) = match r {
+        Ok(r) => return Ok(r?),
+        Err(e) => e,
+    };
+    pgrx::ereport!(
+        PgLogLevel::LOG_SERVER_ONLY,
+        code,
+        format!("pg_improv: {failed}: {message}"),
+        detail
+    );
+    // ERRCODE_CHECK_VIOLATION as "check violation".
+    let kind = format!("{code:?}")
+        .trim_start_matches("ERRCODE_")
+        .replace('_', " ")
+        .to_lowercase();
+    ErrorReport::new(
+        code,
+        format!("{failed} ({kind}): the server log has the details"),
+        "improv",
+    )
+    .report(PgLogLevel::ERROR);
+    unreachable!("an ERROR does not return")
 }
 
 extension_sql!(

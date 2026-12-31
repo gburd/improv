@@ -232,7 +232,10 @@ Everyone else reads the model through what the policies allow:
 It changes the model where `EditCell` and `DefineMeasure` allow:
 `improv.set_cells` edits input cells, and `improv.define` and
 `improv.drop_measure` define, redefine and drop measures, all run as the
-owner. A definition cannot read a measure the role may not. Each change
+owner. A definition cannot read a measure the role may not. When a table
+refuses the change (a constraint, a trigger, a dependent view), the role
+learns the kind of failure and its SQLSTATE, and nothing of the row: the
+server log has the details. Each change
 adds a row to `improv.policy_audit`; a refusal is logged by the server as
 one `pg_improv audit:` line. A change to the policies, the groups or a
 role's memberships applies from another session's next statement.

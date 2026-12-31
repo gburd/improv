@@ -634,6 +634,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   `/dev` or `/`; only `/tmp` and `/dev/shm` can be written now, up to 64 MiB
   each. That size needs bubblewrap 0.7: an older one (RHEL 9 has 0.6.3) still
   runs functions, without it.
+- **pg_improv: a refused edit no longer shows a hidden row.** When a table's
+  constraint or trigger refused an `improv.set_cells`, `improv.define` or
+  `improv.drop_measure` by a role that access policies restrict, the role got
+  Postgres's own error. For a `CHECK` or `NOT NULL` that error prints the
+  whole row, with measures the policies hide and columns no measure binds.
+  The role now gets the kind of failure and its SQLSTATE; the details go to
+  the server log, and the owner still sees them.
 - **Dependency updates** for the advisories published since 0.15.0:
   serde_json 1.0.158 (RUSTSEC-2026-0649, -0650, -0659), zbus 5.19.2
   (RUSTSEC-2026-0724, -0740) and zvariant 5.15.2 (RUSTSEC-2026-0741), in

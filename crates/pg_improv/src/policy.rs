@@ -2197,13 +2197,13 @@ fn set_cells(model: &str, edits: JsonB) -> Res<i64> {
     // the owner's catalog row itself.
     let gate = Gate {
         mid,
+        name: name.clone(),
         owner,
-        hidden: r.as_ref().map(|r| r.hidden()).unwrap_or_default(),
+        hidden: r.as_ref().map(|r| r.hidden()),
     };
-    let changed = owner::as_role(owner, || write_cells(mid, &name, &full, &parsed, &list))
-        .map_err(|e| gate.scrub(e))?;
+    let changed = gate.run(|| write_cells(mid, &name, &full, &parsed, &list))?;
     if !changed.is_empty() {
-        owner::as_role(owner, || {
+        gate.run(|| {
             let mut l = super::trigger::load(mid, name.clone(), true)?;
             let targets = pm::dependents(&l.model, &changed);
             super::trigger::recompute(
@@ -2214,8 +2214,7 @@ fn set_cells(model: &str, edits: JsonB) -> Res<i64> {
                 },
             )?;
             super::bump_version(mid)
-        })
-        .map_err(|e| gate.scrub(e))?;
+        })?;
     }
     if n > 0 {
         let cells: Vec<String> = (parsed.iter())
@@ -2344,26 +2343,40 @@ fn write_cells(
     Ok(unbound.into_iter().collect())
 }
 
-/// A change a restricted role may make, run as the owner: the model, its
-/// owner, and the names it may not read.
+/// A change run as the owner for the current role: the model, its owner,
+/// and the names the role may not read (`None`: it acts as the owner, and is
+/// told everything).
 pub(crate) struct Gate {
     pub(crate) mid: i64,
-    pub(crate) owner: Option<pg_sys::Oid>,
-    hidden: Vec<String>,
+    name: String,
+    owner: Option<pg_sys::Oid>,
+    hidden: Option<Vec<String>>,
 }
 
 impl Gate {
+    /// Run `f`, the change, as the owner.  A restricted role learns from a
+    /// failure neither a name it may not read ([`Gate::scrub`]) nor what a
+    /// Postgres error quotes ([`owner::conceal`]).
+    pub(crate) fn run<R>(&self, f: impl FnOnce() -> Res<R>) -> Res<R> {
+        let Some(hidden) = &self.hidden else {
+            return owner::as_role(self.owner, f);
+        };
+        let failed = format!("improv model {:?} could not make the change", self.name);
+        owner::conceal(&failed, || owner::as_role(self.owner, f))
+            .map_err(|e| Self::scrub(hidden, e))
+    }
+
     /// `e`, an error of the change run as the owner, unless it names a
     /// measure or item the role may not read (a dependent a drop or a
     /// redefinition would break): then a message that names none.
-    pub(crate) fn scrub(&self, e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    fn scrub(hidden: &[String], e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
         let msg = e.to_string();
         let words: Vec<&str> = msg
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .filter(|w| !w.is_empty())
             .collect();
         let named = |h: &String| words.iter().any(|w| w.eq_ignore_ascii_case(h));
-        match self.hidden.iter().any(named) {
+        match hidden.iter().any(named) {
             true => "the change would break or reveal a part of the model you may not read".into(),
             false => e,
         }
@@ -2451,8 +2464,9 @@ pub(crate) fn define_gate(model: &str, definition: &str, replace: bool) -> Res<O
     }
     Ok(Some(Gate {
         mid,
+        name,
         owner,
-        hidden: r.hidden(),
+        hidden: Some(r.hidden()),
     }))
 }
 
@@ -2494,8 +2508,9 @@ pub(crate) fn drop_gate(model: &str, measure: &str) -> Res<Option<Gate>> {
     }
     Ok(Some(Gate {
         mid,
+        name,
         owner,
-        hidden: r.hidden(),
+        hidden: Some(r.hidden()),
     }))
 }
 

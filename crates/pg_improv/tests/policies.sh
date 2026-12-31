@@ -205,6 +205,33 @@ eq "$(q "SELECT tableowner FROM pg_tables WHERE schemaname = 'improv_m' AND tabl
 eq "$(q "SELECT relrowsecurity FROM pg_class WHERE oid = 'improv_m.triple'::regclass")" t "its results are filtered"
 eq "$(U=ed q "SELECT improv.define('m','Triple = Revenue * 4', replace => true)")" "$(U=alice q "SELECT id FROM improv.measure WHERE name = 'Triple'")" "ed redefines"
 U=ed q "SELECT improv.drop_measure('m','Triple')" >/dev/null
+# What the owner's tables refuse is refused without a word of what they hold:
+# Price (10, hidden from ed), an unbound column, a constraint's or a view's
+# name. The server log has all of it, and the owner still sees it.
+q "ALTER TABLE sales ADD note text DEFAULT 'boss earns 900k', ADD CONSTRAINT price_and_qty CHECK (qty >= 0),
+   ADD CONSTRAINT one_note UNIQUE (qty, note)"
+q "CREATE FUNCTION no_five() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN
+     IF NEW.qty = 55 THEN RAISE EXCEPTION 'not at price %', NEW.price; END IF; RETURN NEW; END \$\$"
+q "CREATE TRIGGER no_five BEFORE UPDATE ON sales FOR EACH ROW EXECUTE FUNCTION no_five()"
+U=ed q "SELECT improv.define('m','Dep = Revenue * 5')" >/dev/null
+q "CREATE SCHEMA alice AUTHORIZATION alice"
+U=alice q "CREATE VIEW alice.board_pack AS SELECT * FROM improv_m.dep"
+SET() { echo "SELECT improv.set_cells('m', '[{\"measure\": \"Quantity\", \"coord\": {\"Time\": \"Q1\", \"Product\": \"Widget\"}, \"value\": $1}]')"; }
+refused() { # sql, kind: as ed, the whole output with VERBOSITY verbose, so DETAIL and CONTEXT too
+	local out
+	out=$("$PG_BIN/psql" -h "$D" -p "$P" -U ed -d t -qAtX -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c "$1" 2>&1) && fail "ed: $1 succeeded"
+	has "$out" "improv model \"m\" could not make the change ($2): the server log has the details" "ed: $1"
+	for secret in 900k price note board_pack 10,; do lacks "$out" "$secret" "ed: $1"; done
+}
+refused "$(SET -1)" "check violation"
+refused "$(SET 30)" "unique violation"
+refused "$(SET 55)" "raise exception"
+refused "SELECT improv.drop_measure('m','Dep')" "dependent objects still exist"
+grep -q 'Failing row contains (Q1, Widget, 10, -1, boss earns 900k)' "$D/log" || fail "the server log has the refused row"
+has "$(U=alice q "$(SET -1)" 2>&1 || true)" "boss earns 900k" "the owner sees the whole error"
+eq "$(q "SELECT qty FROM sales WHERE quarter = 'Q1' AND product = 'Widget'")" 5 "a refused edit writes nothing"
+q "DROP VIEW alice.board_pack; DROP TRIGGER no_five ON sales; ALTER TABLE sales DROP note, DROP CONSTRAINT price_and_qty"
+U=ed q "SELECT improv.drop_measure('m','Dep')" >/dev/null
 # A hidden dependent is never named: Secret reads Quantity and is hidden from ed.
 U=alice q "SELECT improv.define('m','Secret = Quantity * 7')" >/dev/null
 U=alice q "SELECT improv.set_policies('m', \$\$$POL
@@ -221,7 +248,7 @@ grep -q '"who":"ann","model":"m","action":"DefineMeasure","resource":"Mine"' "$D
 has "$(U=ann e "SELECT improv.bind_measure('m','B','sales','qty')")" "permission denied" "a restricted role binds nothing"
 has "$(U=ed e "SELECT improv.recalc('m')")" "permission denied" "nor recalcs"
 eq "$(U=alice q "SELECT string_agg(action || ':' || who || ':' || resource, ',' ORDER BY at) FROM improv.policy_audit WHERE who = 'ed'")" \
-	"EditCell:ed:1 cells,DefineMeasure:ed:Triple,DefineMeasure:ed:Triple,DefineMeasure:ed:Triple" "ed's changes are audited"
+	"EditCell:ed:1 cells,DefineMeasure:ed:Triple,DefineMeasure:ed:Triple,DefineMeasure:ed:Triple,DefineMeasure:ed:Dep,DefineMeasure:ed:Dep" "ed's changes are audited"
 echo "ok: allowed edits and defines run as the owner and are audited; denied ones write nothing and are logged"
 
 # ---- 6. the owner is never locked out -----------------------------------------

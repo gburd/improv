@@ -845,8 +845,7 @@ fn bind_measure(
 #[pg_extern(security_invoker)]
 fn define(model: &str, definition: &str, replace: default!(bool, false)) -> Res<i64> {
     if let Some(g) = policy::define_gate(model, definition, replace)? {
-        let id = owner::as_role(g.owner, || define_as(model, definition, replace))
-            .map_err(|e| g.scrub(e))?;
+        let id = g.run(|| define_as(model, definition, replace))?;
         policy::audit_define(g.mid, model, definition, id)?;
         return Ok(id);
     }
@@ -991,7 +990,7 @@ fn recompute_from(mid: i64, model: &str, root: MeasureId) -> Res<i64> {
 #[pg_extern(security_invoker)]
 fn drop_measure(model: &str, measure: &str) -> Res<()> {
     if let Some(g) = policy::drop_gate(model, measure)? {
-        owner::as_role(g.owner, || drop_measure_as(model, measure)).map_err(|e| g.scrub(e))?;
+        g.run(|| drop_measure_as(model, measure))?;
         return policy::audit_drop(g.mid, model, measure);
     }
     drop_measure_as(model, measure)
