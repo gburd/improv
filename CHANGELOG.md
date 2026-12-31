@@ -544,6 +544,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   for each 10,000-cell batch). The server now keeps, for each caller, the 100
   sessions used last and at most 500,000 cells of undo steps; the oldest steps
   go first.
+- **Edits that recalculate many cells no longer fill improv-server's memory.**
+  The server keeps recent changes so that a client can resume its stream, and
+  counted changes, not cells: one-cell edits that each recalculated 90,000
+  cells took about 6 MB apiece, up to 1,024 of them. It now keeps at most
+  200,000 changed cells; a client that is further behind, or a single larger
+  change, gets a reload.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

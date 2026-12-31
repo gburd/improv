@@ -432,7 +432,9 @@ A structural change, or another program's save, sends
 screen. A change the caller may see none of sends nothing. To resume
 after a dropped connection, reconnect with `?since=<the last version>`
 (or `Last-Event-ID`): the server sends what changed since, or a reload
-when it no longer has the gap. Each request also checks the store's
+when it no longer has the gap (it keeps the last 1,024 changes, and at
+most 200,000 changed cells). A single change of more cells than that is a
+reload. Each request also checks the store's
 high-water mark (see [Writes](#writes)), so a client without the stream
 sees other writers on its next request. A browser's `EventSource` cannot
 send the `Authorization` header: read the stream with `fetch` instead,

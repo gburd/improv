@@ -44,9 +44,10 @@ const UNDO_DEPTH: usize = 100;
 const UNDO_SESSIONS: usize = 100;
 /// Most cells the undo steps of one caller hold ([`Step::size`]).
 const UNDO_CELLS: usize = 500_000;
-/// Changes kept for clients that reconnect (`?since=`); past this a
-/// client reloads.
+/// Changes kept for clients that reconnect (`?since=`), and the most cells
+/// they hold; past either a client reloads.
 const LOG_DEPTH: usize = 1024;
+const LOG_CELLS: usize = 200_000;
 /// Most edits in one batch.
 pub const MAX_EDITS: usize = 10_000;
 /// Most cells one window returns.
@@ -311,8 +312,16 @@ impl Authority {
             version: self.version(),
             cells,
         });
-        while self.log.len() > LOG_DEPTH {
+        let size = |l: &Logged| l.cells.as_ref().map_or(0, Vec::len);
+        let mut held: usize = self.log.iter().map(size).sum();
+        while self.log.len() > LOG_DEPTH || held > LOG_CELLS {
             self.log.pop_front();
+            // The first entry only names a version to start from: the cells
+            // it changed itself are never sent.
+            if let Some(first) = self.log.front_mut() {
+                first.cells = None;
+            }
+            held = self.log.iter().map(size).sum();
         }
     }
 

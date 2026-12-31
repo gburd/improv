@@ -2559,3 +2559,74 @@ fn undo_history_is_bounded_by_its_cells() {
     assert_eq!([undone("s0"), undone("s1")], [24, 25]);
     a.serve(&bob, "b", Request::Undo).unwrap();
 }
+
+/// Categories 1..=`cats`, each of `items` items (10_000 times the category
+/// and up), and one input measure 1 over all of them.
+fn grid(cats: u32, items: u32) -> Model {
+    let mut m = Model::new();
+    for c in 1..=cats {
+        m.add_category(CategoryId(c), format!("C{c}"));
+        for i in 0..items {
+            m.add_item(ItemId(c * 10_000 + i), CategoryId(c), format!("i{c}-{i}"));
+        }
+    }
+    m.add_measure(Measure {
+        id: MeasureId(1),
+        name: Name("Big".into()),
+        value_type: ValueType::Number,
+        categories: (1..=cats).map(CategoryId).collect(),
+        kind: MeasureKind::Input,
+        description: None,
+        format: None,
+    });
+    m
+}
+
+/// The change log is bounded by the cells it holds: a client a few large
+/// changes behind reloads, one a single change behind gets its cells.
+#[test]
+fn the_change_log_is_bounded_by_its_cells() {
+    // Rate (one cell) drives Out over 300 x 300 cells.
+    let mut m = grid(2, 300);
+    m.add_measure(Measure {
+        id: MeasureId(2),
+        name: Name("Rate".into()),
+        value_type: ValueType::Number,
+        categories: vec![],
+        kind: MeasureKind::Input,
+        description: None,
+        format: None,
+    });
+    m.set_input(MeasureId(2), Coordinate::new(), Value::Number(1.0));
+    for i in 0..300 {
+        for j in 0..300 {
+            let at = [
+                (CategoryId(1), ItemId(10_000 + i)),
+                (CategoryId(2), ItemId(20_000 + j)),
+            ];
+            let at = Coordinate::from_pairs(at);
+            m.set_input(MeasureId(1), at, Value::Number(f64::from(i + j + 1)));
+        }
+    }
+    let f = improv_core_model::parse_expr(&m, "Big * Rate").unwrap();
+    m.add_measure(Measure {
+        id: MeasureId(3),
+        name: Name("Out".into()),
+        value_type: ValueType::Number,
+        categories: vec![CategoryId(1), CategoryId(2)],
+        kind: MeasureKind::Derived(f),
+        description: None,
+        format: None,
+    });
+    let mut a = Authority::open(&stored(&m)).unwrap();
+    let mut at = vec![a.version()];
+    for v in 2..5 {
+        done(&mut a, edit1(2, &[], f64::from(v)));
+        at.push(a.version());
+    }
+    let since = |v: &str| a.changes_since(&ann(), v).unwrap();
+    assert_eq!(a.changes_since(&ann(), &at[3]), None);
+    assert_eq!(since(&at[2]).cells.len(), 90_001);
+    assert_eq!(since(&at[1]).cells.len(), 90_001);
+    assert!(since(&at[0]).reload, "270,003 cells back");
+}
