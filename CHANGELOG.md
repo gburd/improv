@@ -499,6 +499,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   to turn the input into a derived measure and delete its cells; for a measure
   bound to a Postgres table it set the table's column to NULL. The answer is
   now 400, "'Price' is an input measure", as in the terminal UI.
+- **Undo in the web GUI and on improv-server no longer erases what other
+  people built.** Undoing a structural change (an added item, a deleted
+  measure) restored the whole structure from before it, so one Ctrl+Z also
+  removed the measures, items and cells others had added since. It is now
+  refused (409, "the model's structure changed since") when another session or
+  program changed the structure after it.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

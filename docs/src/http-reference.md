@@ -530,7 +530,7 @@ Categories with their visible items, visible measures with formulas when shown, 
 
 **Undo** Scope: `write`.
 
-The session's last change (an edit batch, or a structural change with the cells it dropped). Cells written back are checked as new edits.
+The session's last change (an edit batch, or a structural change with the cells it dropped). Cells written back are checked as new edits. A structural step is refused (409) when another change moved the structure since.
 
 - Path parameter `x-improv-session`: `{"maxLength":64,"type":"string"}`.
 

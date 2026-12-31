@@ -91,7 +91,9 @@ open mode (no tokens, loopback only) logs in at once.
   **Model Browser** button, lists measures, categories and items, to
   open, rename, add and delete them.
 - **Undo** is per window session: each page load is a session, and its
-  Undo undoes its own changes, not another user's.
+  Undo undoes its own changes, not another user's. Undoing a structural
+  change (an added item, a deleted measure) is refused when someone else
+  has changed the structure since; cells they edited are kept.
 - **Live updates.** The page reads the server's change stream
   (`GET /v1/changes`). An edit in another browser, the CLI or the desktop
   GUI shows within a fraction of a second (about 0.1 s measured on one

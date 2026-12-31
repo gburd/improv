@@ -133,8 +133,16 @@ fn edit_cells(g: &Gate, m: &Model, id: MeasureId) -> &'static str {
 /// One undo step: the model before a change (without its cells for a
 /// structural one), or the cells a batch replaced.
 enum Step {
-    /// The structure before (no cells), and the cells the change dropped.
-    Structure(Box<Model>, Cells),
+    /// The structure before (no cells) with its version, the version the
+    /// change made (undone only while the model is still at it, or it
+    /// would take back what others built since), and the cells the change
+    /// dropped.
+    Structure {
+        before: Box<Model>,
+        version: u64,
+        after: u64,
+        dropped: Cells,
+    },
     /// The cells before a batch, and as it set them: undo writes the
     /// first, redo the second, whatever others wrote between.
     Cells(Cells, Cells),
@@ -163,9 +171,11 @@ pub struct Authority {
     snapshot: Snapshot,
     log: VecDeque<Logged>,
     undo: HashMap<String, (Vec<Step>, Vec<Step>)>,
-    /// Bumped whenever the structure changes (a load, a structural
-    /// change): what a policy keys its sessions by.
+    /// Names the structure (everything but the cells): each new one gets
+    /// the next number of `structures`, and an undo brings its old one
+    /// back. What a policy keys its sessions by.
     structure_version: u64,
+    structures: u64,
     /// Loads performed, so tests can see the cache work.
     pub loads: u64,
     /// High-water checks performed ([`Authority::refresh`]), so tests can
@@ -192,6 +202,7 @@ impl Authority {
             log: VecDeque::new(),
             undo: HashMap::new(),
             structure_version: 0,
+            structures: 0,
             loads: 0,
             probes: 0,
         };
@@ -237,10 +248,18 @@ impl Authority {
         let model = store.load_model().map_err(Refusal::from)?;
         let tx = store.loaded_tx();
         self.loads += 1;
-        self.structure_version += 1;
+        if ChangeSet::between(&self.model, &model).structure {
+            self.structure_version = self.new_structure();
+        }
         self.model = model;
         self.tx = tx;
         self.rebuild()
+    }
+
+    /// A version no structure has had.
+    fn new_structure(&mut self) -> u64 {
+        self.structures += 1;
+        self.structures
     }
 
     /// A new engine over every enabled derived measure.
@@ -713,8 +732,17 @@ impl Authority {
         message: String,
         id: Option<u32>,
     ) -> Answer<Done> {
-        let (previous, dropped) = self.adopt(candidate, Vec::new())?;
-        self.record(session, Step::Structure(Box::new(previous), dropped));
+        let (version, after) = (self.structure_version, self.new_structure());
+        let (previous, dropped) = self.adopt(candidate, after, Vec::new())?;
+        self.record(
+            session,
+            Step::Structure {
+                before: Box::new(previous),
+                version,
+                after,
+                dropped,
+            },
+        );
         Ok(Done {
             version: self.version(),
             message,
@@ -722,11 +750,16 @@ impl Authority {
         })
     }
 
-    /// Swap in a structure: keep the cells it still has room for, add
+    /// Swap in a structure, `version`: keep the cells it still has room for, add
     /// `restore` (the cells an undone change dropped) where none is set,
     /// check it builds, save it. Returns the structure it replaced and the
     /// cells this change dropped.
-    fn adopt(&mut self, mut candidate: Model, restore: Cells) -> Answer<(Model, Cells)> {
+    fn adopt(
+        &mut self,
+        mut candidate: Model,
+        version: u64,
+        restore: Cells,
+    ) -> Answer<(Model, Cells)> {
         let fits = |c: &Model, m: &MeasureId, at: &Coordinate| {
             c.measures.get(m).is_some_and(|x| {
                 x.is_input()
@@ -754,7 +787,7 @@ impl Authority {
         let changes = ChangeSet::between(&self.model, &candidate);
         self.save(&candidate, &changes)?;
         let mut previous = std::mem::replace(&mut self.model, candidate);
-        self.structure_version += 1;
+        self.structure_version = version;
         self.engine = engine;
         self.snapshot = snap;
         self.push_log(None);
@@ -1297,8 +1330,9 @@ impl Authority {
     }
 
     /// Undo (or redo) `session`'s last step. A structure step restores the
-    /// structure (refused if it no longer builds); a cell step writes the
-    /// cells back as they were, each still checked for `who`.
+    /// structure (refused when another change moved it since, or when it no
+    /// longer builds); a cell step writes the cells back as they were, each
+    /// still checked for `who`. A refused step is spent.
     fn undo(&mut self, who: &Principal, session: &str, redo: bool) -> Answer<Done> {
         let stacks = self.undo.entry(session.to_owned()).or_default();
         let step = match redo {
@@ -1313,16 +1347,31 @@ impl Authority {
             }));
         };
         let result = match step {
-            Step::Structure(s, cells) => {
+            Step::Structure {
+                before,
+                version,
+                after,
+                dropped,
+            } => {
                 let access = self.access(who);
                 let g = self.gate(&access);
                 if !g.allows(Action::DefineMeasure, &Resource::Model)
                     || !g.allows(Action::EditStructure, &Resource::Model)
                 {
                     Err(Refusal::forbidden())
+                } else if self.structure_version != after {
+                    Err(Refusal::conflict(format!(
+                        "the model's structure changed since: this step can no longer be {}",
+                        if redo { "redone" } else { "undone" }
+                    )))
                 } else {
-                    self.adopt(*s, cells)
-                        .map(|(prev, dropped)| Step::Structure(Box::new(prev), dropped))
+                    self.adopt(*before, version, dropped)
+                        .map(|(prev, dropped)| Step::Structure {
+                            before: Box::new(prev),
+                            version: after,
+                            after: version,
+                            dropped,
+                        })
                         .map_err(|r| self.scrubbed(who, r))
                 }
             }

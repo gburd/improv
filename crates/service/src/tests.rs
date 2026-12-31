@@ -2281,3 +2281,80 @@ forbid (principal == Improv::User::"ann", action == Improv::Action::"DefineMeasu
     a.serve(&ann(), "s", define("Other = LAMBDA(x, x + 2)"))
         .unwrap();
 }
+
+/// A structural undo that would take back what another session built since
+/// is refused as a conflict, and nothing changes; once that is undone, or
+/// when only cells changed, it goes through. Undoing and redoing one's own
+/// steps in a row works.
+#[test]
+fn a_structural_undo_keeps_what_others_built() {
+    let (mut a, path) = seeded();
+    let n = |s: &str| NameReq { name: s.into() };
+    let names = |a: &Authority| {
+        let mut v: Vec<String> = (a.model().measures.values().map(|m| m.name.0.clone())).collect();
+        v.sort();
+        v
+    };
+    let years = |a: &Authority| a.structure(&ann()).category(1).unwrap().items.len();
+    a.serve(&ann(), "ann", edit1(101, &A25, 1.0)).unwrap();
+    a.serve(&ann(), "ann", Request::AddItem(1, n("2027")))
+        .unwrap();
+    let bob = Principal::user("bob");
+    let budget = DefineReq {
+        name: Some("Budget".into()),
+        categories: Some(vec![2]),
+        ..Default::default()
+    };
+    let id = match a.serve(&bob, "bob", Request::Define(budget)) {
+        Ok(Response::Done(d)) => d.id.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    a.serve(&bob, "bob", edit1(id, &[(2, 20)], 5000.0)).unwrap();
+    let before = names(&a);
+    let r = a.serve(&ann(), "ann", Request::Undo).unwrap_err();
+    assert_eq!(
+        said(r),
+        (
+            409,
+            "the model's structure changed since: this step can no longer be undone".into()
+        )
+    );
+    assert_eq!((names(&a), years(&a)), (before, 3));
+    let kept = improv_store::Store::open(&path)
+        .unwrap()
+        .load_model()
+        .unwrap();
+    assert!(kept.measure_by_name("Budget").is_some());
+    assert_eq!(kept.inputs.keys().filter(|(m, _)| m.0 == id).count(), 1);
+    // The refused step is spent, so her earlier cell edit can be undone.
+    a.serve(&ann(), "ann", Request::Undo).unwrap();
+    assert_eq!(cell(&a, 101, &A25), Some(WireValue::Number(100.0)));
+
+    // Two steps of one's own, undone and redone in a row; another's cell
+    // edit and a change of theirs that they took back are not in the way.
+    let (mut a, path) = seeded();
+    a.serve(&ann(), "ann", Request::AddItem(1, n("2027")))
+        .unwrap();
+    a.serve(&ann(), "ann", Request::AddItem(1, n("2028")))
+        .unwrap();
+    a.serve(&bob, "bob", Request::AddCategory(n("Region")))
+        .unwrap();
+    a.serve(&bob, "bob", Request::Undo).unwrap();
+    // Another program's cell edit reloads the model: not its structure.
+    let mut other = improv_store::Store::open(&path).unwrap();
+    let mut m = other.load_model().unwrap();
+    let pa = Coordinate::from_pairs([(CategoryId(2), ItemId(20))]);
+    m.set_input(MeasureId(100), pa, Value::Number(11.0));
+    other.save_model(&m).unwrap();
+    for (req, left) in [
+        (Request::Undo, 3),
+        (Request::Undo, 2),
+        (Request::Redo, 3),
+        (Request::Redo, 4),
+        (Request::Undo, 3),
+    ] {
+        a.serve(&ann(), "ann", req).unwrap();
+        assert_eq!(years(&a), left);
+    }
+    assert_eq!(cell(&a, 100, &[(2, 20)]), Some(WireValue::Number(11.0)));
+}
