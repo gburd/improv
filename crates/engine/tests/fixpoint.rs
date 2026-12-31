@@ -1,8 +1,8 @@
 //! FIXPOINT end to end: the customer's PageRank (P2-1), damping 0.85, with
 //! the dangling mass spread uniformly, on a random 1,500-node, 100,000-edge
 //! weighted graph, against a plain-Rust power iteration. Then one edge
-//! weight changes, and the live engine's warm-started result must equal a
-//! fresh engine's on the edited model. Also the small cases: convergence,
+//! weight changes, and the live engine's result must equal a fresh engine's
+//! on the edited model. Also the small cases: convergence,
 //! the max_iter cut-off (the last iterate, never a hang), the defaults and
 //! the compile errors.
 
@@ -193,22 +193,22 @@ fn pagerank_case(n: usize, edges: usize) {
     assert!((got.iter().sum::<f64>() - 1.0).abs() < 1e-12);
     assert_eq!(snap.len(), 4, "only the model's measures are reported");
 
-    // One edge weight changes: the warm-started result equals the reference
-    // on the edited graph and a fresh engine's.
+    // One edge weight changes: the result equals the reference on the edited
+    // graph and a fresh engine's.
     let (&(s, d), &x) = w.iter().nth(edges / 3).unwrap();
     w.insert((s, d), x + 25.0);
     let key = improv_engine::encode_coord(&at(s, d));
     let t = std::time::Instant::now();
     let snap = eng.set(W, key, x + 25.0).unwrap();
     let edited = t.elapsed();
-    let warm = ranks(n, &snap[&pr]);
-    let err = l1(&warm, &reference(n, &w));
+    let live = ranks(n, &snap[&pr]);
+    let err = l1(&live, &reference(n, &w));
     eprintln!("after one edge edit: L1 {err:.3e}, {edited:?}");
     assert!(err < 1e-9, "L1 after the edit: {err:e}");
-    assert!(l1(&warm, &got) > 1e-6, "the edit moved the ranks");
+    assert!(l1(&live, &got) > 1e-6, "the edit moved the ranks");
     m.set_input(W, at(s, d), Value::Number(x + 25.0));
     let fresh = evaluate(&m, &[pr]).unwrap();
-    assert!(l1(&warm, &ranks(n, &fresh[&pr])) < 1e-11);
+    assert_eq!(live, ranks(n, &fresh[&pr]));
 }
 
 /// The guide's example (docs/src/formulas.md, Fixed points), verbatim:
@@ -318,7 +318,7 @@ fn fixpoint_converges_stops_at_max_iter_and_feeds_other_measures() {
     let root = out[&MeasureId(206)][[].as_slice()].as_num().unwrap();
     assert!((root - 2f64.sqrt()).abs() < 1e-15);
 
-    // Live: an edit re-solves, warm, and agrees with a fresh evaluation.
+    // Live: an edit re-solves and gives a fresh evaluation's cells.
     let (mut eng, _) = Engine::new(&m, &ids).unwrap();
     let k1 = CoordKey::from_slice(&[(SRC.0, src(1).0)]);
     let snap = eng.set(W, k1.clone(), 10.0).unwrap();
@@ -329,14 +329,7 @@ fn fixpoint_converges_stops_at_max_iter_and_feeds_other_measures() {
     );
     let fresh = evaluate(&m, &ids).unwrap();
     for id in &ids {
-        for (k, v) in &fresh[id] {
-            let (a, b) = (v.as_num().unwrap(), snap[id][k].as_num().unwrap());
-            assert!(
-                (a - b).abs() <= 1e-9 * a.abs().max(1.0),
-                "{id:?} {k:?}: {a} vs {b}"
-            );
-        }
-        assert_eq!(fresh[id].len(), snap[id].len(), "{id:?}");
+        assert_eq!(fresh[id], *snap[id], "{id:?}");
     }
     // Clearing a cell drops it from every FIXPOINT (init has no cell there).
     let snap = eng.clear(W, k1.clone()).unwrap();
@@ -344,6 +337,47 @@ fn fixpoint_converges_stops_at_max_iter_and_feeds_other_measures() {
     assert_eq!(snap[&MeasureId(200)].len(), 2);
     // An engine-internal id cannot be edited from outside.
     assert!(eng.set(MeasureId(u32::MAX - 4000), k1, 1.0).is_ok());
+}
+
+/// A step with several fixed points reaches the one its first iterate leads
+/// to, so after an edit the live engine must start there too, not from its
+/// last result: every whole number is a fixed point of ROUND, a node that
+/// lost its only in-edge stays reachable if it starts so, and a changed PREV
+/// input can leave the step at the last result as it was.
+#[test]
+fn an_edit_gives_what_a_fresh_build_gives() {
+    let mut m = small();
+    m.add_measure(Measure {
+        id: MeasureId(101),
+        name: Name("Start".into()),
+        ..m.measures[&W].clone()
+    });
+    let x = |i: usize| Coordinate::from_pairs([(SRC, src(i))]);
+    m.set_input(MeasureId(101), x(0), Value::Number(1.0));
+    // X is 1, 2, 3; Link says whether the person before leads to this one.
+    define(&mut m, 200, "Rnd = FIXPOINT(X, LAMBDA(r, ROUND(r, 0)))");
+    define(&mut m, 201, "Seed = FILL(Start, 0)");
+    define(
+        &mut m,
+        202,
+        "Reach = FIXPOINT(Seed, LAMBDA(r, MAX(r, MIN(X, PREV(r, Person, 1, 0)))))",
+    );
+    define(
+        &mut m,
+        203,
+        "Step = FIXPOINT(Seed, LAMBDA(r, IF(r == 0, PREV(X, Person, 1, 0), r * 10)), 2, 0)",
+    );
+    let ids: Vec<MeasureId> = (200..=203).map(MeasureId).collect();
+    let (mut eng, _) = Engine::new(&m, &ids).unwrap();
+    for (i, v) in [(0, 7.7), (1, 0.0), (0, 2.0), (2, 0.0), (1, 5.0)] {
+        m.set_input(W, x(i), Value::Number(v));
+        let live = eng.set(W, improv_engine::encode_coord(&x(i)), v).unwrap();
+        let fresh = evaluate(&m, &ids).unwrap();
+        for id in &ids {
+            let name = &m.measures[id].name.0;
+            assert_eq!(*live[id], fresh[id], "{name} after X[p{i}] = {v}");
+        }
+    }
 }
 
 #[test]

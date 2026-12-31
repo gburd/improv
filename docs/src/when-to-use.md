@@ -84,8 +84,8 @@ becomes a staleness complaint, or several views repeat the same logic.
 `FIXPOINT` runs PageRank-style iterations correctly, and incrementally after
 an edit, but it holds every edge in memory several times: about 780 bytes
 per edge with the model (10.1 GB peak at 10M edges, of which the engine is
-556 bytes per edge), and a warm re-solve after one edge edit takes 6.6 s
-at 10M edges. A 20M-edge solve took 3.4 min and 31.8 GB at v0.10.0
+556 bytes per edge), and an edit to one edge runs all the rounds again. A
+20M-edge solve took 3.4 min and 31.8 GB at v0.10.0
 ([benchmark §2][bench]).
 
 **Instead:** a graph engine or library (NetworkX or igraph for analysis,

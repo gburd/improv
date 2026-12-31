@@ -88,16 +88,6 @@ pub(crate) fn covers(plan: &PlanNode, r: MeasureId, has: &dyn Fn(MeasureId) -> b
     me && kids(plan).into_iter().all(|k| covers(k, r, has))
 }
 
-/// Add the measures `plan` reads to `out`.
-pub(crate) fn reads(plan: &PlanNode, out: &mut HashSet<MeasureId>) {
-    if let K::InputMeasure(m) = plan.kind {
-        out.insert(m);
-    }
-    for k in kids(plan) {
-        reads(k, out);
-    }
-}
-
 /// Mark the nodes of `n` that read `r`; whether `n` does.
 fn mark(n: &PlanNode, r: MeasureId, live: &mut HashSet<Node>) -> bool {
     let mut me = matches!(n.kind, K::InputMeasure(m) if m == r);
@@ -1522,9 +1512,10 @@ mod tests {
         assert!(!covers(plan(201), R, &all));
         assert!(covers(plan(202), R, &all));
         assert!(!covers(plan(202), MeasureId(7), &|m| m != R));
-        let mut seen = HashSet::new();
-        reads(plan(202), &mut seen);
-        assert_eq!(seen, HashSet::from([R]));
+        // PREV's reads count too: a FIXPOINT re-solves when they change.
+        for id in [201, 202] {
+            assert_eq!(crate::session::plan_reads(plan(id)), HashSet::from([R]));
+        }
     }
 
     /// Hand-built `plan` as `T` over input `cells`, through the dataflow.

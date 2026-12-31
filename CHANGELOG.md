@@ -70,6 +70,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   another measure does.
 - **Android: `NaN` and `Infinity` are refused as cell values**, typed or
   imported. No store can hold them, so one stopped later saves.
+- **A `FIXPOINT` gives the same answer after an edit as a fresh build.** The
+  live engine (the GUI, the TUI, improv-server, pg_improv's logical mode)
+  started each re-solve from the previous result. For a step with several
+  fixed points that could stop at another one than a fresh evaluation does:
+  `FIXPOINT(X, LAMBDA(r, ROUND(r, 0)))` kept its old value when X changed.
+  A step that reads a measure through `PREV` could also miss a change to that
+  measure. Every solve now starts from the initial value.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

@@ -338,9 +338,7 @@ impl Engine {
             bytes += v.len() * (per + text);
         }
         for (m, p) in self.plans.iter().filter(|(_, p)| !maps_only(p)) {
-            let mut read = HashSet::new();
-            crate::hosteval::reads(p, &mut read);
-            bytes += 160 * (inputs + cells(m) + read.iter().map(cells).sum::<usize>());
+            bytes += 160 * (inputs + cells(m) + plan_reads(p).iter().map(cells).sum::<usize>());
         }
         bytes
     }
@@ -524,8 +522,7 @@ fn split_fixpoints(model: &Model, plans: Plans) -> Result<(Plans, Vec<Fix>), Eng
         let (r, i, b) = (part(0), part(1), part(2));
         let (ip, bp, _) = crate::compiler::fixpoint_parts(&ctx, mid, init, body, r)?;
         let host = crate::hosteval::covers(&bp, r, &|_| true).then(|| bp.clone());
-        let mut reads = HashSet::new();
-        crate::hosteval::reads(&bp, &mut reads);
+        let mut reads = plan_reads(&bp);
         reads.remove(&r);
         out.push((i, ip));
         out.push((b, bp));
@@ -550,12 +547,11 @@ type Run<'r> = dyn FnMut(u64, &mut Sessions, Option<&[MeasureId]>) + 'r;
 type Plans = Vec<(MeasureId, PlanNode)>;
 
 /// What a FIXPOINT's sessions hold: the iterate last fed to `r`, and the
-/// published result (and whether it converged).
+/// published result.
 #[derive(Default)]
 struct FixState {
     r: MeasureValues,
     result: Arc<MeasureValues>,
-    converged: bool,
     /// The host-side step, kept between solves for its row layouts.
     host: Option<crate::hosteval::Host>,
 }
@@ -613,12 +609,11 @@ struct World<'w> {
 /// each result on its measure's session. A round is one step: the body's
 /// plan evaluated host-side at the iterate (with what it reads but r fixed
 /// for the solve), or, for a body the host evaluator does not cover, one
-/// engine round: feed the iterate, read the step. `warm` (after an edit):
-/// restart from the previous result if it converged, on the cells the first
-/// iterate has; if that does not converge within max_iter rounds, start over
-/// from the first iterate, so a result cut off at max_iter is always a full
-/// recompute's. An edit that leaves a FIXPOINT's first iterate and what its
-/// step reads as they were leaves its result as it was, unsolved.
+/// engine round: feed the iterate, read the step. Every solve starts from
+/// the first iterate, never from the previous result: a step may have several
+/// fixed points (`ROUND(r, 0)` keeps every whole number), and the one reached
+/// depends on the start. An edit that leaves a FIXPOINT's first iterate and
+/// what its step reads as they were leaves its result as it was, unsolved.
 // shortcut: a host round still reads every edge: after an edit only the moved
 // cells of what the step reads are refilled, but every PageRank rank moves
 // every round (measured at 10M edges: all 100,000 by more than 1e-14 in rounds
@@ -628,7 +623,6 @@ struct World<'w> {
 fn solve_fixpoints(
     fixes: &[Fix],
     state: &mut [FixState],
-    warm: bool,
     sessions: &mut Sessions,
     t: &mut u64,
     run: &mut Run<'_>,
@@ -646,16 +640,14 @@ fn solve_fixpoints(
     };
     for (f, st) in fixes.iter().zip(state.iter_mut()) {
         let init = get(f.init);
-        // The step's output is body(the last iterate fed), which is the
-        // result, as long as nothing the FIXPOINT reads has changed.
-        let same = |st: &FixState| match f.host {
-            Some(_) => {
-                let dirty = world.dirty.lock().unwrap();
-                !f.reads.iter().any(|m| dirty.contains(m))
-            }
-            None => *get(f.body) == *st.result,
+        // Judged by what the step reads, not by its output at the last
+        // iterate: a changed input can leave that one output as it was and
+        // still move the iterates before it.
+        let moved = {
+            let dirty = world.dirty.lock().unwrap();
+            f.reads.iter().any(|m| dirty.contains(m))
         };
-        if warm && first.get(&f.id) == Some(&init) && same(st) {
+        if !moved && first.get(&f.id) == Some(&init) {
             continue;
         }
         let mut host = st.host.take();
@@ -668,39 +660,27 @@ fn solve_fixpoints(
             let h = host.get_or_insert_with(|| crate::hosteval::Host::new(plan.clone(), f.r));
             h.refresh(env.collect());
         }
-        let mut solve = |start: MeasureValues, st: &mut FixState| {
-            let mut x = start;
-            for _ in 0..f.max_iter {
-                let y = match host.as_mut() {
-                    Some(h) => h.step(&x),
-                    None => {
-                        let s = sessions
-                            .get_mut(&f.r)
-                            .expect("a FIXPOINT's iterate session");
-                        replace(s, &st.r, &x);
-                        st.r.clone_from(&x);
-                        *t += 1;
-                        run(*t, sessions, Some(&[f.r]));
-                        (*get(f.body)).clone()
-                    }
-                };
-                let d = distance(&x, &y);
-                x = y;
-                if d <= f.tolerance {
-                    return (x, true);
+        let mut x = (*init).clone();
+        for _ in 0..f.max_iter {
+            let y = match host.as_mut() {
+                Some(h) => h.step(&x),
+                None => {
+                    let s = sessions
+                        .get_mut(&f.r)
+                        .expect("a FIXPOINT's iterate session");
+                    replace(s, &st.r, &x);
+                    st.r.clone_from(&x);
+                    *t += 1;
+                    run(*t, sessions, Some(&[f.r]));
+                    (*get(f.body)).clone()
                 }
+            };
+            let d = distance(&x, &y);
+            x = y;
+            if d <= f.tolerance {
+                break;
             }
-            (x, false)
-        };
-        let mut out = None;
-        if warm && st.converged {
-            let start = init
-                .iter()
-                .map(|(k, v)| (k.clone(), st.result.get(k).unwrap_or(v).clone()))
-                .collect();
-            out = Some(solve(start, st)).filter(|(_, ok)| *ok);
         }
-        let (x, converged) = out.unwrap_or_else(|| solve((*init).clone(), st));
         if let Some(h) = host.as_mut() {
             h.release();
         }
@@ -716,7 +696,6 @@ fn solve_fixpoints(
             .expect("a FIXPOINT's result session");
         replace(s, &st.result, &x);
         st.result = Arc::new(x);
-        st.converged = converged;
         first.insert(f.id, init);
         *t += 1;
         run(*t, sessions, Some(&[f.id]));
@@ -789,17 +768,24 @@ impl Components {
     }
 }
 
-/// Add every measure `p` reads to `out`: each collection the dataflow
-/// builds `p` from.
-fn plan_reads(p: &PlanNode, out: &mut Vec<MeasureId>) {
+/// Every measure `p` reads: each collection the dataflow builds `p` from.
+pub(crate) fn plan_reads(p: &PlanNode) -> HashSet<MeasureId> {
+    let mut out = HashSet::new();
+    add_reads(p, &mut out);
+    out
+}
+
+fn add_reads(p: &PlanNode, out: &mut HashSet<MeasureId>) {
     use crate::plan::PlanNodeKind as K;
-    let mut all = |ns: &mut dyn Iterator<Item = &PlanNode>| ns.for_each(|n| plan_reads(n, out));
+    let mut all = |ns: &mut dyn Iterator<Item = &PlanNode>| ns.for_each(|n| add_reads(n, out));
     match &p.kind {
-        K::InputMeasure(m) => out.push(*m),
+        K::InputMeasure(m) => {
+            out.insert(*m);
+        }
         // A FIXPOINT is split into its parts (`split_fixpoints`) before
         // the build, so its plan is never built.
         K::Literal(_) | K::Items(..) | K::Fixpoint { .. } => {}
-        K::MapUnary(_, a) | K::Remap { input: a, .. } => plan_reads(a, out),
+        K::MapUnary(_, a) | K::Remap { input: a, .. } => add_reads(a, out),
         K::MapBinary(_, a, b)
         | K::Join {
             left: a, right: b, ..
@@ -931,9 +917,7 @@ fn worker_loop(
         let later = pending.clone();
         let mut comps = Components::default();
         for (mid, p) in &plans {
-            let mut reads = Vec::new();
-            plan_reads(p, &mut reads);
-            reads.into_iter().for_each(|r| comps.union(*mid, r));
+            plan_reads(p).into_iter().for_each(|r| comps.union(*mid, r));
         }
         for f in &fixes {
             let parts = [f.r, f.init, f.body]
@@ -1051,7 +1035,6 @@ fn worker_loop(
         solve_fixpoints(
             &fixes,
             &mut fix_state,
-            false,
             &mut sessions,
             &mut t,
             &mut run_to,
@@ -1108,7 +1091,6 @@ fn worker_loop(
                     solve_fixpoints(
                         &fixes,
                         &mut fix_state,
-                        true,
                         &mut sessions,
                         &mut t,
                         &mut run_to,
@@ -1910,11 +1892,7 @@ mod tests {
             (&plans[0].1, vec![id(10), id(11)]),
             (&plans[1].1, vec![id(10)]),
         ] {
-            let mut reads = Vec::new();
-            plan_reads(p, &mut reads);
-            reads.sort_unstable();
-            reads.dedup();
-            assert_eq!(reads, want);
+            assert_eq!(plan_reads(p), want.into_iter().collect());
         }
     }
 
@@ -2023,8 +2001,8 @@ mod tests {
         /// comes or goes, a node starts or stops dangling). The host step,
         /// which after an edit refills only the moved cells of its layouts
         /// (or lays them out again where edges came or went), gives the
-        /// dataflow step's ranks bit for bit after every batch, and both
-        /// stay within the tolerance of a fresh evaluation.
+        /// dataflow step's ranks after every batch, and both a fresh
+        /// evaluation's, bit for bit.
         #[test]
         fn pagerank_follows_random_edge_edits(
             batches in proptest::collection::vec(
@@ -2078,11 +2056,7 @@ mod tests {
                 let b = dd.apply(edits).unwrap();
                 proptest::prop_assert_eq!(&a[&pr], &b[&pr]);
                 let fresh = crate::dataflow::evaluate(&m, &[pr]).unwrap();
-                let l1: f64 = fresh[&pr]
-                    .iter()
-                    .map(|(k, v)| (v.as_num().unwrap() - a[&pr][k].as_num().unwrap()).abs())
-                    .sum();
-                proptest::prop_assert!(l1 < 1e-11, "L1 {} to a fresh evaluation", l1);
+                proptest::prop_assert_eq!(&fresh[&pr], &*a[&pr]);
             }
         }
     }
@@ -2298,9 +2272,7 @@ mod tests {
             }];
             let (a, b) = (host.apply(edit.clone()).unwrap(), dd.apply(edit).unwrap());
             assert_eq!(a, b);
-            // A FIXPOINT re-solves warm from its last solution: host and
-            // dataflow steps agree on it, a fresh solve only to rounding.
-            for (mid, cells) in fresh(&m).into_iter().filter(|(m, _)| m.0 != 27) {
+            for (mid, cells) in fresh(&m) {
                 assert_eq!(*a[&mid], cells, "{mid:?} after editing {i}");
             }
         }

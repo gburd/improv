@@ -1334,9 +1334,7 @@ pub(crate) fn mark_sparse(model: &Model, plans: &mut [(MeasureId, PlanNode)]) {
     // A derived measure's cells: at most its inputs' (an estimate).
     let mut est: HashMap<MeasureId, usize> = cells.clone();
     for (mid, plan) in plans.iter_mut() {
-        let mut reads = HashSet::new();
-        crate::hosteval::reads(plan, &mut reads);
-        let n = reads
+        let n = crate::session::plan_reads(plan)
             .iter()
             .filter_map(|m| est.get(m))
             .max()
@@ -1364,13 +1362,10 @@ pub(crate) fn mark_sparse(model: &Model, plans: &mut [(MeasureId, PlanNode)]) {
             if !two_level::applies(*func, inputs.len(), params.len(), order) {
                 return;
             }
-            let mut read = HashSet::new();
-            inputs
+            let rows = inputs
                 .iter()
-                .for_each(|i| crate::hosteval::reads(i, &mut read));
-            let rows = read
-                .iter()
-                .filter_map(|m| est.get(m))
+                .flat_map(crate::session::plan_reads)
+                .filter_map(|m| est.get(&m))
                 .max()
                 .copied()
                 .unwrap_or(0);
