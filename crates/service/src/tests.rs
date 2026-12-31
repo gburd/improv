@@ -1063,6 +1063,18 @@ fn refusals_say_exactly_what_is_wrong() {
             400,
             "\"Quantity\" is a measure or category; name the LAMBDA differently",
         ),
+        (define("Price = 1"), 400, "'Price' is an input measure"),
+        (
+            Request::UpdateMeasure(
+                100,
+                UpdateMeasureReq {
+                    formula: Some("Quantity".into()),
+                    ..Default::default()
+                },
+            ),
+            400,
+            "'Price' is an input measure",
+        ),
         (Request::Undo, 400, "nothing to undo"),
         (Request::Redo, 400, "nothing to redo"),
     ] {
@@ -1865,7 +1877,7 @@ fn definitions_locate_errors_and_cells_keep_their_types() {
         "{}",
         r.body.error
     );
-    // A formula on an input makes it derived; English is understood.
+    // English is understood.
     let d = done(
         &mut a,
         Request::UpdateMeasure(tax, formula("Revenue times 0.5")),

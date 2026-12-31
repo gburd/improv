@@ -50,7 +50,7 @@ return typed values, and answer with only what the caller may see.
 | GET | `/v1/structure` | read | | Categories with their items in grid order, measures (with formulas as typed), LAMBDAs, views, and the `version`. The stable shape, in place of `/v1/model`. |
 | POST | `/v1/measures/{id}/window` | read | `{"at": {"1": [10, 11]}}` | The cells at these items (per category id; a category left out: all its items), computed by the server. |
 | POST | `/v1/cells` | write | `{"edits": [{"measure": 101, "at": [[1, 10], [2, 20]], "value": 150}]}` | Set or clear (`"value": null`) cells, all or none. A refusal says which edit (`index`). |
-| POST | `/v1/measures` | write | `{"definition": "Tax = Revenue * 0.1"}` or `{"name": "Notes", "categories": [2], "type": "Text"}` | Define (or redefine) a derived measure or a LAMBDA, or add an input measure. |
+| POST | `/v1/measures` | write | `{"definition": "Tax = Revenue * 0.1"}` or `{"name": "Notes", "categories": [2], "type": "Text"}` | Define (or redefine) a derived measure or a LAMBDA, or add an input measure. A formula for an input measure is refused: it would drop the cells typed there. |
 | PUT | `/v1/measures/{id}` | write | `{"formula": "Revenue * 0.2", "name": "Duty", "format": {"decimals": 2}}` | Any of them, as one step. |
 | DELETE | `/v1/measures/{id}` | write | | Refused while a formula reads it. |
 | POST | `/v1/categories` | write | `{"name": "Region"}` | |

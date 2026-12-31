@@ -60,7 +60,7 @@
       "post": {
         "summary": "Define a measure",
         "x-improv-scope": "write",
-        "description": "A derived measure or LAMBDA from a definition, or a new input measure. A formula error is located in the text (`diagnostic`).",
+        "description": "A derived measure or LAMBDA from a definition, or a new input measure. A formula for an existing input measure is refused (400): it would drop the measure's cells. A formula error is located in the text (`diagnostic`).",
         "parameters": [{ "$ref": "#/components/parameters/Session" }],
         "requestBody": {
           "required": true,
@@ -418,7 +418,7 @@
       "put": {
         "summary": "Change a measure",
         "x-improv-scope": "write",
-        "description": "A new formula (an error located in it), name or number format.",
+        "description": "A new formula (a derived measure's only; an error is located in it), name or number format.",
         "parameters": [{ "$ref": "#/components/parameters/Id" }, { "$ref": "#/components/parameters/Session" }],
         "requestBody": {
           "required": true,

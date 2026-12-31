@@ -494,6 +494,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   failed with "cannot bind a measure to a column of type DATE", and so did
   enums, UUIDs, and the other types that cannot be an input themselves.  The
   guide now lists `count_distinct` too.
+- **A formula typed over an input measure is refused by the server** (`Price =
+  1` in the web GUI's `Name = formula` line, or a PUT with a formula). It used
+  to turn the input into a derived measure and delete its cells; for a measure
+  bound to a Postgres table it set the table's column to NULL. The answer is
+  now 400, "'Price' is an input measure", as in the terminal UI.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

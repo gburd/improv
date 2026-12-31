@@ -244,7 +244,7 @@ Request body: [Name](#name).
 
 **Define a measure** Scope: `write`.
 
-A derived measure or LAMBDA from a definition, or a new input measure. A formula error is located in the text (`diagnostic`).
+A derived measure or LAMBDA from a definition, or a new input measure. A formula for an existing input measure is refused (400): it would drop the measure's cells. A formula error is located in the text (`diagnostic`).
 
 - Path parameter `x-improv-session`: `{"maxLength":64,"type":"string"}`.
 
@@ -287,7 +287,7 @@ Refused while a formula reads it.
 
 **Change a measure** Scope: `write`.
 
-A new formula (an error located in it), name or number format.
+A new formula (a derived measure's only; an error is located in it), name or number format.
 
 - Path parameter `id`: `{"minimum":0,"type":"integer"}`.
 

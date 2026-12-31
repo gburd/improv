@@ -1208,7 +1208,14 @@ impl Authority {
             said.push(format!("renamed to {name}"));
         }
         if let Some(text) = u.formula.as_deref() {
-            if !g.sees_formula(mid) && m.measures[&mid].is_derived() {
+            // A formula would drop the cells typed or bound there.
+            if m.measures[&mid].is_input() {
+                return Err(Refusal::bad(format!(
+                    "'{}' is an input measure",
+                    m.measures[&mid].name.0
+                )));
+            }
+            if !g.sees_formula(mid) {
                 return Err(Refusal::forbidden());
             }
             let formula = parse_formula(&c, text)?;

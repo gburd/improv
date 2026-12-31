@@ -74,7 +74,8 @@ open mode (no tokens, loopback only) logs in at once.
   the cell shows the server's value again.
 - **Formulas.** The key window (the one with the black title bar) has the
   formula pane: every formula, as typed. Click one to edit it, then Enter
-  saves. The `Name = formula` line adds a formula (or a LAMBDA). Both
+  saves. The `Name = formula` line adds a formula (or a LAMBDA); an input
+  measure's name there is refused, so its cells stay. Both
   editors autocomplete measures, categories and functions (Up and Down
   pick, Tab accepts, Esc closes). A formula the server refuses is
   underlined where it went wrong, with the message and a hint, as on the
