@@ -509,6 +509,33 @@ fn calc_values() {
     );
 }
 
+/// A column has NULLs: such a row is NULL, or what the formula says about a
+/// missing value, whatever type the column's other rows have.
+#[test]
+fn calc_missing_inputs_of_any_type() {
+    let c = Cache::default();
+    let null = r#"{"x": null, "n": 2}"#;
+    for (f, on_null, full, on_full) in [
+        ("UPPER(x)", None, r#""ada""#, "ADA"),
+        (r#"COALESCE(x, "none")"#, Some("none"), r#""ada""#, "ada"),
+        ("IF(x, n, 0)", None, "true", "2"),
+        ("NOT x", None, "true", "false"),
+        ("x * n", None, "3", "6"),
+    ] {
+        // Both ways round: neither row's compiled formula serves the other.
+        for _ in 0..2 {
+            assert_eq!(text(&c, f, Some(null)).as_deref(), on_null, "{f}");
+            let inputs = format!(r#"{{"x": {full}, "n": 2}}"#);
+            assert_eq!(text(&c, f, Some(&inputs)).as_deref(), Some(on_full), "{f}");
+        }
+    }
+    // With every input present, a type error is still one.
+    for (f, inputs) in [("UPPER(x)", r#"{"x": 1}"#), ("IF(x, 1, 2)", r#"{"x": 1}"#)] {
+        let e = c.calc(f, Some(inputs)).unwrap_err();
+        assert!(e.contains("must be"), "{f}: {e}");
+    }
+}
+
 #[test]
 fn calc_errors() {
     let c = Cache::default();

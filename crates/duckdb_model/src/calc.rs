@@ -4,9 +4,9 @@
 //!
 //! Inputs are a JSON object. Each key is an input measure; its value's JSON
 //! type gives the measure's type (number, boolean, text; a JSON `null` is a
-//! missing input, which makes a result that depends on it NULL). Compiled
-//! formulas are cached by formula text and input names *and types*, so a
-//! column of rows with the same shape compiles once.
+//! missing input of no type, which makes a result that depends on it NULL).
+//! Compiled formulas are cached by formula text and input names *and types*,
+//! so a column of rows with the same shape compiles once.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -59,25 +59,28 @@ pub fn parse_inputs(json: Option<&str>) -> Result<Inputs, String> {
         .collect()
 }
 
-/// The type an input is declared with: a missing one is a number (the
-/// commonest case; `IF(ISBLANK(x), …)` still works on it).
-fn input_type(v: &Input) -> ValueType {
-    match v {
-        Some(CellValue::Bool(_)) => ValueType::Boolean,
-        Some(CellValue::Text(_)) => ValueType::Text,
-        Some(CellValue::Date(_)) => ValueType::DateTime,
-        _ => ValueType::Number,
-    }
+/// The type an input is declared with; `None` for a missing one, which could
+/// be of any type.
+fn input_type(v: &Input) -> Option<ValueType> {
+    Some(match v.as_ref()? {
+        CellValue::Bool(_) => ValueType::Boolean,
+        CellValue::Text(_) => ValueType::Text,
+        CellValue::Date(_) => ValueType::DateTime,
+        CellValue::Num(_) | CellValue::Err(_) => ValueType::Number,
+    })
 }
 
-/// Compile `formula` with these inputs' names and types.
+/// Compile `formula` with these inputs' names and types. Its types are
+/// checked when no input is missing: with one missing, `UPPER(x)` is right
+/// or wrong depending on the type `x` would have.
 pub fn compile(formula: &str, inputs: &Inputs) -> Result<Compiled, String> {
     let mut model = Model::new();
     for (i, (name, v)) in inputs.iter().enumerate() {
         model.add_measure(Measure {
             id: MeasureId(i as u32 + 1),
             name: Name(name.clone()),
-            value_type: input_type(v),
+            // Only the check below reads it, and not for a missing input.
+            value_type: input_type(v).unwrap_or(ValueType::Number),
             categories: vec![],
             kind: MeasureKind::Input,
             description: None,
@@ -90,8 +93,10 @@ pub fn compile(formula: &str, inputs: &Inputs) -> Result<Compiled, String> {
         .map_err(|e| format!("improv_calc: {e}"))?
         .expr;
     scalar::check(&expr).map_err(|e| format!("improv_calc: {e}"))?;
-    infer(&CompileContext::new(&model.measures), MeasureId(0), &expr)
-        .map_err(|e| format!("improv_calc: {e}"))?;
+    if inputs.iter().all(|(_, v)| v.is_some()) {
+        infer(&CompileContext::new(&model.measures), MeasureId(0), &expr)
+            .map_err(|e| format!("improv_calc: {e}"))?;
+    }
     Ok(Compiled {
         names: inputs.iter().map(|(n, _)| n.clone()).collect(),
         expr,
@@ -111,8 +116,9 @@ impl Compiled {
     }
 }
 
-/// The cache key: formula text, then each input's name and type.
-type Key = (String, Vec<(String, &'static str)>);
+/// The cache key: formula text, then each input's name and type (`None`: a
+/// missing input).
+type Key = (String, Vec<(String, Option<&'static str>)>);
 
 /// A bounded cache of compiled formulas, shared by every thread.
 #[derive(Debug)]
@@ -157,7 +163,10 @@ impl Cache {
             formula.to_string(),
             inputs
                 .iter()
-                .map(|(n, v)| (n.clone(), improv_pg_model::value_type_name(input_type(v))))
+                .map(|(n, v)| {
+                    let ty = input_type(v).map(improv_pg_model::value_type_name);
+                    (n.clone(), ty)
+                })
                 .collect(),
         );
         if let Some(c) = self.lock().get(&key) {

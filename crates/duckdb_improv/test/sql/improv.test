@@ -71,6 +71,14 @@ SELECT improv_calc('"text"');
 ----
 NULL
 
+# A NULL in a text or boolean column is a missing value of that column.
+query TRT
+SELECT improv_calc_text('UPPER(name)', json_object('name', name)), improv_calc('IF(member, amt * 2, amt)', json_object('member', member, 'amt', amt)), improv_calc_text('COALESCE(name, "none")', json_object('name', name)) FROM (VALUES ('ada', true, 10), ('bob', false, 20), (NULL, NULL, NULL)) t(name, member, amt) ORDER BY name;
+----
+ADA	20.0	ada
+BOB	20.0	bob
+NULL	NULL	none
+
 statement error
 SELECT improv_calc('1 +');
 ----

@@ -435,6 +435,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   `ieee_floating_point_ops`.  **Results change** for a session that had set
   one of these.  `TEMP` tables and variables (`getvariable`) still do not
   reach the source; the guide says what happens then.
+- **DuckDB: `improv_calc` works on text and boolean columns with NULLs.** One
+  NULL in such a column failed the whole query ("UPPER argument 1 must be
+  Text, got Number"), because a missing input counted as a number.  It now
+  has no type: the row's result is NULL where it depends on the input, and
+  `COALESCE(name, "none")` is "none".
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

@@ -72,7 +72,8 @@ financial, text, dates, engineering). An aggregation over a category
   values (`1/0` is `#DIV/0!`) are NULL.
 - A formula that does not parse or type-check, or inputs that are not a
   JSON object, fail the query with the reason:
-  `improv_calc: parse error at 2: unexpected end of input`.
+  `improv_calc: parse error at 2: unexpected end of input`. The types are
+  checked on rows where no input is missing (a `null` has no type).
 - A leading `=` is allowed (`'=ROUND(2.675, 2)'`).
 - Each formula is compiled once per shape of inputs (names and types) and
   cached, so running one formula over a million rows parses it once.
