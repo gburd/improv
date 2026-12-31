@@ -6,8 +6,9 @@
 //! literal (still via stdin, never interpolated into a shell command line; no
 //! shell is spawned). JSON escaping is exact, so the body reaches `exec`
 //! byte for byte, backslashes and `"""` included. The driver
-//! binds `args` (a list), `exec`s the user body, which must assign `result`,
-//! and prints one JSON envelope to stdout: `{"ok": <value>}` or
+//! binds `args` (a list), `exec`s the user body as a module of its own (so a
+//! function in it sees its imports, `args` and itself), which must assign
+//! `result`, and prints one JSON envelope to stdout: `{"ok": <value>}` or
 //! `{"error": "<msg>"}`. The shared [`crate::runner`] enforces the wall-clock
 //! timeout with a hard kill.
 
@@ -26,10 +27,9 @@ fn program(body: &str, args_json: serde_json::Value) -> String {
     format!(
         r#"import sys, json
 _payload = json.loads({payload_lit})
-args = _payload["args"]
-_ns = {{"args": args}}
+_ns = {{"__builtins__": __builtins__, "args": _payload["args"]}}
 try:
-    exec(_payload["body"], {{"__builtins__": __builtins__}}, _ns)
+    exec(_payload["body"], _ns)
     if "result" not in _ns:
         print(json.dumps({{"error": "function body did not set `result`"}}))
     else:

@@ -114,6 +114,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **The English description of a formula keeps its parentheses.** `(Price -
   Cost) * Quantity` was described as "Price minus Cost times Quantity", which
   is another formula, and `NOT x` as "negative x".
+- **Functions in a Python external function work.** A function defined in the
+  body could not call itself or use the body's imports, its other names or
+  `args` (`NameError: name 'f' is not defined`).
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

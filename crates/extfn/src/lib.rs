@@ -334,6 +334,41 @@ mod tests {
         assert_eq!(out, Value::Text("HI!".into()));
     }
 
+    /// The body is one namespace: a function in it can call itself and read
+    /// an import, `args` and the body's own names.
+    #[test]
+    fn python_body_functions_see_the_body() {
+        if !python_available() {
+            println!("skipped: python3 not found");
+            return;
+        }
+        for (body, want) in [
+            (
+                "def f(n):\n    return 1 if n < 2 else n * f(n - 1)\nresult = f(args[0])",
+                24.0,
+            ),
+            (
+                "import math\ndef f(x):\n    return math.sqrt(x) + args[0]\nresult = f(9)",
+                7.0,
+            ),
+            (
+                "k = 2\nresult = sum(k * a for a in args for _ in args)",
+                8.0,
+            ),
+        ] {
+            let f = ExternalFn {
+                name: "f".into(),
+                language: Language::Python,
+                body: body.into(),
+                arg_types: vec![ValueType::Number],
+                return_type: ValueType::Number,
+                pure: true,
+            };
+            let got = eval(&f, &[Value::Number(4.0)], Duration::from_secs(5));
+            assert_eq!(got.expect(body), Value::Number(want), "{body}");
+        }
+    }
+
     #[test]
     fn python_raises_is_runtime_error() {
         if !python_available() {
