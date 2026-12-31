@@ -1629,6 +1629,69 @@ mod tests {
         assert_eq!(w("b"), Some(50.0));
     }
 
+    /// An `improv.cell` value its measure cannot have (0.15.0 stored a NaN as
+    /// null, and a number in a Boolean measure) is an error in that cell: the
+    /// results that read it have no row, the others are right, in a recalc and
+    /// in trigger and commit mode, and setting the cell repairs it.
+    #[pg_test]
+    fn a_damaged_cell_costs_only_its_dependents() {
+        Spi::run(
+            "CREATE TABLE odd (k text, v float8);
+             INSERT INTO odd VALUES ('a', 1), ('b', 2), ('c', 3);
+             SELECT improv.create_model('odd');
+             SELECT improv.set_sync_mode('odd', 'manual');
+             SELECT improv.bind_category('odd', 'K', 'odd', 'k');
+             SELECT improv.bind_measure('odd', 'V', 'odd', 'v');
+             INSERT INTO improv.measure (model_id, id, name, value_type, kind, categories)
+               SELECT id, m, n, t, 'input', '{1}' FROM improv.model,
+                 (VALUES (10, 'U', 'number'), (11, 'B', 'boolean')) x(m, n, t) WHERE name = 'odd';
+             SELECT improv.recalc('odd');
+             INSERT INTO improv.cell (model_id, measure_id, coord, value)
+               SELECT i.model_id, m, jsonb_build_object('1', i.id), v::jsonb FROM improv.item i,
+                 (VALUES (10, 'a', '10'), (10, 'b', 'null'), (10, 'c', '30'),
+                         (11, 'a', 'true'), (11, 'b', 'true'), (11, 'c', '1')) x(m, k, v)
+               WHERE i.name = k;
+             SELECT improv.define('odd', 'S = V + U');
+             SELECT improv.define('odd', 'F = IF(B, V, 0)');
+             SELECT improv.define('odd', 'G = IFERROR(U, 0) + V');
+             SELECT improv.recalc('odd');",
+        )
+        .unwrap();
+        let all = |t: &str| {
+            text(&format!(
+                "SELECT string_agg(k || '=' || value, ' ' ORDER BY k) FROM improv_odd.{t}"
+            ))
+        };
+        let now = || (all("s"), all("f"), all("g"));
+        let is = |s: &str, f: &str, g: &str| (s.to_string(), f.to_string(), g.to_string());
+        assert_eq!(now(), is("a=11 c=33", "a=1 b=2", "a=11 b=2 c=33"), "recalc");
+        for mode in ["trigger", "commit"] {
+            Spi::run(&format!("SELECT improv.set_sync_mode('odd', '{mode}')")).unwrap();
+            commit();
+            Spi::run("UPDATE odd SET v = v + 1").unwrap();
+            commit();
+            let want = match mode {
+                "trigger" => is("a=12 c=34", "a=2 b=3", "a=12 b=3 c=34"),
+                _ => is("a=13 c=35", "a=3 b=4", "a=13 b=4 c=35"),
+            };
+            assert_eq!(now(), want, "{mode}");
+        }
+        assert_eq!(
+            text("SELECT string_agg(value::text, ' ' ORDER BY coord->>'K') FROM improv.cells('odd', 'U')"),
+            "10 null 30"
+        );
+        Spi::run(
+            r#"SELECT improv.set_cells('odd', '[{"measure": "U", "coord": {"K": "b"}, "value": 20},
+                 {"measure": "B", "coord": {"K": "c"}, "value": false}]')"#,
+        )
+        .unwrap();
+        assert_eq!(
+            now(),
+            is("a=13 b=24 c=35", "a=3 b=4 c=0", "a=13 b=24 c=35"),
+            "repaired"
+        );
+    }
+
     /// Trigger mode follows a write that names a partition of the bound
     /// table, at any level; one through the root is computed once; and a
     /// detached partition's writes are no longer the model's.

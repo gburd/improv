@@ -213,6 +213,13 @@ statement or aborts the COMMIT), and the sync worker's rebuilds and applies
 (the model then records a `last_error`). Above it, the load raises an
 ERROR.
 
+An unbound input cell (`improv.cell`) whose stored value its measure cannot
+have, as releases before 0.15.1 could write, is an error in that cell:
+`#NUM!` for a null in a number measure, `#VALUE!` for a value of another
+type. A derived cell that is an error has no result row, so the results that
+read it are missing and the others are right. `improv.cells` shows it as
+null; `improv.set_cells` replaces it.
+
 Bound data rules: a NULL value means no cell, and a row with a NULL dimension
 is skipped. Two rows on the same coordinate are an ERROR unless the
 measure was bound with `agg` (`sum`, `avg`, `min`, `max`, `count`, or

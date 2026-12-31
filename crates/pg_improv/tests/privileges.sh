@@ -251,6 +251,54 @@ if [ -n "${IMPROV:-}" ]; then
 	case $out in *W*) ;; *) fail "alice's model, through the store: $out" ;; esac
 	echo "ok: the Postgres model store opens a model only for those who may act as its owner"
 fi
+# A model with improv.cell values their measures cannot have, as 0.15.0 could
+# store them (a NaN as null; a number in a Boolean, a date or a text measure):
+# recalc and every sync mode give what `improv eval` gives. An error, which a
+# result column cannot hold, has no result row.
+if [ -n "${IMPROV:-}" ]; then
+	q "CREATE TABLE odd (k text PRIMARY KEY, v float8); INSERT INTO odd VALUES ('a', 1), ('b', 2), ('c', 3)"
+	for s in "create_model('odd')" "set_sync_mode('odd','manual')" "bind_category('odd','K','odd','k')" "bind_measure('odd','V','odd','v')"; do
+		q "SELECT improv.$s" >/dev/null
+	done
+	q "INSERT INTO improv.measure (model_id, id, name, value_type, kind, categories) SELECT id, m, n, t, 'input', '{1}'
+	   FROM improv.model, (VALUES (10,'U','number'), (11,'B','boolean'), (12,'D','datetime'), (13,'T','text')) x(m, n, t) WHERE name = 'odd'"
+	q "SELECT improv.recalc('odd')" >/dev/null
+	q "INSERT INTO improv.cell (model_id, measure_id, coord, value) SELECT i.model_id, m, jsonb_build_object('1', i.id), v::jsonb
+	   FROM improv.item i JOIN improv.model o ON o.id = i.model_id AND o.name = 'odd', (VALUES (10,'a','10'), (10,'b','null'), (10,'c','30'),
+	     (11,'a','true'), (11,'b','false'), (11,'c','1'), (12,'a','\"2026-07-01T00:00:00Z\"'), (12,'b','5'), (13,'a','\"x\"'), (13,'b','5')) x(m, k, v)
+	   WHERE i.name = k"
+	for d in "S = V + U" "Sum = SUM(U OVER K)" "F = IF(B, V, 0)" "G = IFERROR(U, 0) + V" "Y = YEAR(D)" "N = T"; do q "SELECT improv.define('odd','$d')" >/dev/null; done
+	odd_cli() { # each derived measure's cells without the errors, and how many errors
+		local id name out
+		q "SELECT id || ' ' || name FROM improv.measure WHERE kind = 'derived' AND model_id = (SELECT id FROM improv.model WHERE name = 'odd') ORDER BY id" |
+			while read -r id name; do
+				out=$("$IMPROV" eval "postgres:///t?host=$D&port=$P&user=postgres&model=odd" "$id" 2>&1 </dev/null) || { echo "$out"; return 1; }
+				echo "$name: $(sed -nE 's/^  [A-Za-z]+\[(K=)?([^]]*)\] = ([^#].*)$/\2=\3/p' <<<"$out" | LC_ALL=C sort | paste -sd' ')"
+			done
+	}
+	odd_sql() {
+		local t
+		for t in S Sum F G Y N; do
+			echo "$t: $(q "SELECT (SELECT coalesce(string_agg(v, '') FILTER (WHERE key <> 'value'), '') FROM jsonb_each_text(to_jsonb(r)) e(key, v)) || '=' || value FROM improv_odd.$t r" | LC_ALL=C sort | paste -sd' ')"
+		done
+	}
+	if cli=$(odd_cli); then
+		for m in manual trigger commit logical; do
+			q "SELECT improv.set_sync_mode('odd','$m')"
+			q "UPDATE odd SET v = v + 1"
+			if [ "$m" = manual ]; then q "SELECT improv.recalc('odd')" >/dev/null; fi
+			cli=$(odd_cli)
+			for _ in $(seq 200); do sql=$(odd_sql); [ "$sql" = "$cli" ] && break; sleep 0.05; done
+			eq "$sql" "$cli" "$m mode: a model with damaged cells, against improv eval"
+		done
+		eq "$(q "SELECT last_error IS NULL FROM improv.status('odd')")" t "and no error"
+		sed 's/^/   /' <<<"$sql"
+		echo "ok: a model with improv.cell values of the wrong type computes, in every mode, what improv eval does"
+	else
+		case $cli in *" is not a "*" value"*) echo "SKIPPED: this tree's improv_storage_pg does not open a model with damaged cells" ;; *) fail "improv eval of a model with damaged cells: $cli" ;; esac
+	fi
+	q "SELECT improv.drop_model('odd')"
+fi
 q "INSERT INTO improv.cell (model_id, measure_id, coord, value) SELECT id, 1, '{}', '7' FROM improv.model WHERE name = 'p'"
 CELLS="SELECT count(*) FROM improv.cell c JOIN improv.model m ON m.id = c.model_id WHERE m.name = 'p'"
 ITEMS="SELECT count(*) FROM improv.item i JOIN improv.model m ON m.id = i.model_id WHERE m.name = 'p'"

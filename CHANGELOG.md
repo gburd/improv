@@ -693,6 +693,15 @@ this project follows [Semantic Versioning](https://semver.org/).
   for the writes in progress. In `commit` mode, a write whose COMMIT waited
   while the model was dropped is no longer rolled back.
 
+- **pg_improv: one damaged cell no longer stops a model.** 0.15.0 could
+  store a cell of `improv.cell` that its measure cannot have: a number that
+  is not finite, as null, or a number in a true/false or a date measure.
+  `improv.recalc` and every sync mode then refused the whole model with
+  `null is not a number value`. Such a cell is now an error in itself,
+  `#NUM!` or `#VALUE!`, as in the GUI and the CLI. The results that read it
+  have no row, since a result column holds no errors, and all others are
+  computed. Set or clear the cell to repair it.
+
 - **pg_improv: how to restore with several jobs.** `pg_restore -j 2` or more
   in one step loses the models' items, measures and bindings, because the
   extension's foreign keys exist before its rows load. The README said that

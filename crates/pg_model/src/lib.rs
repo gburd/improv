@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use improv_core_model::parser::{self, Definition};
 use improv_core_model::{
     CategoryId, Coordinate, Expr, Formula, ItemId, Measure, MeasureId, MeasureKind, Model, Name,
-    Value, ValueType,
+    Value, ValueError, ValueErrorKind, ValueType,
 };
 use improv_data_source::ItemInterner;
 use improv_engine::{CellValue, CoordKey};
@@ -916,6 +916,13 @@ pub fn load_inputs(model: &mut Model, bound: &[BoundRows]) -> Result<Loaded> {
 
 /// Add unbound input cells (`improv.cell` rows: measure id, `coord` JSON
 /// `{"<category id>": <item id>}`, `value` JSON scalar). Returns the count.
+///
+/// A value that is not one of its measure's type is an error in that cell,
+/// not of the model. Improv before 0.15.1 could store two kinds: a NaN as
+/// null (`#NUM!`), and a number in a measure of another type (`#VALUE!`, but
+/// a text measure takes its text). This must read every value as
+/// improv_storage_pg's `json_to_value` does: the GUI and the CLI show the
+/// same rows.
 pub fn load_cells(model: &mut Model, cells: &[(u32, String, String)]) -> Result<usize> {
     use serde_json::Value as J;
     for (mid, coord, value) in cells {
@@ -928,8 +935,17 @@ pub fn load_cells(model: &mut Model, cells: &[(u32, String, String)]) -> Result<
         let dims: BTreeMap<CategoryId, ItemId> =
             serde_json::from_str(coord).map_err(|e| bad(&e.to_string()))?;
         let json: J = serde_json::from_str(value).map_err(|e| bad(&e.to_string()))?;
-        let v = json_value(vt, &json)
-            .ok_or_else(|| bad(&format!("{json} is not a {} value", value_type_name(vt))))?;
+        let v = json_value(vt, &json).unwrap_or_else(|| match (vt, &json) {
+            (ValueType::Number, J::Null) => ValueError::new(ValueErrorKind::Num).into(),
+            (ValueType::Number, J::String(s))
+                if matches!(s.as_str(), "NaN" | "Infinity" | "-Infinity") =>
+            {
+                ValueError::new(ValueErrorKind::Num).into()
+            }
+            (ValueType::DateTime, J::String(s)) => Value::Text(s.clone()),
+            (ValueType::Text, other) => Value::Text(other.to_string()),
+            _ => ValueError::new(ValueErrorKind::TypeMismatch).into(),
+        });
         model.set_input(MeasureId(*mid), Coordinate { dims }, v);
     }
     Ok(cells.len())
@@ -2078,14 +2094,34 @@ mod tests {
         assert_eq!(model.inputs[&(MeasureId(7), coord.clone())], Value::Enum(3));
         load_cells(&mut model, &[cell(8, "\"2026-01-01T00:00:00Z\"")]).unwrap();
         assert!(matches!(
-            model.inputs[&(MeasureId(8), coord)],
+            model.inputs[&(MeasureId(8), coord.clone())],
             Value::DateTime(_)
         ));
 
+        // A value the measure cannot have is that cell's error alone.
+        for (m, v, kind) in [
+            (1, "null", ValueErrorKind::Num),
+            (1, "\"NaN\"", ValueErrorKind::Num),
+            (1, "\"-Infinity\"", ValueErrorKind::Num),
+            (1, "\"x\"", ValueErrorKind::TypeMismatch),
+            (1, "true", ValueErrorKind::TypeMismatch),
+            (5, "1", ValueErrorKind::TypeMismatch),
+            (5, "null", ValueErrorKind::TypeMismatch),
+            (7, "-1", ValueErrorKind::TypeMismatch),
+            (8, "1", ValueErrorKind::TypeMismatch),
+        ] {
+            assert_eq!(load_cells(&mut model, &[cell(m, v)]), Ok(1), "{m} {v}");
+            let got = &model.inputs[&(MeasureId(m), coord.clone())];
+            assert_eq!(*got, ValueError::new(kind).into(), "{m} {v}");
+        }
+        for (m, v, text) in [(6, "5", "5"), (8, "\"yesterday\"", "yesterday")] {
+            assert_eq!(load_cells(&mut model, &[cell(m, v)]), Ok(1), "{m} {v}");
+            let got = &model.inputs[&(MeasureId(m), coord.clone())];
+            assert_eq!(*got, Value::Text(s(text)), "{m} {v}");
+        }
+
         for bad in [
             cell(9, "1"),
-            cell(1, "\"x\""),
-            cell(8, "\"yesterday\""),
             (1, s("[1]"), s("1")),
             (1, c.clone(), s("nope")),
         ] {
