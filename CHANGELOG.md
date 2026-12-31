@@ -440,6 +440,13 @@ this project follows [Semantic Versioning](https://semver.org/).
   Text, got Number"), because a missing input counted as a number.  It now
   has no type: the row's result is NULL where it depends on the input, and
   `COALESCE(name, "none")` is "none".
+- **DuckDB: a way to let the file go.** After `LOAD improv` a database stays
+  open until the process ends: a notebook that closes its file and connects
+  to it again waits forever, and a copy of the database file alone misses
+  what is still in the `.wal`.  DuckDB's extension API leaves no complete
+  fix.  `IMPROV_DUCKDB_POOL=0`, which was ignored, now opens no connections,
+  so the file closes as usual for anyone who uses `improv_calc` and not
+  `improv()`.  The guide describes the rest, with `CHECKPOINT` before a copy.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

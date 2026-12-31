@@ -13,6 +13,7 @@ Usage: python3 test/concurrency.py build/release/improv.duckdb_extension
 (needs the duckdb Python package: 1.5.6, or a 2.0 dev build)."""
 import collections
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,10 +22,11 @@ import duckdb
 
 EXT = sys.argv[1]
 THREADS, ROUNDS = 16, 25
+TMP = tempfile.mkdtemp()
 
 
 def connect(name):
-    c = duckdb.connect(os.path.join(tempfile.mkdtemp(), name), config={"allow_unsigned_extensions": "true"})
+    c = duckdb.connect(os.path.join(TMP, name), config={"allow_unsigned_extensions": "true"})
     c.load_extension(EXT)
     return c
 
@@ -115,6 +117,22 @@ writer.join()
 check("improv() while another session writes", dict(seen), {"one version": 50})
 if commits < 10:
     errors.append(f"the writer committed only {commits} times")
+
+# Without its connections the extension does not keep a closed file open, and
+# improv_calc does not need them.
+os.environ["IMPROV_DUCKDB_POOL"] = "0"
+off = connect("off.duckdb")
+check("improv_calc without connections", off.execute("SELECT improv_calc('1 + 1')").fetchall(), [(2.0,)])
+try:
+    off.execute("SELECT * FROM improv('FROM range(3) t(k)', 'category K = k\nW = POSITION(K)')").fetchall()
+    errors.append("improv() without connections: no error")
+except duckdb.Error as e:
+    if "IMPROV_DUCKDB_POOL is 0" not in str(e):
+        errors.append(f"improv() without connections: {e}")
+off.close()
+reopen = "import duckdb, sys; duckdb.connect(sys.argv[1])"
+r = subprocess.run([sys.executable, "-c", reopen, os.path.join(TMP, "off.duckdb")], capture_output=True, text=True, timeout=60)
+check("another process opens the closed file", r.stderr[-300:], "")
 
 print("\n".join(errors) or f"concurrency OK: {THREADS} threads x {ROUNDS} rounds (duckdb {duckdb.__version__})")
 sys.exit(1 if errors else 0)

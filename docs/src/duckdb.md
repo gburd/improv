@@ -39,6 +39,26 @@ duckdb -unsigned -c "LOAD 'crates/duckdb_improv/build/release/improv.duckdb_exte
 
 One binary loads into DuckDB v1.5.6 and later, v2.0 included.
 
+### A database stays open after `LOAD improv`
+
+`improv(source, model)` reads its source on connections of its own, opened
+at `LOAD`, and DuckDB gives an extension no way to close them again. So a
+database that has loaded `improv` stays open until the process ends, also
+after `con.close()`:
+
+- Connecting to the same file again from the same process waits forever, and
+  another process gets "Could not set lock on file". Keep one connection open
+  for as long as you need the file, or start a new process.
+- The last changes stay in the `.wal` file beside the database, also after a
+  normal exit. Nothing is lost while the two files stay together, and the
+  next open reads both. Run `CHECKPOINT` before you copy the database file
+  alone.
+
+If you only use `improv_calc`, `improv_calc_text` and `improv_functions`,
+set the environment variable `IMPROV_DUCKDB_POOL=0` before `LOAD improv`.
+The extension then opens no connection and the database closes as usual, and
+`improv(source, model)` fails with a message that says why.
+
 [readme]: https://codeberg.org/gregburd/improv/src/branch/main/crates/duckdb_improv/README.md
 
 ## Formulas: `improv_calc`
@@ -198,7 +218,8 @@ improv: model line 7: definition: parse error at 9: unknown measure: Revnue
 
 - The source is read through the extension's own connections to the same
   database (a small pool, `IMPROV_DUCKDB_POOL`, default one per core up to
-  8), all of it in one transaction. It means what it means in your session:
+  8; they [keep the database open](#a-database-stays-open-after-load-improv)),
+  all of it in one transaction. It means what it means in your session:
   the schema `USE` chose, the time zone and calendar, `file_search_path`,
   `integer_division` and `ieee_floating_point_ops` apply.
 - Three things of your session do not reach it. Rows your transaction has

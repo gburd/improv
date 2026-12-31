@@ -40,7 +40,13 @@ type BoxErr = Box<dyn Error>;
 /// the database handle DuckDB passes it is only valid during that call, and
 /// the C API has no way to connect later. An `improv(...)` leases one for as
 /// long as it reads its source.
+///
+/// A connection keeps its database open, and these live as long as the
+/// database does, so with any of them a database is never closed: its file
+/// stays locked, and its WAL is not folded in, until the process ends. A
+/// pool of 0 avoids that, for a user who does not need `improv(...)`.
 struct Pool {
+    size: usize,
     free: Mutex<Vec<Connection>>,
     returned: Condvar,
 }
@@ -50,7 +56,6 @@ fn pool_size() -> usize {
     std::env::var("IMPROV_DUCKDB_POOL")
         .ok()
         .and_then(|v| v.trim().parse().ok())
-        .filter(|&n| n > 0)
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)))
 }
 
@@ -84,24 +89,31 @@ impl Drop for Lease<'_> {
 impl Pool {
     /// A pool of [`pool_size`] connections to `con`'s database.
     fn open(con: &Connection) -> Result<Pool> {
-        let free = (0..pool_size())
-            .map(|_| con.try_clone())
-            .collect::<Result<_>>()?;
+        let size = pool_size();
+        let free = (0..size).map(|_| con.try_clone()).collect::<Result<_>>()?;
         Ok(Pool {
+            size,
             free: Mutex::new(free),
             returned: Condvar::new(),
         })
     }
 
     /// A free connection, waiting for one if all are leased.
-    fn lease(&self) -> Lease<'_> {
+    fn lease(&self) -> Result<Lease<'_>, BoxErr> {
+        if self.size == 0 {
+            return Err(
+                "improv: IMPROV_DUCKDB_POOL is 0, which leaves improv(source, model) no \
+                 connection to read its source with; unset it before LOAD improv"
+                    .into(),
+            );
+        }
         let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(c) = free.pop() {
-                return Lease {
+                return Ok(Lease {
                     pool: self,
                     conn: Some(c),
-                };
+                });
             }
             free = self
                 .returned
@@ -429,7 +441,7 @@ fn evaluate(
     model: &str,
 ) -> Result<(dm::Spec, dm::Cells), BoxErr> {
     let spec = dm::parse_spec(model)?;
-    let lease = pool.lease();
+    let lease = pool.lease()?;
     lease
         .execute_batch(settings)
         .map_err(|e| format!("improv: cannot take over the session's settings: {e}"))?;

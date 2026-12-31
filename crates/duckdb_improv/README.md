@@ -52,7 +52,10 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
   zone, ...). It therefore sees committed data, not the calling
   transaction's uncommitted writes, and not the caller's `TEMP` tables or
   variables (they belong to one connection): materialize into a regular
-  table first.
+  table first. The pool keeps the database open until the process ends (the
+  C API gives an extension a connection only at `LOAD`, and no word when the
+  database is closed); with `IMPROV_DUCKDB_POOL=0` there is no pool, the
+  database closes as usual, and `improv(...)` is an error.
 - **model**: one item per line; blank lines and `#` / `--` comments skipped.
 
   ```text
