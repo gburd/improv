@@ -498,7 +498,9 @@ pub async fn changes(
         Ok(s) => s,
         Err(e) => return refused(refusal(429, e)),
     };
-    let mut changed = state.gui.changed.subscribe();
+    // Before the first look, so that no change falls between the two. One
+    // that the look has seen already only wakes the stream for nothing.
+    let changed = state.gui.changed.subscribe();
     // The first look: the current version, or the gap since `since`.
     let st = state.clone();
     let w = who.clone();
@@ -528,7 +530,6 @@ pub async fn changes(
         Ok(Err(r)) => return refused(r),
         Err(e) => return refused(refusal(500, format!("task join: {e}"))),
     };
-    changed.mark_unchanged();
     let stream = futures_util::stream::unfold(
         (state, who, seen, first, changed, slot),
         |(state, who, seen, pending, mut changed, slot)| async move {

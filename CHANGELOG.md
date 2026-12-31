@@ -585,6 +585,8 @@ this project follows [Semantic Versioning](https://semver.org/).
   ran, up to 5 seconds for each cell.  The status now names each failing
   measure and why until it succeeds, a failed refresh is tried again after a
   minute, and edits go through while functions run.
+- **A change made while a client connects to `/v1/changes` is announced.** It
+  could be missed until the next change.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

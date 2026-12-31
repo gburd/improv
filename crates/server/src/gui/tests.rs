@@ -799,3 +799,68 @@ async fn a_body_that_never_ends_frees_its_slot() {
     }
     all_slots_free(&state).await;
 }
+
+/// A policy that stops the first time it is asked once armed: it says so,
+/// and waits to be told to go on.
+#[derive(Clone, Default)]
+struct Stops(Arc<std::sync::Mutex<Option<Stop>>>);
+type Stop = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+impl improv_service::policy::Policy for Stops {
+    fn session(
+        &self,
+        model: &improv_core_model::Model,
+        structure: u64,
+        who: &improv_policy::Principal,
+    ) -> Arc<dyn improv_service::policy::Access> {
+        let stop = self.0.lock().unwrap().take();
+        if let Some((here, go)) = stop {
+            here.send(()).unwrap();
+            go.recv().unwrap();
+        }
+        Deny(Vec::new()).session(model, structure, who)
+    }
+}
+
+/// A change made right after a new stream's first look, before the stream
+/// is up, is announced like any other. The test holds the runtime's one
+/// thread from the look until the change is made.
+#[tokio::test]
+async fn a_change_while_a_stream_opens_is_announced() {
+    use futures_util::StreamExt;
+    let (app, state, _) = served();
+    let stops = Stops::default();
+    *state.gui.policy.lock().unwrap() = Some(Box::new(stops.clone()));
+    let w = window(&app, BOB, 101).await;
+    let [edit, _] = quantity_writes(1.0);
+    assert_eq!(call(&app, edit).await.0, StatusCode::OK);
+
+    let (here, looking) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel();
+    *stops.0.lock().unwrap() = Some((here, wait));
+    let uri = format!("/v1/changes?since={}", w["version"].as_str().unwrap());
+    let opening = tokio::spawn(app.oneshot(req("GET", &uri, BOB, None)));
+    while looking.try_recv().is_err() {
+        tokio::task::yield_now().await;
+    }
+    go.send(()).unwrap();
+    let edits = vec![improv_client::wire::CellEdit {
+        measure: 101,
+        at: vec![(1, 10), (2, 20)],
+        value: Some(improv_client::wire::WireValue::Number(2.0)),
+    }];
+    let second = improv_client::wire::Request::Edit(improv_client::wire::EditReq { edits });
+    let bob = improv_policy::Principal::user("bob");
+    super::with_authority(&state, |a| a.serve(&bob, "s", second))
+        .ok()
+        .unwrap();
+
+    let resp = opening.await.unwrap().unwrap();
+    let mut events = resp.into_body().into_data_stream();
+    for value in ["\"value\":1.0", "\"value\":2.0"] {
+        let ev = tokio::time::timeout(Duration::from_secs(5), events.next()).await;
+        let ev = ev.expect("not announced").unwrap().unwrap();
+        let ev = String::from_utf8_lossy(&ev).into_owned();
+        assert!(ev.contains(value), "{ev}");
+    }
+}
