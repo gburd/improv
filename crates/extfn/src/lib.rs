@@ -840,6 +840,30 @@ mod tests {
     }
 
     /// S5: under bwrap the network namespace is empty.
+    /// A tmpfs is memory that no rlimit counts, so what a body can write to
+    /// one is limited, and it can write nowhere else.
+    #[test]
+    fn bwrap_limits_what_a_body_can_write() {
+        if !(sandbox::bwrap_path().is_some_and(|b| b.sized) && python_available()) {
+            println!("skipped: python3, or a bwrap that takes --size, not found");
+            return;
+        }
+        let body = "\
+def fill(path):
+    n = 0
+    try:
+        with open(path, 'wb', buffering=0) as f:
+            while n < 200:
+                n += f.write(bytes(1 << 20)) >> 20
+    except OSError:
+        pass
+    return n
+dirs = ['/tmp', '/dev/shm', '/home', '/root', '/dev', '/var', '']
+result = ' '.join(str(fill(d + '/x')) for d in dirs)";
+        let got = eval(&py(body, ValueType::Text), &[], Duration::from_secs(20));
+        assert_eq!(got.unwrap(), Value::Text("64 64 0 0 0 0 0".into()));
+    }
+
     #[test]
     fn bwrap_blocks_network() {
         if !bwrap_available() || !python_available() {

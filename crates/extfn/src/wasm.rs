@@ -49,8 +49,10 @@ use std::time::Duration;
 pub(crate) const FUEL_PER_SEC: u64 = 100_000_000;
 /// Fuel ceiling whatever the timeout.
 pub(crate) const MAX_FUEL: u64 = 1_000_000_000;
-/// Linear-memory cap per memory: 64 MiB.
+/// Linear-memory cap: 64 MiB, in one memory.
 pub(crate) const MAX_MEMORY: usize = 64 << 20;
+/// Table cap, in elements, in one table.
+pub(crate) const MAX_TABLE: usize = 65_536;
 
 /// The fuel budget for a call with `timeout`.
 fn fuel_for(timeout: Duration) -> u64 {
@@ -142,7 +144,13 @@ pub(crate) fn run_wasm(wasm: &[u8], inputs: &[f64], fuel: u64) -> Result<f64, Ex
     let engine = Engine::new(&config);
     let module =
         Module::new(&engine, wasm).map_err(|e| runtime_err(format!("wasm compile error: {e}")))?;
-    let limits = StoreLimitsBuilder::new().memory_size(MAX_MEMORY).build();
+    // The size caps are per memory and per table, so their number is too.
+    let limits = StoreLimitsBuilder::new()
+        .memory_size(MAX_MEMORY)
+        .memories(1)
+        .table_elements(MAX_TABLE)
+        .tables(1)
+        .build();
     let mut store = Store::new(&engine, limits);
     store.limiter(|limits| limits);
     store
@@ -292,6 +300,27 @@ mod tests {
             r#"(module (memory 2000) (func (export "improv_call") (result f64) f64.const 0))"#,
         );
         assert!(run_wasm(&too_big, &[], MAX_FUEL).is_err());
+    }
+
+    /// The cap holds for the module, not for each of its memories or tables:
+    /// 40 memories took 2.5 GiB, one grown table 3.8 GiB.
+    #[cfg(feature = "wat")]
+    #[test]
+    fn more_memories_and_large_tables_are_refused() {
+        let call = |decls: &str, body: &str| {
+            let wasm = module(&format!(
+                r#"(module {decls} (func (export "improv_call") (result f64) {body}))"#
+            ));
+            run_wasm(&wasm, &[], MAX_FUEL)
+        };
+        assert!(call("(memory 1) (memory 1)", "f64.const 0").is_err());
+        assert!(call("(table 1 funcref) (table 1 funcref)", "f64.const 0").is_err());
+        let grow = |n: usize| {
+            let by = format!("(table.grow (ref.null func) (i32.const {n}))");
+            call("(table 1 funcref)", &format!("(f64.convert_i32_s {by})")).expect("call")
+        };
+        assert_eq!(grow(MAX_TABLE - 1), 1.0);
+        assert_eq!(grow(MAX_TABLE), -1.0);
     }
 
     /// A body without a prefix is rejected without touching the filesystem.

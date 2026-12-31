@@ -20,9 +20,10 @@
 //!
 //! * **Linux**: the interpreter is re-exec'd under `bwrap` (bubblewrap), an
 //!   unprivileged filesystem/network sandbox: only `/usr`, `/bin`, `/lib`,
-//!   `/lib64` and `/etc` are visible (read-only); `/tmp`, `/home` and `/root`
-//!   are empty tmpfs, so the host `$HOME` and CWD are invisible; every
-//!   namespace is unshared (no network); the environment is cleared to
+//!   `/lib64` and `/etc` are visible (read-only); `/home` and `/root` are
+//!   empty, so the host `$HOME` and CWD are invisible; only `/tmp` and
+//!   `/dev/shm` can be written, each a fresh tmpfs of [`TMPFS_BYTES`] (memory,
+//!   which no rlimit counts); every namespace is unshared (no network); the environment is cleared to
 //!   `PATH=/usr/bin:/bin`, `HOME=/tmp` and `LANG`. `setrlimit` ceilings (CPU
 //!   time, address space, open files, process count) are applied via
 //!   `pre_exec`, alongside the wall-clock process-group kill in `runner.rs`.
@@ -138,7 +139,7 @@ pub fn apply(cmd: Command, policy: SandboxPolicy) -> Result<Command, ExtFnError>
 fn apply_with(
     cmd: Command,
     policy: SandboxPolicy,
-    bwrap: Option<PathBuf>,
+    bwrap: Option<Bwrap>,
     allow_unsandboxed: bool,
 ) -> Result<Command, ExtFnError> {
     if policy == SandboxPolicy::Trusted {
@@ -151,13 +152,35 @@ fn apply_with(
     }
 }
 
+/// The `bwrap` a body runs under.
+pub(crate) struct Bwrap {
+    path: PathBuf,
+    /// Whether it can limit a tmpfs (see [`limits_tmpfs`]).
+    pub(crate) sized: bool,
+}
+
 /// `bwrap` on `PATH`. Bubblewrap is Linux-only, so `None` elsewhere.
-fn bwrap_path() -> Option<PathBuf> {
-    if cfg!(target_os = "linux") {
-        which("bwrap")
-    } else {
-        None
+pub(crate) fn bwrap_path() -> Option<Bwrap> {
+    if !cfg!(target_os = "linux") {
+        return None;
     }
+    static SIZED: OnceLock<bool> = OnceLock::new();
+    let path = which("bwrap")?;
+    let sized = *SIZED.get_or_init(|| limits_tmpfs(&path));
+    Some(Bwrap { path, sized })
+}
+
+/// Whether this `bwrap` takes `--size`: not before 0.7.0 (RHEL 9 has 0.6.3),
+/// nor where it is installed setuid. Such a one still runs bodies, with a
+/// `/tmp` that only the kernel limits, to half of the memory.
+fn limits_tmpfs(bwrap: &Path) -> bool {
+    Command::new(bwrap)
+        .args(["--ro-bind", "/", "/", "--size", TMPFS_BYTES])
+        .args(["--tmpfs", "/tmp", "--"])
+        .arg(bwrap)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 /// The only environment a `Restricted` child sees: no tokens, cloud
@@ -183,12 +206,21 @@ fn scrub_env(mut cmd: Command) -> Command {
 /// (NixOS, where the interpreter lives under `/nix/store`) holds no
 /// interpreter at all. On such hosts `/nix/store` is bound read-only too. It
 /// is world-readable, immutable, and holds no secrets.
-fn wrap_bwrap(bwrap: &Path, cmd: &Command) -> Command {
-    let mut wrapped = Command::new(bwrap);
+fn wrap_bwrap(bwrap: &Bwrap, cmd: &Command) -> Command {
+    let mut wrapped = Command::new(&bwrap.path);
     wrapped.args(BWRAP_ARGS);
+    for dir in ["/tmp", "/dev/shm"] {
+        if bwrap.sized {
+            wrapped.args(["--size", TMPFS_BYTES]);
+        }
+        wrapped.args(["--tmpfs", dir]);
+    }
     if Path::new(NIX_STORE).is_dir() {
         wrapped.args(["--ro-bind", NIX_STORE, NIX_STORE]);
     }
+    // The root and `/dev` are tmpfs of bwrap's own: closed once every mount
+    // point in them exists.
+    wrapped.args(["--remount-ro", "/dev", "--remount-ro", "/"]);
     if let Some(lang) = std::env::var_os("LANG") {
         wrapped.arg("--setenv").arg("LANG").arg(lang);
     }
@@ -207,14 +239,17 @@ fn wrap_bwrap(bwrap: &Path, cmd: &Command) -> Command {
     wrapped
 }
 
+/// The most a body can write to `/tmp`, and to `/dev/shm`: 64 MiB each.
+const TMPFS_BYTES: &str = "67108864";
+
 /// The Nix store, bound read-only into the sandbox when the host has one.
 const NIX_STORE: &str = "/nix/store";
 
 /// Unprivileged bubblewrap sandbox. The new root is empty except for the
 /// system directories the interpreter needs, bound read-only (`/usr`, plus
-/// `/bin`, `/lib`, `/lib64` and `/etc` where they exist). `/tmp`, `/home` and
-/// `/root` are fresh empty tmpfs, so the host's `$HOME` (ssh keys, `~/.aws`,
-/// cargo credentials) and CWD are invisible. Every namespace is unshared (no
+/// `/bin`, `/lib`, `/lib64` and `/etc` where they exist). `/home` and `/root`
+/// are empty, so the host's `$HOME` (ssh keys, `~/.aws`, cargo credentials)
+/// and CWD are invisible. Every namespace is unshared (no
 /// network), the environment is cleared, and the sandbox dies with Improv.
 #[rustfmt::skip]
 const BWRAP_ARGS: &[&str] = &[
@@ -223,9 +258,8 @@ const BWRAP_ARGS: &[&str] = &[
     "--ro-bind-try", "/lib", "/lib",
     "--ro-bind-try", "/lib64", "/lib64",
     "--ro-bind-try", "/etc", "/etc",
-    "--tmpfs", "/tmp",
-    "--tmpfs", "/home",
-    "--tmpfs", "/root",
+    "--dir", "/home",
+    "--dir", "/root",
     "--dev", "/dev",
     "--proc", "/proc",
     "--unshare-all",
@@ -329,6 +363,13 @@ pub(crate) fn apply_unsandboxed_for_test(cmd: Command) -> Command {
 mod tests {
     use super::*;
 
+    fn fake_bwrap() -> Bwrap {
+        Bwrap {
+            path: "/usr/bin/bwrap".into(),
+            sized: true,
+        }
+    }
+
     #[test]
     fn policy_is_host_decided() {
         use std::ffi::OsStr;
@@ -404,13 +445,8 @@ mod tests {
     fn restricted_with_bwrap_wraps_the_interpreter() {
         let mut cmd = Command::new("python3");
         cmd.arg("-");
-        let cmd = apply_with(
-            cmd,
-            SandboxPolicy::Restricted,
-            Some("/usr/bin/bwrap".into()),
-            false,
-        )
-        .expect("wraps");
+        let cmd =
+            apply_with(cmd, SandboxPolicy::Restricted, Some(fake_bwrap()), false).expect("wraps");
         assert_eq!(cmd.get_program(), "/usr/bin/bwrap");
         let args: Vec<_> = cmd.get_args().collect();
         let program = std::path::Path::new(&args[args.len() - 2]);
@@ -424,6 +460,25 @@ mod tests {
         for flag in ["--unshare-all", "--clearenv", "--die-with-parent"] {
             assert!(args.contains(&std::ffi::OsStr::new(flag)), "{flag}");
         }
+        // Every tmpfs has a size, and only an older bwrap gets none.
+        let tmpfs = |c: &Command| {
+            let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy()).collect();
+            let at = args.windows(3).filter(|w| w[1] == "--tmpfs");
+            at.map(|w| format!("{} {}", w[0], w[2])).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tmpfs(&cmd),
+            [
+                format!("{TMPFS_BYTES} /tmp"),
+                format!("{TMPFS_BYTES} /dev/shm")
+            ]
+        );
+        let old = Bwrap {
+            sized: false,
+            ..fake_bwrap()
+        };
+        let old = wrap_bwrap(&old, &Command::new("python3"));
+        assert!(!old.get_args().any(|a| a == "--size"));
         // The host root is never bound wholesale.
         assert!(!args.windows(2).any(|w| w[0] == "--ro-bind" && w[1] == "/"));
         let envs: Vec<_> = cmd.get_envs().collect();
@@ -478,7 +533,7 @@ mod tests {
         let link = dir.join("python3");
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let wrapped = wrap_bwrap(Path::new("/usr/bin/bwrap"), &Command::new(&link));
+        let wrapped = wrap_bwrap(&fake_bwrap(), &Command::new(&link));
         let last = wrapped.get_args().last().expect("program");
         assert_eq!(Path::new(last), std::fs::canonicalize(&real).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
@@ -491,10 +546,10 @@ mod tests {
         let saved = std::env::var_os("LANG");
         std::env::remove_var("LANG");
         let scrubbed = scrub_env(Command::new("python3"));
-        let wrapped = wrap_bwrap(Path::new("/usr/bin/bwrap"), &Command::new("python3"));
+        let wrapped = wrap_bwrap(&fake_bwrap(), &Command::new("python3"));
         std::env::set_var("LANG", "C.UTF-8");
         let scrubbed_lang = scrub_env(Command::new("python3"));
-        let wrapped_lang = wrap_bwrap(Path::new("/usr/bin/bwrap"), &Command::new("python3"));
+        let wrapped_lang = wrap_bwrap(&fake_bwrap(), &Command::new("python3"));
         match saved {
             Some(v) => std::env::set_var("LANG", v),
             None => std::env::remove_var("LANG"),
