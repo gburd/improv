@@ -45,6 +45,8 @@ this project follows [Semantic Versioning](https://semver.org/).
   formula into fixed numbers, with no way back. An import that breaks a
   formula reading the measure now changes nothing; it used to report an
   error and blank every computed cell.
+- **Android: `NaN` and `Infinity` are refused as cell values**, typed or
+  imported. No store can hold them, so one stopped later saves.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:

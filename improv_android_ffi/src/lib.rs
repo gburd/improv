@@ -51,6 +51,16 @@ fn message(e: impl std::fmt::Display) -> ImprovFfiError {
     ImprovFfiError::Message(e.to_string())
 }
 
+/// Refuses NaN and the infinities. No store can hold them, so one such cell
+/// would make every later save fail.
+fn check_finite(n: f64) -> Result<(), ImprovFfiError> {
+    if n.is_finite() {
+        Ok(())
+    } else {
+        Err(message(format!("{n} is not a number a cell can hold")))
+    }
+}
+
 /// One point on an axis: its joined label and the (category, item) pins that
 /// locate it in the model. The grid's rows and columns are built from these.
 type AxisTuple = (String, Vec<(CategoryId, ItemId)>);
@@ -901,6 +911,11 @@ impl ImprovMobileEngine {
             &spec,
         )
         .map_err(|e| ImprovFfiError::Message(e.to_string()))?;
+        for ((measure, _), value) in &imported.inputs {
+            if let (true, Value::Number(n)) = (*measure == measure_id, value) {
+                check_finite(*n)?;
+            }
+        }
 
         // An import that gives a measure other categories can break a formula
         // that reads it. Then nothing is imported.
@@ -981,6 +996,7 @@ impl ImprovMobileEngine {
         name: String,
         default_value: f64,
     ) -> Result<MeasureSummary, ImprovFfiError> {
+        check_finite(default_value)?;
         let mut state = self.state.lock().unwrap();
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -1584,6 +1600,7 @@ impl ImprovMobileEngine {
         col_index: u32,
         value: f64,
     ) -> Result<(), ImprovFfiError> {
+        check_finite(value)?;
         let mut state = self.state.lock().unwrap();
         let (rows, cols) = state.build_grid_axes();
         let (_, measure_id, row_coords) = rows
@@ -2664,6 +2681,21 @@ mod tests {
         eng.save_unsaved().unwrap();
         drop(eng);
         assert_eq!(values(&db.open()), [111.0, 222.0, 1.0, 7.0]);
+    }
+
+    #[test]
+    fn numbers_no_store_can_hold_are_refused() {
+        let eng = ImprovMobileEngine::open_or_create(String::new()).unwrap();
+        eng.create_blank_model().unwrap();
+        for n in [f64::NAN, f64::INFINITY] {
+            eng.set_cell_value(0, 0, n).unwrap_err();
+            eng.add_input_measure("Rate".to_string(), n).unwrap_err();
+            let csv = format!("Period,Rate\nP1,{n}\n");
+            eng.import_csv_text(csv, String::new()).unwrap_err();
+        }
+        assert_eq!(eng.get_measures().len(), 1);
+        // Nothing refused is left for the next save to fail on.
+        eng.set_cell_value(0, 0, 5.0).unwrap();
     }
 
     #[test]
