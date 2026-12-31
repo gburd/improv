@@ -42,6 +42,16 @@ this project follows [Semantic Versioning](https://semver.org/).
   gained new names. Items now always load in the order of their ids, and an
   import lists new items in the order of the file. Existing files were
   stored correctly: opening one is enough.
+- **What you clear on a measure stays cleared in a model file.** Taking a
+  category off a measure, clearing its description or dropping its SQL
+  source was undone by the next open. A measure that got its old category
+  back showed blank, because its cells no longer matched it, and the next
+  structural change made through improv-server deleted those cells. The save
+  now removes what the measure lost. A file an earlier release left in that
+  state opens with the categories the measure was last saved with (one that
+  had left all of them still shows its old ones: define it again), and its
+  cells show again. A description or SQL source that already came back has
+  to be cleared once more.
 - **Decimals load back exactly.** A number with 16 or 17 digits could change
   in its last digit when it was read from JSON: about one in ten on a
   Postgres model's save and load, in `improv.set_cells` and `improv.what_if`,

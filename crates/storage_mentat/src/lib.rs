@@ -328,19 +328,6 @@ impl ModelStore {
             // in the schema. Chunking cannot split it: past the per-queue ceiling
             // Mentat aborts the process, so refuse the save with a recoverable error
             // instead (`ip` is dropped un-committed here, so nothing persists).
-            //
-            // NOTE (interacts with the missing-retraction bug): `save_model` never
-            // retracts stale `:measure/categories` refs, so re-saving a measure whose
-            // category set *changed* leaves the union on disk. A later `load_model`
-            // hands back that union, which is how a model can grow past this limit
-            // without any single in-memory save ever being that wide. The guard is
-            // still sound, because Mentat's `assert!` counts only the datoms in the
-            // transact being applied — on-disk accumulation for a cardinality-many
-            // attribute adds no rows to the search tables (proven by
-            // `churned_resave_reports_error_not_abort`). The consequence of the
-            // retraction bug is that the *error* can appear on a re-save of a loaded
-            // model whose author never built a measure that wide; fixing retraction
-            // removes that surprise, not this guard.
             let widest_categories = model
                 .measures
                 .values()
@@ -370,7 +357,7 @@ impl ModelStore {
             // category (cardinality-many); take the widest measure in this
             // model rather than guessing.
             transact_group(&mut ip, 9 + widest_categories, measures)?;
-            retract_cleared_formats(&mut ip, model)?;
+            retract_cleared(&mut ip, model)?;
         }
 
         // Diff the cells against what is stored, so the store's cells end up
@@ -774,28 +761,27 @@ impl ModelStore {
              [?e :measure/id {}] [?e :measure/categories ?c] [?c :category/id ?cat]]",
             measure.0
         );
-        let mut cats = Vec::new();
-        for row in self.rel(&q)? {
-            cats.push(CategoryId(convert::as_u32(&row[0])?));
-        }
-        // `:measure/categories` is a set, so its query order is arbitrary.
-        // Restore the saved order; a store written before
-        // `:measure/category-order` existed falls back to id order, and an id
-        // the order does not list (a stale ref) sorts after those it does.
-        let order: Vec<u32> = match self.scalar_string(&format!(
-            "[:find ?o . :where [?e :measure/id {}] [?e :measure/category-order ?o]]",
-            measure.0
-        ))? {
-            Some(json) => serde_json::from_str(&json)?,
-            None => Vec::new(),
-        };
-        cats.sort_by_key(|c| {
-            (
-                order.iter().position(|&o| o == c.0).unwrap_or(usize::MAX),
-                c.0,
-            )
-        });
-        Ok(cats)
+        let refs = self
+            .rel(&q)?
+            .iter()
+            .map(|row| Ok(CategoryId(convert::as_u32(&row[0])?)))
+            .collect::<Result<std::collections::BTreeSet<_>>>()?;
+        // `:measure/categories` is a set; the saved order lists all of it.
+        // Releases before 0.15.1 did not retract the category a measure had
+        // left, so a ref the order lacks is stale, not the measure's. A
+        // store older than the order loads sorted by id.
+        Ok(
+            match self.scalar_string(&format!(
+                "[:find ?o . :where [?e :measure/id {}] [?e :measure/category-order ?o]]",
+                measure.0
+            ))? {
+                Some(json) => serde_json::from_str::<Vec<CategoryId>>(&json)?
+                    .into_iter()
+                    .filter(|c| refs.contains(c))
+                    .collect(),
+                None => refs.into_iter().collect(),
+            },
+        )
     }
 
     fn load_cells(
@@ -971,22 +957,47 @@ fn retract_dropped(
     transact_group(ip, datoms, gone)
 }
 
-/// Retract the stored `:measure/format` of every measure the model shows in
-/// the General form again (no format): writing a measure only asserts the
-/// attributes it has. One query, over the measures that have a format.
-fn retract_cleared_formats(ip: &mut InProgress<'_, '_>, model: &Model) -> Result<()> {
+/// Retract what a stored measure has and the model's no longer does: its
+/// format, description, SQL source, and the categories it left. Writing a
+/// measure only asserts what it has, so these came back on the next load.
+///
+/// Each query reads one attribute and the rows are matched here: joined in
+/// the query, 6,000 category refs took 8 s of every structural save.
+fn retract_cleared(ip: &mut InProgress<'_, '_>, model: &Model) -> Result<()> {
+    let ids = |attr: &str| -> Result<HashMap<i64, u32>> {
+        rel_on(ip, &format!("[:find ?e ?id :where [?e {attr} ?id]]"))?
+            .iter()
+            .map(|r| Ok((convert::as_entid(&r[0])?, convert::as_u32(&r[1])?)))
+            .collect()
+    };
+    let (measures, categories) = (ids(":measure/id")?, ids(":category/id")?);
+    let measure = |e: i64| model.measures.get(&MeasureId(*measures.get(&e)?));
+
     let mut gone = Vec::new();
-    for row in rel_on(
-        ip,
-        "[:find ?e ?id ?f :where [?e :measure/id ?id] [?e :measure/format ?f]]",
-    )? {
-        let id = MeasureId(convert::as_u32(&row[1])?);
-        if model.measures.get(&id).is_some_and(|m| m.format.is_none()) {
-            gone.push(format!(
-                "[:db/retract {} :measure/format {}]",
-                convert::as_entid(&row[0])?,
-                convert::stored_value_edn(&row[2])?
-            ));
+    for attr in ["format", "description", "sql-source"] {
+        let has = |m: &Measure| match attr {
+            "format" => m.format.is_some(),
+            "description" => m.description.is_some(),
+            _ => model.sql_sources.contains_key(&m.id),
+        };
+        for row in rel_on(ip, &format!("[:find ?e ?v :where [?e :measure/{attr} ?v]]"))? {
+            let e = convert::as_entid(&row[0])?;
+            if measure(e).is_some_and(|m| !has(m)) {
+                let v = convert::stored_value_edn(&row[1])?;
+                gone.push(format!("[:db/retract {e} :measure/{attr} {v}]"));
+            }
+        }
+    }
+    // A dropped measure's categories too: retracting the entity puts all of
+    // them in one transact, and a file written before they were retracted
+    // here can hold more than Mentat takes (MAX_DATOMS_PER_TRANSACT_QUEUE).
+    for row in rel_on(ip, "[:find ?e ?c :where [?e :measure/categories ?c]]")? {
+        let (e, c) = (convert::as_entid(&row[0])?, convert::as_entid(&row[1])?);
+        let kept = measure(e)
+            .zip(categories.get(&c))
+            .is_some_and(|(m, c)| m.categories.contains(&CategoryId(*c)));
+        if !kept {
+            gone.push(format!("[:db/retract {e} :measure/categories {c}]"));
         }
     }
     transact_group(ip, 1, gone)
@@ -2251,10 +2262,46 @@ mod tests {
     }
 
     /// One random structural edit: a new item, a renamed category, a new
-    /// view, or the text measure dropped (with its cells, which the change
-    /// set does not name) or added back.
+    /// view, the number measure's description, format, SQL source or second
+    /// category set or cleared, or the text measure dropped (with its cells,
+    /// which the change set does not name) or added back.
     fn random_structure_edit(m: &mut Model, rng: &mut Rng, round: u32) {
-        match rng.below(4) {
+        let n = m.measures.get_mut(&MeasureId(100)).unwrap();
+        match rng.below(8) {
+            4 => {
+                n.description = match n.description.take() {
+                    None => Some(format!("d{round}")),
+                    Some(_) => None,
+                }
+            }
+            5 => {
+                n.format = match n.format {
+                    None => Some(improv_core_model::NumberFormat {
+                        decimals: Some(2),
+                        grouping: true,
+                    }),
+                    Some(_) => None,
+                }
+            }
+            6 => {
+                if m.sql_sources.remove(&MeasureId(100)).is_none() {
+                    let source = improv_core_model::SqlSource {
+                        query: format!("SELECT {round}"),
+                        dimension_columns: vec![],
+                        value_column: "v".into(),
+                        refresh_policy: Default::default(),
+                    };
+                    m.sql_sources.insert(MeasureId(100), source);
+                }
+            }
+            7 => {
+                let (a, b) = (CategoryId(1), CategoryId(2));
+                n.categories = if n.categories.len() == 2 {
+                    vec![b]
+                } else {
+                    vec![b, a]
+                };
+            }
             0 => m.add_item(ItemId(1000 + round), CategoryId(2), format!("n{round}")),
             1 => m.categories.get_mut(&CategoryId(1)).unwrap().name = Name(format!("A{round}")),
             2 => m.add_view(
@@ -2818,48 +2865,53 @@ mod tests {
         );
     }
 
-    /// The guard stays sound despite the (separate, unfixed) missing-retraction
-    /// bug: `:measure/categories` is cardinality-many and `save_model` never
-    /// retracts stale refs, so re-saving a measure with a *different* category
-    /// set accumulates the union on disk. Two 3000-category saves of disjoint
-    /// sets each pass the guard, yet the store then holds 6000 refs — past the
-    /// ceiling. Re-saving *that loaded model* must be a clean error, and a
-    /// normal-width save over the accumulated entity must still succeed (proving
-    /// the abort counts only the datoms of the transact being applied, so the
-    /// in-memory budget the guard checks is the right thing to check).
+    /// Moving a measure to other categories leaves none of the old ones, on
+    /// disk or in the next load. A file an older release wrote holds the
+    /// union, which can be wider than one transact takes: it loads as it was
+    /// last saved, and a save narrows it or drops the measure without
+    /// tripping Mentat's `assert!`.
     #[test]
-    fn churned_resave_reports_error_not_abort() {
+    fn categories_a_measure_left_do_not_pile_up() {
+        let refs = |s: &ModelStore| {
+            let q = "[:find ?c :where [?e :measure/id 7] [?e :measure/categories ?c]]";
+            s.rel(q).expect("refs").len()
+        };
         let mut store = ModelStore::open("").expect("open in-memory");
         store
             .save_model(&measure_with_n_categories_from(3_000, 1))
             .expect("first save");
-        // The first set of categories stays in the model (a dropped
-        // category is retracted, refs and all); only the measure moves.
-        let mut churned = measure_with_n_categories_from(3_000, 10_000);
+        // The first set of categories stays in the model; only the measure moves.
+        let mut moved = measure_with_n_categories_from(3_000, 10_000);
         for i in 0..3_000 {
-            churned.add_category(CategoryId(1 + i), format!("cat{i}"));
+            moved.add_category(CategoryId(1 + i), format!("cat{i}"));
         }
-        store
-            .save_model(&churned)
-            .expect("churned re-save (both halves under the guard)");
+        store.save_model(&moved).expect("moved");
+        assert_eq!(refs(&store), 3_000);
+        assert_eq!(store.load_model().expect("load"), moved);
 
-        // Finding #8: the union accumulated, so the on-disk width now exceeds
-        // what either in-memory save emitted.
-        let loaded = store.load_model().expect("load");
-        assert_eq!(loaded.measures[&MeasureId(7)].categories.len(), 6_000);
+        // What 0.15.0 left behind: the old refs beside the new.
+        let damage = |s: &mut ModelStore| {
+            let old: Vec<String> = (1..=3_000)
+                .map(|c| format!("(lookup-ref :category/id {c})"))
+                .collect();
+            let old = old.join(" ");
+            s.store
+                .transact(&format!("[{{:measure/id 7 :measure/categories [{old}]}}]"))
+                .expect("damage");
+            assert_eq!(refs(s), 6_000);
+        };
+        damage(&mut store);
+        assert_eq!(store.load_model().expect("load damaged"), moved);
+        store.save_changes(&moved, &[], true).expect("narrow");
+        assert_eq!(refs(&store), 3_000);
 
-        // Re-saving the accumulated model is a recoverable error, not an abort.
-        let err = store
-            .save_model(&loaded)
-            .expect_err("6000-ref re-save must fail");
-        assert!(matches!(err, StoreError::Integrity(_)), "got {err:?}");
-
-        // And a normal-width save over the 6000-ref on-disk entity still works:
-        // the ceiling is per-transact, not cumulative.
-        store
-            .save_model(&measure_with_n_categories_from(3_000, 1))
-            .expect("narrow save over a wide on-disk entity");
+        damage(&mut store);
+        let mut without = store.load_model().expect("load damaged");
+        without.measures.clear();
+        store.save_changes(&without, &[], true).expect("drop it");
+        assert_eq!(store.load_model().expect("load"), without);
     }
+
     /// Strings containing newlines, tabs or CRs must survive save/reload.
     /// `edn_str` used to emit `\\n`/`\\t`/`\\r`, but Mentat's EDN reader drops the
     /// backslash rather than interpreting it, so `"a\\nb"` reloaded as `"anb"` --

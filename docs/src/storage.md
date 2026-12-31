@@ -86,11 +86,9 @@ Maps with no natural per-entity shape are stored as JSON on a singleton.
   `:cell/coord`. This is why a derived measure's formula survives a round trip
   even though the datom layer has no notion of an expression tree. Views, the
   SQL source of a measure, and the meta maps are JSON too.
-- **Number format.** A measure set back to General has no format, and the
-  save retracts its stored `:measure/format`.
 - **Category order.** `:measure/categories` is a set, so the store loses its
-  order. `:measure/category-order` keeps it. On load the categories are sorted
-  by that list. A category the list does not name sorts after those it does.
+  order. `:measure/category-order` keeps it, and the load follows it. A ref the
+  list does not name is stale and is left out.
 - **Typed cell values.** A cell writes exactly one of the three typed value
   attributes, chosen by the value's type:
 
@@ -136,7 +134,7 @@ The steps run in this order:
 |------|--------------------|
 | 1 | categories |
 | 2 | items |
-| 3 | measures |
+| 3 | measures, then the attributes and category refs they lost |
 | 4 | cell retractions |
 | 5 | cells |
 | 6 | views |
@@ -164,15 +162,24 @@ Before writing cells, the save reads every stored cell and compares:
 
 After a save, the store's cells are exactly `model.inputs`.
 
-### What is not retracted
+### What the model dropped is retracted
 
-Only cells are diffed. Categories, items, measures and views that the model no
-longer has are **not** retracted; they stay in the store and come back on the
-next load. Stale `:measure/categories` refs are not retracted either: re-save a
-measure with a changed category set and the store keeps the union. A loaded
-model can therefore grow past the 5460-category limit without any single save
-having been that wide. The source marks this as a known bug (see the comments
-in `save_model`).
+A save that writes the structure also removes what the model no longer has:
+
+- a category, an item, a measure (with its cells) or a view that is gone is
+  retracted whole;
+- a measure that is still there loses the attributes its model lost: the
+  number format, the description, the SQL source, and each
+  `:measure/categories` ref it no longer ranges over.
+
+Until 0.15.1 only the format was. A measure taken off a category came back
+with both sets of categories, so its cells no longer matched it, and a
+cleared description or SQL source came back too. Such a file loads with the
+categories the measure was last saved with (`:measure/category-order` lists
+them all), and its next structural save removes the stale refs. Two things
+in it cannot be told from real ones. A measure that left every category
+kept its old order, so it loads with its old categories: define it again. A
+description or SQL source that came back has to be cleared once more.
 
 ### Optimistic concurrency
 

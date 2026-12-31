@@ -95,7 +95,7 @@ pub fn measure_edn(
         fields.push(format!(":measure/description {}", edn_str(desc)));
     }
 
-    // Absent for General; a cleared format is retracted by the save.
+    // Absent for General. `retract_cleared` drops what a measure lost.
     if let Some(f) = &m.format {
         let json = serde_json::to_string(f)?;
         fields.push(format!(":measure/format {}", edn_str(&json)));
@@ -115,13 +115,14 @@ pub fn measure_edn(
             .map(|c| format!("(lookup-ref :category/id {})", c.0))
             .collect();
         fields.push(format!(":measure/categories [{}]", refs.join(" ")));
-        // The ref set is unordered; persist the order alongside it.
-        let order: Vec<u32> = m.categories.iter().map(|c| c.0).collect();
-        fields.push(format!(
-            ":measure/category-order {}",
-            edn_str(&serde_json::to_string(&order)?)
-        ));
     }
+    // The ref set is unordered; persist the order alongside it, empty too:
+    // the load takes a ref it does not list for one the measure has left.
+    let order: Vec<u32> = m.categories.iter().map(|c| c.0).collect();
+    fields.push(format!(
+        ":measure/category-order {}",
+        edn_str(&serde_json::to_string(&order)?)
+    ));
 
     Ok(format!("{{{}}}", fields.join(" ")))
 }
