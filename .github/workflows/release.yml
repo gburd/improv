@@ -501,7 +501,11 @@ jobs:
   # DuckDB Community Extensions: point extensions/improv/description.yml at
   # this tag and open the PR upstream (a DuckDB maintainer merges it). While
   # the COMMUNITY_EXT_PAT secret is unset it skips with a warning, and the
-  # maintainer opens the PR by hand.
+  # maintainer opens the PR by hand. The secret is a classic token with the
+  # repo and workflow scopes: it pushes the branch to the fork
+  # gburd/community-extensions, with upstream's own workflow changes in its
+  # history, and opens the PR in a repository we do not own, which a
+  # fine-grained token cannot do.
   duckdb-registry-pr:
     name: PR to duckdb/community-extensions
     if: startsWith(github.ref, 'refs/tags/')
@@ -523,12 +527,16 @@ jobs:
         with:
           persist-credentials: false
           path: improv
-      - name: Check out the fork of community-extensions
+      # Upstream, not the fork: create-pull-request opens the PR in the
+      # repository checked out here. In full, because pushing a shallow
+      # clone to a fork that is behind upstream is refused.
+      - name: Check out duckdb/community-extensions
         if: steps.pat.outputs.set == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gburd/community-extensions
-          token: ${{ secrets.COMMUNITY_EXT_PAT }}
+          repository: duckdb/community-extensions
+          fetch-depth: 0
+          persist-credentials: false
           path: community-extensions
       - name: Point the descriptor at this tag
         if: steps.pat.outputs.set == 'true'
