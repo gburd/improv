@@ -149,6 +149,12 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **The guide says which error wins in an aggregation**: the first in item
   order. It said the one with the smallest `ERROR.TYPE` code, which no release
   did.
+- **`RANK(Q[P] OVER T)` is refused when Q has a third category.** The list
+  leaves it out and a per-item function cannot collapse it, so each cell had
+  several values: the one shown depended on the edits before it, and a total
+  over the measure counted them all. The same holds for `SCAN` and `REDUCE`,
+  which ignored the list. A saved formula of this kind still loads, and now
+  always shows the greatest of its values.
 
 ### Security
 - **External functions stay within their memory limits.** A WebAssembly

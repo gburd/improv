@@ -49,6 +49,10 @@ pub enum PlanNodeKind {
         /// a row or two each. Never set for `PRODUCT` and `SUMSQ`, whose
         /// blocked rounding differs.
         flat: bool,
+        /// Several rows may share an item: a `[…]` list leaves out a category
+        /// of what is reduced. A per-item function then gives a cell several
+        /// values.
+        ties: bool,
     },
     /// A static per-item collection of a category: one cell per item.
     Items(CategoryId, Vec<(ItemId, Value)>),

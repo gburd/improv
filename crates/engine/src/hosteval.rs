@@ -621,6 +621,7 @@ impl Host {
                 per_item,
                 into,
                 flat,
+                ..
             } => self.aggregate(
                 n,
                 AggSpec {
@@ -1637,6 +1638,7 @@ mod tests {
                     per_item: false,
                     into: vec![],
                     flat: false,
+                    ties: false,
                 },
                 ty: ty(vec![]),
             };

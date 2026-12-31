@@ -155,6 +155,7 @@ pub(crate) fn build_coll<'s>(
             per_item,
             into,
             flat,
+            ..
         } => build_aggregate(
             scope,
             inputs,
@@ -1371,7 +1372,7 @@ pub(crate) fn functional(p: &PlanNode, f: &HashSet<MeasureId>) -> bool {
         // A join's row is at the union of its sides' coordinates, which
         // projects back onto each side's one cell: one value per key.
         PlanNodeKind::Join { left, right, .. } => functional(left, f) && functional(right, f),
-        // The order-statistics operator gives one value per item or slot.
+        // The order-statistics operator gives one value per row or slot.
         PlanNodeKind::Aggregate {
             inputs,
             params,
@@ -1380,9 +1381,11 @@ pub(crate) fn functional(p: &PlanNode, f: &HashSet<MeasureId>) -> bool {
             window,
             order,
             into,
+            ties,
             ..
-        } if order_route(*func, inputs.len(), params, *per_item, *window, order, into)
-            .is_some() =>
+        } if !(*per_item && *ties)
+            && order_route(*func, inputs.len(), params, *per_item, *window, order, into)
+                .is_some() =>
         {
             true
         }
@@ -1425,11 +1428,12 @@ pub(crate) fn build_derived<'s>(
             built.push((*mid, coll));
             continue;
         }
+        // One value a cell. A plan can give several (RANK of a `[…]` list
+        // that leaves a category out): the greatest, so that what is shown,
+        // what reads it, and a fresh evaluation agree. Values come sorted.
         let reduced = coll.reduce(|_k, inp, out| {
-            for (val, mult) in inp {
-                if *mult > 0 {
-                    out.push(((*val).clone(), 1isize));
-                }
+            if let Some((val, _)) = inp.iter().rev().find(|(_, mult)| *mult > 0) {
+                out.push(((*val).clone(), 1isize));
             }
         });
         derived.insert(*mid, reduced.clone());
@@ -3240,6 +3244,75 @@ mod tests {
             e.set(MeasureId(id), crate::encode_coord(&c), v).unwrap();
             assert_eq!(by_month(&m, &e, 201), by_month(&m, &e, 202));
             (203..=206).for_each(|id| drop(by_month(&m, &e, id)));
+        }
+    }
+
+    /// Categories 1, 2, …, each with a name and a number of items; category
+    /// c's have the ids from 100 c.
+    fn roles_of(cats: &[(&str, u32)]) -> Model {
+        let mut m = Model::new();
+        for (c, (name, n)) in (1..).zip(cats) {
+            m.add_category(CategoryId(c), *name);
+            for i in 0..*n {
+                m.add_item(ItemId(100 * c + i), CategoryId(c), format!("{name}{i}"));
+            }
+        }
+        m
+    }
+
+    /// A per-item function over a `[…]` list that leaves a category out has
+    /// several values a cell. New formulas may not (see the parser); a stored
+    /// one shows the greatest, the same after an edit as in a fresh build, and
+    /// what reads it sees that value once.
+    #[test]
+    fn a_cell_with_several_values_shows_one() {
+        let (t, p, r) = (CategoryId(1), CategoryId(2), CategoryId(3));
+        let mut m = roles_of(&[("T", 2), ("P", 1), ("R", 2)]);
+        m.add_measure(Measure {
+            id: MeasureId(100),
+            name: Name("Q".into()),
+            value_type: ValueType::Number,
+            categories: vec![t, p, r],
+            kind: MeasureKind::Input,
+            description: None,
+            format: None,
+        });
+        let at = |i: u32, j: u32| {
+            Coordinate::from_pairs([(t, ItemId(100 + i)), (p, ItemId(200)), (r, ItemId(300 + j))])
+        };
+        for (i, j, v) in [(0, 0, 5.0), (0, 1, 1.0), (1, 0, 4.0), (1, 1, 2.0)] {
+            m.set_input(MeasureId(100), at(i, j), Value::Number(v));
+        }
+        for (id, cats, text) in [
+            (200, vec![t, p], "RANK(Q[P] OVER T)"),
+            (201, vec![t, p], "PERCENTRANK(Q[P] OVER T, 3)"),
+        ] {
+            assert!(improv_core_model::parse_expr(&m, text).is_err(), "{text}");
+            let f = improv_core_model::parse_stored_expr(&m, text).unwrap();
+            m.add_measure(Measure {
+                id: MeasureId(id),
+                name: Name(format!("F{id}")),
+                value_type: ValueType::Number,
+                categories: cats,
+                kind: MeasureKind::Derived(f),
+                description: None,
+                format: None,
+            });
+        }
+        define(&mut m, 202, vec![p], "Total = SUM(F200 OVER T)");
+        let ids: Vec<MeasureId> = (200..=202).map(MeasureId).collect();
+        let (mut live, _) = crate::session::Engine::new(&m, &ids).unwrap();
+        // Ranks of 5, 1, 4, 2 are 1, 4, 2, 3: the greatest per item, 4 and 3.
+        let total = |m: &Model| evaluate(m, &ids).unwrap()[&ids[2]][&key(&[(2, 200)])].as_num();
+        assert_eq!(total(&m), Some(7.0));
+        for (i, j, v) in [(0, 1, 3.0), (1, 1, 9.0), (0, 0, 0.0), (0, 1, 3.0)] {
+            m.set_input(MeasureId(100), at(i, j), Value::Number(v));
+            let k = crate::encode_coord(&at(i, j));
+            let snap = live.set(MeasureId(100), k, v).unwrap();
+            let fresh = evaluate(&m, &ids).unwrap();
+            for id in &ids {
+                assert_eq!(*snap[id], fresh[id], "{id:?} after ({i}, {j}) = {v}");
+            }
         }
     }
 

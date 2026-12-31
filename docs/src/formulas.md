@@ -142,8 +142,9 @@ An error is a value, shown as the spreadsheets show it:
 
 An operator or function given an error returns that error (the left operand,
 or the first argument, first). An aggregation over a category containing an
-error returns the error (the first in item order if there are several). `ISERROR`, `ISERR`, `ISNA` and `ERROR.TYPE` inspect errors, and
-`IFERROR`, `IFNA` and `CLEARERROR` replace them.
+error returns the error (the first in item order if there are several).
+`ISERROR`, `ISERR`, `ISNA` and `ERROR.TYPE` inspect errors, and `IFERROR`,
+`IFNA` and `CLEARERROR` replace them.
 
 A missing cell is not an error: where an input has no cell, the result has
 no cell either (an aggregation skips it).
@@ -219,6 +220,9 @@ so `SUM(Quantity[Product] OVER Time)` is a per-Product total. Outside one,
 the list must name every category of the measure (`Quantity[Time, Product]`):
 `Quantity[Product]` alone is refused, because nothing would collapse Time
 (see [Dimension projection](#dimension-projection-by--over--except) below).
+The functions that work item by item (`RANK` and the other per-item
+reductions, `SCAN`, `REDUCE`) collapse only their `OVER` category, so for them
+the list and `OVER` together must name every category too.
 
 ### Aggregations
 

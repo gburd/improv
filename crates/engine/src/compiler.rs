@@ -458,6 +458,7 @@ fn compile_fold(ctx: &CompileContext, last: bool, args: &[Expr]) -> Result<PlanN
             per_item: false,
             into: Vec::new(),
             flat: false,
+            ties: false,
         },
         ty: TypeInfo {
             value_type: ty.value_type,
@@ -1252,6 +1253,16 @@ fn first_full_dim(ctx: &CompileContext, t: &TypedExpr) -> Dim {
     t.ty.dim.union(&Dim::of(aggregation_over(ctx, t)))
 }
 
+/// Whether a reduced reference's `[…]` list leaves out a category of its
+/// measure.
+fn leaves_out(ctx: &CompileContext, t: &TypedExpr) -> bool {
+    let TypedExprKind::Ref(m, _) = &t.kind else {
+        return false;
+    };
+    let own = ctx.measures.get(m).map_or(0, |m| m.categories.len());
+    first_full_dim(ctx, t).categories.len() < own
+}
+
 /// A window bound literal (see `functions::WINDOW`).
 fn bound(e: &Expr) -> Result<Bound> {
     use improv_core_model::Value;
@@ -1788,6 +1799,7 @@ fn build_plan_here(ctx: &CompileContext, typed: &TypedExpr) -> Result<PlanNode> 
                 per_item,
                 into: into.iter().map(|k| (*k, ctx.items_of(*k))).collect(),
                 flat: false,
+                ties: inputs.iter().any(|i| leaves_out(ctx, i)),
             }
         }
         TypedExprKind::Items(c, vals) => PlanNodeKind::Items(*c, vals.clone()),

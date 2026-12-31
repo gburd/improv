@@ -1324,6 +1324,9 @@ impl<'a> Parser<'a> {
             } else {
                 s.over = clause.cats.clone();
             }
+            if def.kind == functions::Kind::PerItem {
+                self.keeps_categories(def.name, *id, &s)?;
+            }
             *a = Expr::Ref(*id, s);
         }
         if let Some(p) = clause.pred {
@@ -1339,6 +1342,35 @@ impl<'a> Parser<'a> {
             ));
         }
         Ok(Expr::Call(def.id, args))
+    }
+
+    /// Refuse a `[…]` list that leaves a category out of what `f` reads item by
+    /// item: it has nothing to collapse one with, so each result would have
+    /// several values. A stored formula still loads (the engine then keeps
+    /// the greatest).
+    fn keeps_categories(
+        &self,
+        f: &str,
+        id: MeasureId,
+        s: &DimensionSpec,
+    ) -> Result<(), ParseError> {
+        let Some(m) = self.model.measures.get(&id).filter(|_| !self.stored) else {
+            return Ok(());
+        };
+        let left_out = |c: &&CategoryId| !(s.by.contains(c) || s.over.contains(c));
+        let left_out = m
+            .categories
+            .iter()
+            .find(left_out)
+            .filter(|_| !s.by.is_empty());
+        let Some(c) = left_out.and_then(|c| self.model.categories.get(c)) else {
+            return Ok(());
+        };
+        let (m, c) = (&m.name.0, &c.name.0);
+        Err(self.err(format!(
+            "{f} works item by item, so it cannot collapse {c}, which {m}[…] leaves out: \
+             define SUM({m} OVER {c}) (or AVERAGE, …) as a measure and use that"
+        )))
     }
 
     /// `name =>` ahead, the start of a named argument: consume it and
@@ -1789,6 +1821,7 @@ impl<'a> Parser<'a> {
         let x = match x {
             Expr::Ref(id, mut spec) => {
                 spec.over = vec![cat];
+                self.keeps_categories(def.name, id, &spec)?;
                 Expr::Ref(id, spec)
             }
             _ => return Err(self.err(format!("{} folds a measure reference", def.name))),
@@ -2253,6 +2286,27 @@ mod tests {
             p("SUM(Quantity OVER ALL EXCEPT Product, Time)"),
             Ok(call(1, vec![over(QUANTITY, vec![])]))
         );
+        // A `[…]` list may leave a category out only where something
+        // collapses it. A formula saved with one still loads.
+        for (text, f) in [
+            ("RANK(Quantity[Time] OVER Time)", "RANK"),
+            (
+                "SCAN(0, Quantity[Time] OVER Time, LAMBDA(a, v, a + v))",
+                "SCAN",
+            ),
+            (
+                "REDUCE(0, Quantity[Time] OVER Time, LAMBDA(a, v, a + v))",
+                "REDUCE",
+            ),
+        ] {
+            let e = parse_expr(&m, text).unwrap_err().message;
+            let why = format!("{f} works item by item, so it cannot collapse Product");
+            assert!(e.starts_with(&why), "{e}");
+            assert!(parse_stored_expr(&m, text).is_ok(), "{text}");
+        }
+        assert!(p("RANK(Quantity[Time, Product] OVER Time)").is_ok());
+        assert!(p("RANK(Quantity[Product] OVER Time)").is_ok());
+        assert!(p("SUM(Quantity[Time] OVER Time)").is_ok());
         // WHERE and windows become trailing markers.
         let w = p("SUM(Quantity OVER Time WHERE Quantity > 1)").unwrap();
         assert!(
