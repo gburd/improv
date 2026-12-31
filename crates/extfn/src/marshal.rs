@@ -113,10 +113,9 @@ fn err_message(k: &ValueErrorKind) -> String {
 /// A short, non-panicking preview of a JSON value for error messages.
 fn short(j: &J) -> String {
     let s = j.to_string();
-    if s.len() > 60 {
-        format!("{}…", &s[..60])
-    } else {
-        s
+    match s.char_indices().nth(60) {
+        Some((end, _)) => format!("{}…", &s[..end]),
+        None => s,
     }
 }
 
@@ -232,5 +231,9 @@ mod tests {
         let msg = json_to_value(&long, ValueType::Number).unwrap_err();
         assert!(msg.ends_with('…'), "{msg}");
         assert!(msg.len() < 100, "{msg}");
+        // Cut between characters: byte 60 is inside the first `é`.
+        let accents = json!("x".repeat(58) + "ééé");
+        let msg = json_to_value(&accents, ValueType::Number).unwrap_err();
+        assert!(msg.ends_with("xé…"), "{msg}");
     }
 }

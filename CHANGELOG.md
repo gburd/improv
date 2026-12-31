@@ -117,6 +117,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **Functions in a Python external function work.** A function defined in the
   body could not call itself or use the body's imports, its other names or
   `args` (`NameError: name 'f' is not defined`).
+- **An external function's result of the wrong type is always an error, never
+  a crash**: the message cut the value inside a character, which stopped the
+  CLI, and in improv-server lost every refresh due at that tick.
 
 ### Security
 - **Dependency updates** for the advisories published since 0.15.0:
