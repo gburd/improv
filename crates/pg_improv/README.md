@@ -778,8 +778,9 @@ them once no database's extension uses them).
   `EXECUTE` on the functions Cedar filters (`categories`, `items`,
   `measures`, `cells`, `set_cells`, `define`, `drop_measure`,
   `explain_access`, `policies`) and on the ones the result tables'
-  row-level security calls (`cell_rule`, `cell_name`, `row_visible`,
-  `cell_visible`, `unrestricted`, `may_act_as`), and `SELECT` on `improv.model` and
+  row-level security calls (`cell_rule`, `row_visible`, `cell_visible`,
+  `unrestricted`, `may_act_as`, and `cell_name`, which returns NULL and is
+  there for policies made before 0.15.1), and `SELECT` on `improv.model` and
   `improv.models`, so model names and owners are public to it (a model
   it may not open says "its access policies do not let you open it").
   Nothing else: the catalog tables, `recalc`, `what_if`, `bind_*`,
@@ -1005,7 +1006,7 @@ the filtered functions below refuse everyone but the owner's side.
 
 | Path | What it sees or does |
 | --- | --- |
-| `SELECT` on a result table (`improv_plan.revenue`) | The rows it may read, still behind the table's grants: a row-level security policy (`improv_access`, through `improv.cell_rule`, `improv.cell_name` and `improv.row_visible`) shows a cell when `ReadMeasure`, `ReadItem` on each of its items, and `ReadCell` allow it, and its item names are the model's. The owner adds and drops the policy with `set_policies`; a result table made later gets it at once. |
+| `SELECT` on a result table (`improv_plan.revenue`) | The rows it may read, still behind the table's grants: a row-level security policy (`improv_access`, through `improv.cell_rule` and `improv.row_visible`) shows a cell when `ReadMeasure`, `ReadItem` on each of its items, and `ReadCell` allow it, and its item names are the model's. The owner adds and drops the policy with `set_policies`; a result table made later gets it at once. |
 | `improv.categories`, `items`, `measures`, `cells` | What it may read; a hidden measure or item is absent, and asking for one answers exactly as for one that does not exist. |
 | The catalog (`improv.measure`, `binding`, `view`, `lambda`, `category`, `sync_state`; `item` and `cell` as before) | Nothing: the model is read through the functions. |
 | `improv.set_cells` | Edits input cells `EditCell` allows (each must be readable too), as the owner. A Postgres error in this or the next row (a constraint, a trigger) reaches the role as its kind and SQLSTATE alone, since its text can quote the whole row; the server log has the rest. |
@@ -1022,19 +1023,20 @@ value, or not at all (forbid its measure or cells). A role needs
 (`improv.cell_rule`, which Postgres runs as an InitPlan): the owner's side
 reads every row, and a role that may read nothing of the measure (or whose
 stored policies cannot be used) none, each for two integer compares a row.
-When the role may read every item, or all but one or two of a category's,
-and the model's result rows are vouched for (`improv.stale`: no item
-renamed or deleted, and no result row written but by a recompute of every
-measure, since the last `recalc` or the worker's last rebuild), the qual
-shows every row, or compares each row's names with the hidden ones.
-Otherwise `improv.row_visible` checks each row against a decision table
-it builds at the query's first row, about 100 ns a row. Over a 1M-row
-result table (1000 x 1000 items, `docs/reviews/bench/rls_1m.sh`, PG 17,
+When the role may read every item, and the model's result rows are vouched
+for (`improv.stale`: no item renamed or deleted, and no result row written
+but by a recompute of every measure, since the last `recalc` or the
+worker's last rebuild), the qual shows every row. Otherwise, so always
+when an item is hidden from the role, `improv.row_visible` checks each row
+against a decision table it builds at the query's first row, about 100 ns
+a row. Over a 1M-row result table (1000 x 1000 items, `docs/reviews/bench/rls_1m.sh`, PG 17,
 release build), `SELECT count(*), sum(value)` takes 64 ms as the owner;
-as a role allowed everything, 88 ms; with one hidden item, 115 ms; and
-checked row by row (after an item rename, before the next `recalc`),
-about 160 ms. About 10 ms of each is the first statement's Cedar session
-in a new connection. A cursor keeps the decision of its first execution.
+as a role allowed everything, 88 ms; and checked row by row (with a hidden
+item, or after an item rename and before the next `recalc`), about 160 ms.
+(Before 0.15.1 one or two hidden items took 115 ms: the qual compared each
+row with their names, which the role could then ask for itself.) About
+10 ms of each is the first statement's Cedar session in a new connection.
+A cursor keeps the decision of its first execution.
 
 **Freshness.** A backend keeps one Cedar session per model and role, built
 from the policy version, the model's version and its newest item, the

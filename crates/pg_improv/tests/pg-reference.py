@@ -35,8 +35,8 @@ PORT = os.environ.get("PGI_PORT", "55472")
 # Functions the extension installs for its own use: triggers, the language
 # handler, and helpers its policies and loads call.
 INTERNAL = {
-    "cell_name": "Row-level security on a result table, under `cell_rule` 2: the `slot`th name of dimension `dim` the caller may not read (NULL past the last).",
-    "cell_rule": "Row-level security on a result table of a model with access policies, once per statement (an InitPlan): 0 shows every row, 1 none (the stored policies cannot be used, or nothing of the measure is readable), 2 compares each row's names with `cell_name`'s (only while `improv.stale` vouches that every result row names the model's items), 3 checks each row with `row_visible`.",
+    "cell_name": "Always NULL. Before 0.15.1 the result tables' row-level security asked it for the names hidden from the caller, who could ask too; policies made then, and dumps that hold them, still call it.",
+    "cell_rule": "Row-level security on a result table of a model with access policies, once per statement (an InitPlan): 0 shows every row, 1 none (the stored policies cannot be used, or nothing of the measure is readable), 3 checks each row with `row_visible`. A role that some item is hidden from always gets 1 or 3; one that may read everything gets 0 while `improv.stale` vouches that every result row names the model's items, else 3.",
     "cell_visible": "Whether the caller may read the cell of `measure` at `dims` (item names in the measure's category order), as the result tables' row-level security decides it: true without policies and for the owner's side; false for a hidden cell, a name the model lacks, and every cell when the stored policies cannot be used. The check of a result table without dimensions.",
     "check_owner": "Trigger on `improv.model`: only a role that may act as both the current and the new owner may set or change a model's owner.",
     "item_changed": "Statement trigger on `improv.item`: an item renamed or deleted marks its model's result rows stale (`improv.stale`), so the result tables' qual checks them row by row until a recalc.",

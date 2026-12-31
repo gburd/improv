@@ -407,7 +407,7 @@ lead accepted as measured. `cargo test --release -p improv_policy --
 | Parsing and validating 100 policies | 4.5 ms |
 | A filtered read of a 1M-cell measure through a session (1,000 x 1,000 items, 100 policies, one row hidden; `perf_filtered_read`) | 326 ms (326 ns a cell; the bare pass: 2 ms) |
 | pg_improv, PG 17: `SELECT count(*), sum(value)` of a 1M-row result table as a restricted role (row-level security), against the owner (none); stage 3 as first built | 955 ms against 78 ms (12×) |
-| The same, with the per-statement qual (`docs/reviews/bench/rls_1m.sh`, the mixed case below) | 167 ms against 63 ms (2.7×); 126 ms (2.0×) once a recalc vouches for the rows; a uniform allow 88 ms (1.4×) |
+| The same, with the per-statement qual (`docs/reviews/bench/rls_1m.sh`, the mixed case below) | 167 ms against 63 ms (2.7×); a uniform allow 88 ms (1.4×) once a recalc vouches for the rows (0.13 to 0.15.0 also read the mixed case in 126 ms then, see rule 2 below) |
 | pg_improv: `improv.cells` of that measure, restricted against the owner | 3.6 s against 3.3 s |
 
 **Where the time goes.** A raw `authorize` builds the whole request: the
@@ -486,6 +486,20 @@ arrays. Two findings changed it:
   per row; a 64-name list costs about 700 ns a row, more than
   `row_visible`. A list pays only for one or two names a category.
 
+**Rule 2 is gone since 0.15.1, because it told the hidden names.** A
+policy qual runs with the rights of the role that reads, so whatever it
+calls, that role can call: `SELECT improv.cell_name(m, w, 0, 0)` returned
+the very name the policy hides. Comparing each row with a hidden name needs
+the name, or something to test a guess against, on the reader's side, so no
+form of rule 2 keeps "hidden is absent". `cell_rule` no longer answers 2: a
+role with a hidden item gets rule 3, where a hidden name and a missing one
+answer alike, and `cell_name` returns NULL (policies made before, and dumps
+that hold them, still call it). The cost is the difference between the two
+restricted columns of the last table below: 158 ms instead of 115 ms for
+one hidden item, 167 ms instead of 126 ms for the mixed case. Rule 0, and
+the proof it rests on, are as described here. The rest of this section is
+the design as it was in 0.13 to 0.15.0.
+
 **Rule 2, with proof the rows are fresh.** A uniform allow (rule 0) and
 one or two hidden names a category (rule 2: the qual compares the row's
 names with `(SELECT improv.cell_name(m, w, dim, slot))` InitPlans, `IS
@@ -539,8 +553,9 @@ About 10 ms of each restricted number is the first statement's Cedar
 session in a new connection (warm, uniform clean reads in about 70 ms
 against the owner's 57 ms). Rule 2 costs about 15 ns per comparison a
 row: 2 slots a dimension, 4 for this table. The 1.5× target is met for a
-uniform allow; with hidden names rule 2 gives 1.8× (2.0× in the mixed
-case, whose 99 named items make the session's first build slower).
+uniform allow; with hidden names rule 2 gave 1.8× (2.0× in the mixed
+case, whose 99 named items make the session's first build slower), and
+since 0.15.1 the "stale" column holds for them, clean or not.
 
 **Not done, on purpose.** Result tables stay keyed by item names (the SQL
 users read). The session still checks each request against the schema
@@ -548,7 +563,7 @@ users read). The session still checks each request against the schema
 not the per-row path, and skipping it would weaken fail-closed for no
 gain here. `unvalidated_policies_hide_every_row_for_every_rule` checks
 that stored policies naming an undeclared attribute deny every row
-through the qual, from every rule the valid ones gave (0, 1, 2 and 3).
+through the qual, from every rule the valid ones gave (0, 1 and 3).
 
 **Caching.** A session is one (policy version, model structure version,
 principal, channel). It caches decisions:
@@ -680,8 +695,8 @@ Each stage lands green on its own (fmt, clippy, tests, docs, CHANGELOG).
   `cells` instead. Without policies they read as in 0.12.
 - **Result tables.** `set_policies` adds a policy `improv_access` (`FOR
   SELECT`, the per-statement qual of "Performance (measured)":
-  `improv.cell_rule` once a statement, `improv.cell_name` lists or
-  `improv.row_visible` a row) and a trigger `improv_stale` to each
+  `improv.cell_rule` once a statement, `improv.row_visible` a row; before
+  0.15.1 also `improv.cell_name` lists) and a trigger `improv_stale` to each
   result table, as its owner, and turns row-level security on; clearing
   drops the policy (the trigger stays, so writes stay tracked). A result table made later gets it when it is
   created. The owner owns the tables, so its reads skip the qual.

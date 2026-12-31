@@ -709,6 +709,21 @@ this project follows [Semantic Versioning](https://semver.org/).
   `/dev` or `/`; only `/tmp` and `/dev/shm` can be written now, up to 64 MiB
   each. That size needs bubblewrap 0.7: an older one (RHEL 9 has 0.6.3) still
   runs functions, without it.
+- **pg_improv: a role can no longer ask for the names hidden from it.**
+  `improv.cell_name`, which the result tables' row-level security called,
+  returned the names of items that access policies hide, to the very role
+  they are hidden from. It now returns NULL, and nothing else the row-level
+  security calls tells a hidden name from one that does not exist. The new
+  library alone closes this, also for policies set before the update and for
+  restored dumps. **The cost: a role with one or two hidden items in a
+  category reads result tables more slowly,** because each row is now
+  checked by a function, as it already was with three or more. For a table
+  of 1 million rows the design note measured 115 ms before and 158 ms for
+  the per-row check with one hidden item (64 ms for the owner), and 126 ms
+  and 167 ms with 99 items named in policies (PostgreSQL 17,
+  `docs/reviews/2026-11-02-cedar-policies.md`; not measured again for this
+  release). Reads by the owner, and by a role nothing is hidden from, are as
+  fast as before.
 - **pg_improv: a policy change reaches open clients.** `improv.set_policies`
   now moves the model's version, as it does for models in a file or in
   DuckDB, so a client that has the model open is notified and reloads. A

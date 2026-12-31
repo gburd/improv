@@ -97,7 +97,7 @@ t0=$SECONDS
 package "$here" "$W/new"
 echo "built $to for PG $PGV in $((SECONDS - t0)) s"
 
-q() { "$PG_BIN/psql" -h "$W" -p "$P" -U improv -d t -qAtX -v ON_ERROR_STOP=1 -c "$1"; }
+q() { "$PG_BIN/psql" -h "$W" -p "$P" -U improv -d "${DB:-t}" -qAtX -v ON_ERROR_STOP=1 -c "$1"; }
 fail() { echo "FAIL ($from, PG $PGV): $*"; tail -15 "$W/log"; exit 1; }
 eq() { [ "$1" = "$2" ] || fail "$3: got '$1', want '$2'"; }
 REV="SELECT value FROM improv_plan.revenue WHERE time='Q1' AND product='Widget'"
@@ -120,6 +120,10 @@ model() { # name, relation
 		q "SELECT improv.$s" >/dev/null
 	done
 }
+# In database p (0.13.0's access policies), as role $1.
+as() { "$PG_BIN/psql" -h "$W" -p "$P" -U "$1" -d "$DB" -qAtX -v ON_ERROR_STOP=1 -c "$2"; }
+IDS="1, 2" # the one model p, and its measure Twice
+TOLD="SELECT string_agg(DISTINCT improv.cell_name($IDS, d, s), ',') FROM generate_series(0, 2) d, generate_series(0, 3) s"
 results=()
 
 for from in "$@"; do
@@ -193,10 +197,38 @@ for from in "$@"; do
 		for t in revenue total; do q "ALTER TABLE improv_plan.$t OWNER TO alice"; done
 	fi
 
+	# From 0.13.0: access policies set under the old release, in a database of
+	# their own (manual mode: the worker serves t). Their row-level security
+	# policy asked improv.cell_name for the hidden item's name, and so could
+	# the role it is hidden from.
+	old_policies=
+	if ! older "$fv" 0.13.0; then
+		old_policies=1
+		"$PG_BIN/createdb" -h "$W" -p "$P" -U improv p
+		DB=p q "CREATE EXTENSION pg_improv"
+		DB=p q "CREATE TABLE shows (quarter text, product text, price float8, qty float8, PRIMARY KEY (quarter, product))"
+		DB=p q "INSERT INTO shows VALUES ('Q1','Widget',10,100), ('Q1','Falcon',50,2)"
+		DB=p q "SELECT improv.create_model('p')" >/dev/null
+		DB=p q "SELECT improv.set_sync_mode('p','manual')"
+		for s in "bind_category('p','Time','shows','quarter')" "bind_category('p','Product','shows','product')" \
+			"bind_measure('p','Price','shows','price')" "define('p','Twice = Price * 2')" "recalc('p')"; do
+			DB=p q "SELECT improv.$s" >/dev/null
+		done
+		q "CREATE ROLE ros LOGIN; CREATE ROLE uma LOGIN; GRANT improv_reader TO ros, uma"
+		DB=p q "GRANT USAGE ON SCHEMA improv_p TO ros, uma; GRANT SELECT ON improv_p.twice TO ros, uma"
+		falcon=$(DB=p q "SELECT id FROM improv.item WHERE name = 'Falcon'")
+		DB=p q "SELECT improv.set_policies('p', 'permit (principal, action in Improv::Action::\"Read\", resource); forbid (principal == Improv::User::\"ros\", action == Improv::Action::\"ReadItem\", resource == Improv::Item::\"$falcon\");')" >/dev/null
+		DB=p q "SELECT improv.recalc('p')" >/dev/null
+		eq "$(DB=p as ros "$TOLD")" Falcon "$fv tells the role the hidden name (what the update must stop)"
+		"$PG_BIN/pg_dump" -h "$W" -p "$P" -U improv -Fc p >"$W/p.dump"
+	fi
+
 	# The new release over the old: SQL scripts side by side, the new .so.
 	"$PG_BIN/pg_ctl" -D "$W/data" -w stop -m fast >/dev/null
 	add "$W/new"
 	"$PG_BIN/pg_ctl" -D "$W/data" -l "$W/log" -w start >/dev/null 3>&-
+	# The new library alone, before ALTER EXTENSION UPDATE, keeps the name.
+	[ -z "$old_policies" ] || eq "$(DB=p as ros "$TOLD")" "" "the new library names nothing hidden"
 	# A write the old worker may not have applied yet: the update must not lose it.
 	q "UPDATE sales SET qty = 250 WHERE quarter='Q1' AND product='Widget'"
 	path=$(q "SELECT path FROM pg_extension_update_paths('pg_improv') WHERE source = '$fv' AND target = '$to'")
@@ -226,6 +258,27 @@ for from in "$@"; do
 	q "ALTER EXTENSION pg_improv UPDATE"
 	wait "$poll_pid" || fail "the poll beside the update failed: $(cat "$W/poll.out")"
 	eq "$(q "SELECT extversion FROM pg_extension WHERE extname = 'pg_improv'")" "$to" "updated version"
+	# 0.15.1: the policies the old release made, in place and restored from its
+	# dump: the same rows, no name, and a hidden name answers as a missing one.
+	if [ -n "$old_policies" ]; then
+		DB=p q "ALTER EXTENSION pg_improv UPDATE"
+		"$PG_BIN/createdb" -h "$W" -p "$P" -U improv pr
+		"$PG_BIN/pg_restore" -h "$W" -p "$P" -U improv -d pr --exit-on-error "$W/p.dump" 2>"$W/pr.err" || fail "restoring $fv's dump: $(cat "$W/pr.err")"
+		for db in p pr; do
+			eq "$(DB=$db q "SELECT extversion FROM pg_extension WHERE extname = 'pg_improv'")" "$to" "$db: the version"
+			eq "$(DB=$db q "SELECT pg_get_expr(polqual, polrelid) LIKE '%cell_name%' FROM pg_policy WHERE polname = 'improv_access'")" t \
+				"$db: the policy is $fv's own"
+			for state in "as it came" recomputed; do
+				[ "$state" = "as it came" ] || DB=$db q "SELECT improv.recalc('p')" >/dev/null
+				eq "$(DB=$db as ros "$TOLD")" "" "$db, $state: no function names the hidden item"
+				eq "$(DB=$db as ros "SELECT string_agg(product, ',') FROM improv_p.twice")" Widget "$db, $state: ros reads what she may"
+				eq "$(DB=$db as uma "SELECT string_agg(product, ',' ORDER BY product) FROM improv_p.twice")" Falcon,Widget "$db, $state: uma reads all"
+				eq "$(DB=$db as ros "SELECT string_agg(improv.row_visible($IDS, 'Q1'::text, n)::text, ',' ORDER BY o) FROM unnest(ARRAY['Widget', 'Falcon', 'Nope']) WITH ORDINALITY u(n, o)")" \
+					true,false,false "$db, $state: a hidden name answers as a missing one"
+			done
+			eq "$(DB=$db as uma "SELECT improv.cell_rule($IDS)")" 0 "$db: a role nothing is hidden from is decided once"
+		done
+	fi
 	# 0.12.0: a measure's number format (H1-22), General (NULL) for every measure.
 	eq "$(q "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'improv.measure'::regclass AND attname = 'format'")" \
 		jsonb "the format column after the update"

@@ -29,10 +29,12 @@
 #      nothing more; it reaches only what Cedar allows; a role with only
 #      SELECT on a result table reads it too; the qual decides once per
 #      statement (InitPlans), and checks rows only when it must
-#  12. the fast path (rule 2: hidden names compared in the qual): only when
-#      a full recompute vouched for the result rows; a rename, a delete, a
-#      hand-written row, and a rename committed during a recalc in another
-#      session each send the qual back to the per-row check
+#  12. the fast path (rule 0: every row at once, for a role nothing is
+#      hidden from): only when a full recompute vouched for the result rows;
+#      a rename, a hand-written row, and a rename committed during a recalc
+#      in another session each send the qual back to the per-row check. A
+#      role with a hidden item always gets that check, and nothing the qual
+#      calls tells it the item's name, or that such a name exists
 # Usage: tests/policies.sh
 set -euo pipefail
 PG_BIN=${PG_BIN:-/usr/lib/postgresql/17/bin}
@@ -396,9 +398,9 @@ eq "$(U=rea q "SELECT improv.cell_rule($MID, $(idof measure Revenue))")" 3 "rea,
 eq "$(U=ed q "SELECT improv.cell_rule($MID, $PRICE)")" 1 "ed, with Price forbidden, reads no row of it: decided once"
 eq "$(U=alice q "SELECT improv.cell_rule($MID, $PRICE)")" 0 "the owner: every row"
 # How often a read calls the per-row check (this transaction's count).
+ROW_VISIBLE=$(q "SELECT 'improv.row_visible(bigint, bigint, \"any\")'::regprocedure::oid") # by oid: sel may not name it
 calls() { # role -> row_visible calls of one read of revenue
-	U=$1 q "SELECT count(*) FROM improv_m.revenue;
-	  SELECT coalesce(pg_stat_get_xact_function_calls('improv.row_visible(bigint, bigint, \"any\")'::regprocedure), 0)" | tail -1
+	U=$1 q "SELECT count(*) FROM improv_m.revenue; SELECT coalesce(pg_stat_get_xact_function_calls($ROW_VISIBLE), 0)" | tail -1
 }
 eq "$(calls nob)" 0 "nob (no policy) reads no row, and no row is checked"
 eq "$(calls rea)" 6 "rea's rows are checked one by one"
@@ -411,30 +413,54 @@ U=alice q "SELECT improv.set_sync_mode('m','manual')" >/dev/null
 U=alice q "SELECT improv.set_policies('m', \$\$$POL\$\$)" >/dev/null
 REVENUE=$(idof measure Revenue)
 rule() { U=$1 q "SELECT improv.cell_rule($MID, $REVENUE)"; }
+# sel has no USAGE on schema improv: the rule it gets, from its read's plan
+# (rule 0 calls no function a row).
+rule_sel() {
+	local n
+	n=$(calls sel) || return 1
+	case $n in 0) echo 0 ;; [1-9]*) echo 3 ;; *) echo "calls: '$n'" ;; esac
+}
 U=alice q "SELECT improv.recalc('m')" >/dev/null
-eq "$(rule ann)" 2 "after a recalc, ann's one hidden item is compared in the qual"
-eq "$(calls ann)" 0 "and no row is checked by a function"
+eq "$(rule ann)" 3 "ann, with one hidden item, is checked per row, after a recalc too"
+eq "$(calls ann)" 6 "row by row"
+eq "$(U=ann q "SELECT count(improv.cell_name($MID, m, d, s)) FROM generate_series(1, 9) m, generate_series(0, 2) d, generate_series(0, 3) s")" 0 \
+	"improv.cell_name names nothing to ann"
+for f in "row_visible($MID, $REVENUE, 'Q1'::text, '%s'::text)" "cell_visible($MID, $REVENUE, ARRAY['Q1', '%s'])"; do
+	# shellcheck disable=SC2059
+	eq "$(for n in Widget Falcon Nope; do U=ann q "SELECT improv.$(printf "$f" $n)"; done | tr '\n' ' ')" "t f f " "${f%%(*}: a hidden name answers as a missing one"
+done
+# sel may read everything: on rows a recalc vouched for, one decision for the scan.
+U=alice q "SELECT improv.set_policies('m', \$\$$POL
+@id(\"sel\") permit (principal == Improv::User::\"sel\", action in Improv::Action::\"Read\", resource);\$\$)" >/dev/null
+U=alice q "SELECT improv.recalc('m')" >/dev/null
+eq "$(U=sel q "SELECT count(*) FROM improv_m.revenue")" 6 "sel reads every row"
+PLAN=$(U=sel q "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) SELECT count(*) FROM improv_m.revenue")
+echo "$PLAN" | sed 's/^/   /'
+has "$PLAN" "InitPlan" "sel's plan decides once"
+lacks "$PLAN" "Rows Removed" "sel's plan removes no row"
+eq "$(q "SELECT improv.cell_rule($MID, $REVENUE)")" 0 "the owner's side"
 eq "$(U=ann q "$ROWS")" "Q1/Gadget=$(q "SELECT 20 * qty FROM sales WHERE quarter = 'Q1' AND product = 'Gadget'") Q1/Widget=$(q "SELECT 10 * qty FROM sales WHERE quarter = 'Q1' AND product = 'Widget'") Q2/Gadget=1200 Q2/Widget=2000" \
-	"ann's rows through the fast path"
+	"ann's rows"
 lacks "$(U=ann q "EXPLAIN (COSTS OFF) SELECT count(*) FROM improv_m.revenue")" cell_visible "the fast path's plan"
 # A rename of Falcon: its rows keep the old name, which the model lacks.
 U=alice q "UPDATE improv.item SET name = 'Hawk' WHERE id = $FALCON"
-eq "$(rule ann)" 3 "a rename sends the qual back to the per-row check"
+eq "$(rule_sel)" 3 "a rename sends sel back to the per-row check"
+eq "$(U=sel q "SELECT count(*) FROM improv_m.revenue WHERE product IN ('Falcon', 'Hawk')")" 0 "a name the model lacks, for sel too"
 eq "$(U=ann q "SELECT count(*) FROM improv_m.revenue WHERE product IN ('Falcon', 'Hawk')")" 0 "Falcon's stale rows stay hidden"
 # The source renamed too, and recomputed: Hawk is Falcon, hidden by id.
 q "UPDATE sales SET product = 'Hawk' WHERE product = 'Falcon'"
 U=alice q "SELECT improv.recalc('m')" >/dev/null
-eq "$(rule ann)" 2 "a recalc vouches for the rows again"
+eq "$(rule_sel)" 0 "a recalc vouches for the rows again"
 eq "$(U=ann q "SELECT count(*) FROM improv_m.revenue WHERE product IN ('Falcon', 'Hawk')")" 0 "Hawk is Falcon: hidden by id"
 U=alice q "UPDATE improv.item SET name = 'Falcon' WHERE id = $FALCON"
 q "UPDATE sales SET product = 'Falcon' WHERE product = 'Hawk'"
 U=alice q "SELECT improv.recalc('m')" >/dev/null
 q "INSERT INTO improv_m.revenue VALUES ('Q9', 'Nope', 1)"
-eq "$(rule ann)" 3 "a row written by hand"
+eq "$(rule_sel)" 3 "a row written by hand"
 eq "$(U=ann q "SELECT count(*) FROM improv_m.revenue WHERE product = 'Nope'")" 0 "a name the model lacks stays hidden"
 q "DELETE FROM improv_m.revenue WHERE product = 'Nope'"
 U=alice q "SELECT improv.recalc('m')" >/dev/null
-eq "$(rule ann)" 2 "clean again"
+eq "$(rule_sel)" 0 "clean again"
 # Two sessions: a rename, uncommitted, while alice recalcs; it commits after.
 # The recalc's compare-and-set waits for it and sees the moved generation.
 mkfifo "$D/in2"
@@ -450,10 +476,10 @@ wait $RECALC || fail "the recalc: $(cat "$D/recalc")"
 exec 4>&-
 wait
 grep -q committed "$D/out2" || fail "the rename: $(cat "$D/out2")"
-eq "$(rule ann)" 3 "a rename committed during a recalc leaves the model stale"
+eq "$(rule_sel)" 3 "a rename committed during a recalc leaves the model stale"
 eq "$(U=ann q "SELECT count(*) FROM improv_m.revenue WHERE product IN ('Falcon', 'Hawk')")" 0 "and its rows hidden"
 U=alice q "UPDATE improv.item SET name = 'Falcon' WHERE id = $FALCON"
 U=alice q "SELECT improv.recalc('m')" >/dev/null
-eq "$(rule ann)" 2 "the next recalc vouches for the rows"
+eq "$(rule_sel)" 0 "the next recalc vouches for the rows"
 echo "ok: the fast path only on rows a full recompute vouched for"
 echo PASS

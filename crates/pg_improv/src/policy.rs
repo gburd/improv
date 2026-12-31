@@ -348,9 +348,9 @@ struct Restricted {
     /// Per measure, what a row check of its result table looks up, built
     /// at its first row (see [`Rows`]).
     rows: RefCell<HashMap<MeasureId, Rc<Rows>>>,
-    /// Per measure, its hide lists when its rows can be decided per
-    /// category ([`Rows::hide_lists`]).
-    fast: RefCell<HashMap<MeasureId, Option<Rc<HideLists>>>>,
+    /// Per measure, whether every row naming the model's items is shown
+    /// ([`Rows::all_shown`]).
+    all: RefCell<HashMap<MeasureId, bool>>,
     /// (newest item id, item generation) of the catalog this session was
     /// built from, when the build saw exactly that generation's items.
     items: Option<(i64, i64)>,
@@ -378,10 +378,6 @@ impl Hasher for Fnv {
         self.0 = h;
     }
 }
-
-/// Per dimension of a measure, the names of the items a role may not
-/// read (rule 2 of [`cell_rule`]).
-type HideLists = Vec<Vec<String>>;
 
 /// A model's `improv.stale` state: clean, item generation, newest item.
 type StaleRow = (Option<bool>, Option<i64>, Option<i64>);
@@ -497,22 +493,41 @@ impl Rows {
         {
             return true;
         }
-        let Some(reps) = self.representatives() else {
-            return false;
+        self.every_combination(|at| !session.cell_visible(self.measure, at)) == Some(true)
+    }
+
+    /// Whether every row that names the model's items is shown: the measure
+    /// and each item readable, and every combination of decision classes
+    /// shown.  False when it cannot tell (past [`PROVE`] combinations).
+    fn all_shown(&self, r: &Restricted) -> bool {
+        let s = &r.session;
+        let items = |c: &CategoryId| {
+            let c = *c;
+            r.model.items.values().filter(move |i| i.category == c)
         };
+        s.allowed(Action::ViewModel, &Resource::Model)
+            && s.measure_visible(self.measure)
+            && (self.cats.iter()).all(|c| items(c).all(|i| s.item_visible(i.id)))
+            && self.every_combination(|at| s.cell_visible(self.measure, at)) == Some(true)
+    }
+
+    /// Whether `f` holds for one cell of each combination of decision
+    /// classes; `None` past [`PROVE`] of them.
+    fn every_combination(&self, f: impl Fn(&Coordinate) -> bool) -> Option<bool> {
+        let reps = self.representatives()?;
         let mut at = vec![0usize; reps.len()];
         loop {
             let dims = (self.cats.iter().zip(&reps).zip(&at))
                 .map(|((c, r), k)| (*c, r[*k]))
                 .collect();
-            if session.cell_visible(self.measure, &Coordinate { dims }) {
-                return false;
+            if !f(&Coordinate { dims }) {
+                return Some(false);
             }
             // The next combination (odometer order); done after the last.
             let mut k = 0;
             loop {
                 if k == at.len() {
-                    return true;
+                    return Some(true);
                 }
                 at[k] += 1;
                 if at[k] < reps[k].len() {
@@ -522,56 +537,6 @@ impl Rows {
                 k += 1;
             }
         }
-    }
-
-    /// When a row is shown exactly when each of its items is readable (the
-    /// measure readable, and every combination of decision classes, at most
-    /// [`PROVE`], shown iff each class's items are readable): per
-    /// dimension, the names of its items the role may not read, each list
-    /// at most [`SLOTS`] long. `None` otherwise.
-    fn hide_lists(&self, r: &Restricted) -> Option<HideLists> {
-        let s = &r.session;
-        if !s.allowed(Action::ViewModel, &Resource::Model) || !s.measure_visible(self.measure) {
-            return None;
-        }
-        let reps = self.representatives()?;
-        let mut at = vec![0usize; reps.len()];
-        'combos: loop {
-            let items: Vec<ItemId> = reps.iter().zip(&at).map(|(r, k)| r[*k]).collect();
-            let dims = self
-                .cats
-                .iter()
-                .copied()
-                .zip(items.iter().copied())
-                .collect();
-            let each = items.iter().all(|i| s.item_visible(*i));
-            if s.cell_visible(self.measure, &Coordinate { dims }) != each {
-                return None;
-            }
-            for k in 0..at.len() {
-                at[k] += 1;
-                if at[k] < reps[k].len() {
-                    continue 'combos;
-                }
-                at[k] = 0;
-            }
-            break;
-        }
-        let mut lists = Vec::with_capacity(self.dims.len());
-        for (c, map) in self.cats.iter().zip(&self.dims) {
-            let mut hidden: Vec<String> = (r.model.items.values())
-                .filter(|i| i.category == *c && map.contains_key(i.name.0.as_bytes()))
-                .filter(|i| !s.item_visible(i.id))
-                .map(|i| i.name.0.clone())
-                .take(SLOTS + 1)
-                .collect();
-            if hidden.len() > SLOTS {
-                return None;
-            }
-            hidden.sort();
-            lists.push(hidden);
-        }
-        Some(lists)
     }
 
     /// One item of each decision class, per dimension; `None` past
@@ -594,17 +559,9 @@ impl Rows {
 }
 
 impl Restricted {
-    /// Measure `m`'s hide lists ([`Rows::hide_lists`]), kept per session.
-    fn fast(&self, m: MeasureId) -> Option<Rc<HideLists>> {
-        if let Some(f) = self.fast.borrow().get(&m) {
-            return f.clone();
-        }
-        let f = self
-            .rows(m)
-            .and_then(|rows| rows.hide_lists(self))
-            .map(Rc::new);
-        self.fast.borrow_mut().insert(m, f.clone());
-        f
+    /// [`Rows::all_shown`] of measure `m`, kept per session.
+    fn all_shown(&self, m: MeasureId, rows: &Rows) -> bool {
+        *(self.all.borrow_mut().entry(m)).or_insert_with(|| rows.all_shown(self))
     }
 
     /// The row check of measure `m`'s result table; `None` when the model
@@ -963,7 +920,7 @@ fn build(mid: i64, key: &Key, text: &str, groups: &str) -> Res<Access> {
         model,
         names,
         rows: RefCell::default(),
-        fast: RefCell::default(),
+        all: RefCell::default(),
         items: exact.then_some(((key.0).2, (key.0).3)),
     })))
 }
@@ -1088,27 +1045,24 @@ fn cell_visible(model: i64, measure: i64, dims: pgrx::Array<&str>) -> Res<bool> 
 /// session about to prove that no row of a table can be shown.
 const PROVE: u64 = 1024;
 
-/// The most hidden names per dimension the result tables' qual compares a
-/// row with (rule 2); more, and its rows are checked one by one.
-const SLOTS: usize = 2;
-
 /// The result tables' qual, once per statement (an InitPlan): 0 when every
-/// row is shown, 1 when none is, 2 when a row is shown exactly when none
-/// of its items is one of [`cell_name`]'s hidden names, 3 when
-/// [`row_visible`] decides each row. Each answer is exactly what
-/// [`cell_visible`] would say of every row of the table:
+/// row is shown, 1 when none is, 3 when [`row_visible`] decides each row.
+/// Each answer is exactly what [`cell_visible`] would say of every row of
+/// the table:
 ///
-/// - 0: a model without policies, a role that may act as the owner; or
-///   rule 2 with no hidden name.
+/// - 0: a model without policies, a role that may act as the owner; or a
+///   role that may read every cell, when the model's result rows name only
+///   its items: its stale state, read in this statement's snapshot, says no
+///   item was renamed or deleted, and no result row written but by a
+///   rewrite of every table, since the last such rewrite ([`clear_stale`]);
+///   and this session was built from that very catalog. Else a row whose
+///   name the model lacks, which `cell_visible` hides, would be shown.
 /// - 1: policies that cannot be used; `ViewModel` or `ReadMeasure`
 ///   denied; a category of the measure with no item the role may read; or
 ///   every combination of the items' decision classes denied.
-/// - 2: only when the model's result rows name only its items: its stale
-///   state, read in this statement's snapshot, says no item was renamed or
-///   deleted, and no result row written but by a rewrite of every table,
-///   since the last such rewrite ([`clear_stale`]); and this session was
-///   built from that very catalog. Else a row whose name the model lacks,
-///   which `cell_visible` hides, would be shown.
+///
+/// Never 2, which told a policy made before 0.15.1 to compare the rows with
+/// [`cell_name`]'s names.
 #[pg_extern(stable, security_invoker)]
 fn cell_rule(model: i64, measure: i64) -> Res<i32> {
     Ok(match access(model, me())? {
@@ -1119,35 +1073,21 @@ fn cell_rule(model: i64, measure: i64) -> Res<i32> {
             match r.rows(m) {
                 None => 1,
                 Some(rows) if rows.none_shown(&r.session) => 1,
-                Some(_) => match r.fast(m) {
-                    Some(lists) if clean(model, r.items)? => {
-                        match lists.iter().all(Vec::is_empty) {
-                            true => 0,
-                            false => 2,
-                        }
-                    }
-                    _ => 3,
-                },
+                Some(rows) if r.all_shown(m, &rows) && clean(model, r.items)? => 0,
+                Some(_) => 3,
             }
         }
     })
 }
 
-/// The `slot`th (from 0) hidden name of dimension `dim` (from 0) of
-/// measure `measure`'s rows, for rule 2 of [`cell_rule`]; NULL past the
-/// last (a slot that hides nothing). NULL too whenever rule 2 does not
-/// apply: the qual reads the names only under it.
+/// NULL.  Until 0.15.1 this gave the result tables' qual the names of the
+/// items hidden from the role that reads; the role must be able to execute
+/// what the qual calls, so it could ask for them too.  The policies of
+/// result tables made before then, and dumps that hold them, still name it.
 #[pg_extern(stable, security_invoker)]
-fn cell_name(model: i64, measure: i64, dim: i32, slot: i32) -> Res<Option<String>> {
-    let Access::Policy(r) = access(model, me())? else {
-        return Ok(None);
-    };
-    let m = MeasureId(super::id32(measure)?);
-    let pick = |lists: &[Vec<String>]| {
-        let (d, k) = (usize::try_from(dim).ok()?, usize::try_from(slot).ok()?);
-        lists.get(d)?.get(k).cloned()
-    };
-    Ok(r.fast(m).and_then(|l| pick(&l)))
+fn cell_name(model: i64, measure: i64, dim: i32, slot: i32) -> Option<String> {
+    let _ = (model, measure, dim, slot); // named for the SQL signature
+    None
 }
 
 /// Whether model `mid`'s result rows name only its items, as of this
@@ -1350,11 +1290,13 @@ pub(crate) fn unrestricted(model: i64) -> Res<bool> {
 
 /// The `improv_access` qual of measure `measure`'s result table (dimension
 /// columns `dims`): [`cell_rule`] decides once per statement (InitPlans,
-/// so a cursor keeps its first execution's answer); rule 2 compares each
-/// row's names with at most [`SLOTS`] hidden names a dimension (more
-/// InitPlans, [`cell_name`]); only rule 3 calls a function a row
-/// ([`row_visible`]; [`cell_visible`] for a table without dimensions,
-/// which has at most one row).
+/// so a cursor keeps its first execution's answer); only rule 3 calls a
+/// function a row ([`row_visible`]; [`cell_visible`] for a table without
+/// dimensions, which has at most one row).
+///
+/// Whatever it calls, the reading role can call as well, with any argument:
+/// none of it may name a hidden item, or answer otherwise for one than for a
+/// name the model lacks.
 fn qual(mid: i64, measure: MeasureId, dims: &[String]) -> String {
     let m = measure.0;
     let rule = |n: u8| {
@@ -1370,26 +1312,7 @@ fn qual(mid: i64, measure: MeasureId, dims: &[String]) -> String {
                 .join(", ")
         ),
     };
-    let mut slots = Vec::new();
-    for (k, d) in dims.iter().enumerate() {
-        for j in 0..SLOTS {
-            // The columns are NOT NULL; an empty slot is NULL, hiding nothing.
-            slots.push(format!(
-                "{} IS DISTINCT FROM (SELECT improv.cell_name({mid}::int8, {m}::int8, {k}, {j}))",
-                pm::quote_ident(d)
-            ));
-        }
-    }
-    match slots.is_empty() {
-        true => format!("{} OR ({} AND {row})", rule(0), rule(3)),
-        false => format!(
-            "{} OR ({} AND {}) OR ({} AND {row})",
-            rule(0),
-            rule(2),
-            slots.join(" AND "),
-            rule(3)
-        ),
-    }
+    format!("{} OR ({} AND {row})", rule(0), rule(3))
 }
 
 /// The row-level security policy that filters result table `table` of
@@ -2591,6 +2514,49 @@ mod tests {
         n
     }
 
+    /// What the result tables' qual calls, a restricted role can call: none
+    /// of it names a hidden item, or tells a hidden name from a missing one,
+    /// on rows a recalc vouched for as on others.
+    #[pg_test]
+    fn the_quals_functions_name_nothing_hidden() {
+        let q = eq_setup();
+        let text = format!(
+            "{}forbid (principal, action == Improv::Action::\"ReadItem\", resource == Improv::Item::\"{}\");",
+            q.allow(),
+            q.item("r1")
+        );
+        q.set(&text, "");
+        for state in ["stale", "clean"] {
+            if state == "clean" {
+                run("SELECT improv.recalc('q')");
+            }
+            let ask = |sql: String| text_as(Some("eq_a"), &sql);
+            let names = format!(
+                "SELECT count(improv.cell_name({}, m, d, s))::text \
+                 FROM generate_series(1, 9) m, generate_series(0, 2) d, generate_series(0, 3) s",
+                q.mid
+            );
+            assert_eq!(ask(names), "0", "{state}: cell_name");
+            for (f, args) in [
+                ("row_visible", "'{}'::text, 'c0'::text"),
+                ("cell_visible", "ARRAY['{}', 'c0']"),
+            ] {
+                let of = |name: &str| {
+                    let args = args.replace("{}", name);
+                    ask(format!(
+                        "SELECT improv.{f}({}, {}, {args})::text",
+                        q.mid, q.w
+                    ))
+                };
+                assert_eq!(
+                    (of("r0"), of("r1"), of("no such")),
+                    ("true".into(), "false".into(), "false".into()),
+                    "{state}: {f}"
+                );
+            }
+        }
+    }
+
     /// A set and a clear of the policies move the model's version, which
     /// notifies its open clients.
     #[pg_test]
@@ -3091,24 +3057,29 @@ mod tests {
                 "renamed and deleted, then recalc" => "24:4",
                 _ => "20:0",
             };
-            // The fast path only when the rows are vouched for.
-            let rule = text_as(
-                Some("eq_a"),
-                &format!("SELECT improv.cell_rule({}, {})::text", q.mid, q.w),
-            );
-            let fast = matches!(
-                state,
-                "clean: recomputed" | "renamed and deleted, then recalc"
-            );
-            assert_eq!(
-                rule,
-                if fast { "2" } else { "3" },
-                "{state}: the rule for one hidden name"
-            );
+            let rule = || {
+                text_as(
+                    Some("eq_a"),
+                    &format!("SELECT improv.cell_rule({}, {})::text", q.mid, q.w),
+                )
+            };
+            assert_eq!(rule(), "3", "{state}: the rule for one hidden name");
             assert_eq!(
                 read("SELECT count(*) || ':' || count(*) FILTER (WHERE r = 'r1') FROM improv_q.w"),
                 want,
                 "{state}: r1's rows (a recalc mints a new, unforbidden r1)"
+            );
+            // With nothing hidden, every row at once only when the rows are
+            // vouched for.
+            q.set(&sets[0].1, "");
+            let clean = matches!(
+                state,
+                "clean: recomputed" | "renamed and deleted, then recalc"
+            );
+            assert_eq!(
+                rule(),
+                if clean { "0" } else { "3" },
+                "{state}: a uniform allow"
             );
         }
     }
@@ -3128,7 +3099,7 @@ mod tests {
         let mut rules = std::collections::BTreeSet::new();
         for (name, text, groups) in q.matrix() {
             q.set(&text, &groups);
-            // Clean, so the valid policies' rule may be 0 or 2.
+            // Clean, so the valid policies' rule may be 0.
             run("SELECT improv.recalc('q')");
             for role in ["eq_a", "eq_b"] {
                 rules.insert(text_as(
@@ -3174,7 +3145,7 @@ mod tests {
         let seen: Vec<String> = rules.into_iter().collect();
         assert_eq!(
             seen,
-            ["0", "1", "2", "3"],
+            ["0", "1", "3"],
             "the valid policies covered every rule"
         );
     }
@@ -3209,7 +3180,7 @@ mod tests {
             assert_eq!(rule(role, measure), want, "{n}: {role}");
         }
         // Clean (a recalc after the policies were set): a uniform allow is
-        // rule 0, one hidden name rule 2; with three, rows are checked.
+        // rule 0; with a hidden name, rows are checked.
         let (a, i) = (q.allow(), |n: &str| q.item(n));
         let forbid = |names: &[&str]| {
             let mut t = a.clone();
@@ -3221,13 +3192,7 @@ mod tests {
             }
             t
         };
-        for (names, want) in [
-            (&[][..], "0"),
-            (&["r1"][..], "2"),
-            (&["r1", "c2"][..], "2"),
-            (&["r1", "r2"][..], "2"),
-            (&["r1", "r2", "r3"][..], "3"),
-        ] {
+        for (names, want) in [(&[][..], "0"), (&["r1"][..], "3"), (&["r1", "c2"][..], "3")] {
             q.set(&forbid(names), "");
             run("SELECT improv.recalc('q')");
             assert_eq!(rule("eq_a", q.w), want, "clean, hidden {names:?}");
@@ -3244,27 +3209,22 @@ mod tests {
                 "UPDATE improv.item SET name = 'x' || name WHERE id = {}",
                 i("r4")
             ));
-            let stale = if want == "0" || want == "2" {
-                "3"
-            } else {
-                want
-            };
-            assert_eq!(rule("eq_a", q.w), stale, "a rename: hidden {names:?}");
+            assert_eq!(rule("eq_a", q.w), "3", "a rename: hidden {names:?}");
             run(&format!(
                 "UPDATE improv.item SET name = substr(name, 2) WHERE id = {}",
                 i("r4")
             ));
         }
         // A result row written by hand marks it stale too.
-        q.set(&forbid(&["r1"]), "");
+        q.set(&forbid(&[]), "");
         run("SELECT improv.recalc('q')");
-        assert_eq!(rule("eq_a", q.w), "2");
+        assert_eq!(rule("eq_a", q.w), "0");
         run("INSERT INTO improv_q.w VALUES ('zz', 'c0', 1)");
         assert_eq!(rule("eq_a", q.w), "3", "a row written by hand");
         run("SELECT improv.recalc('q')");
         assert_eq!(
             rule("eq_a", q.w),
-            "2",
+            "0",
             "a recalc vouches for the rows again"
         );
         // Without its improv.stale row a model is never clean.
