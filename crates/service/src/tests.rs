@@ -2270,7 +2270,8 @@ permit (principal == Improv::User::"root", action, resource);
 permit (principal == Improv::User::"ann", action in [Improv::Action::"Read", Improv::Action::"DefineMeasure"], resource);
 forbid (principal == Improv::User::"ann", action == Improv::Action::"DefineMeasure", resource == Improv::Measure::"103");
 "#;
-    let mut a = cedar_over(&revenue_model(), text);
+    let path = stored(&revenue_model());
+    let mut a = cedar(&path);
     for def in [
         "Fifth = LAMBDA(x, x * 0.2)",
         "Levy = LAMBDA(x, Fifth(x))",
@@ -2279,6 +2280,7 @@ forbid (principal == Improv::User::"ann", action == Improv::Action::"DefineMeasu
     ] {
         a.serve(&root(), "r", define(def)).unwrap();
     }
+    set_policies(&path, Some(text), "");
     for def in ["Levy = LAMBDA(x, x * 0)", "Fifth = LAMBDA(x, x * 0)"] {
         let r = a.serve(&ann(), "s", define(def)).unwrap_err();
         assert_eq!(said(r), (403, "not allowed".into()), "{def}");
@@ -2477,4 +2479,39 @@ fn changing_a_view_keeps_its_hidden_parts() {
         Request::UpdateView(1, view(None, Some(hers.clone()))),
     );
     assert_eq!(stored(&a), vec![price, hers[0].clone()]);
+}
+
+/// A new measure or item never takes an id a policy names: ann may read
+/// measure 103 and not item 21, and what replaces them is neither.
+#[test]
+fn a_deleted_id_a_policy_names_is_not_reused() {
+    let text = r#"
+permit (principal == Improv::User::"root", action, resource);
+permit (principal == Improv::User::"ann", action in [Improv::Action::"ViewModel", Improv::Action::"ReadItem"], resource);
+permit (principal == Improv::User::"ann", action in Improv::Action::"Read", resource in Improv::Measure::"103");
+forbid (principal == Improv::User::"ann", action, resource in Improv::Item::"21");
+"#;
+    let mut a = cedar_over(&revenue_model(), text);
+    let input = |name: &str| {
+        Request::Define(DefineReq {
+            name: Some(name.into()),
+            categories: Some(vec![2]),
+            ..Default::default()
+        })
+    };
+    let sees = |a: &Authority| -> Vec<String> {
+        let s = a.structure(&ann());
+        s.measures.iter().map(|m| m.name.clone()).collect()
+    };
+    let id = |r: Result<Response, _>| match r {
+        Ok(Response::Done(d)) => d.id.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    // 103 is named before any measure has it.
+    assert_eq!(id(a.serve(&root(), "r", input("Salary"))), 104);
+    assert_eq!(id(a.serve(&root(), "r", define("Net = Revenue"))), 105);
+    assert_eq!(sees(&a), Vec::<String>::new());
+    a.serve(&root(), "r", Request::DeleteItem(21)).unwrap();
+    let add = Request::AddItem(2, NameReq { name: "New".into() });
+    assert_eq!(id(a.serve(&root(), "r", add)), 22);
 }

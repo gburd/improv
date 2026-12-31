@@ -573,6 +573,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   it, on improv-server** (403 otherwise), as in pg_improv. A policy that kept
   a user from redefining a measure did not hold when the measure called a
   LAMBDA: the user could change the LAMBDA.
+- **A new measure or item no longer takes over a deleted one's permits, on
+  improv-server.** Policies name objects by id, and the server gave a new
+  object the id after the highest in use, which could be the id of one just
+  deleted. A user allowed to read the deleted measure could then read the new
+  one. The server now skips every id a policy names.
 
 ## [0.15.0] - 2026-11-23
 

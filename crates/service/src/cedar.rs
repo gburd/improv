@@ -33,6 +33,10 @@ impl Access for Session {
     fn restricted(&self) -> bool {
         Session::restricted(self)
     }
+
+    fn names(&self, what: &Resource) -> bool {
+        Session::names(self, what)
+    }
 }
 
 /// Fails closed: everything is denied. A session made while the stored

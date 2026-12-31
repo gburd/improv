@@ -119,6 +119,14 @@ a forbid stays on what it named. `validate` and `set` warn when a policy
 names an id the model lacks, which usually means a name was written where
 an id belongs.
 
+improv-server never gives a new measure, item, category or view an id
+that a policy names, so what replaces a deleted Salary does not get the
+permits written for it. Create an object first, then write the policy
+that names it. The desktop programs and the CLI number new objects
+without looking at the policies: after one of them adds something to a
+model with policies, compare the ids `improv list` prints with those in
+`improv policy show`.
+
 ```cedar
 // Everyone in "finance", and every user with the role "auditor", reads it all.
 permit (principal in Improv::Group::"finance", action in Improv::Action::"Read", resource);

@@ -439,6 +439,20 @@ impl Session {
         self.named_items.contains(&i)
     }
 
+    /// Whether a policy names `r` by its id, which the model need not have:
+    /// a new object given that id would get what the policy says of it.
+    pub fn names(&self, r: &Resource) -> bool {
+        let (ty, id) = match r {
+            Resource::Measure(m) => ("Improv::Measure", m.0),
+            Resource::Category(c) => ("Improv::Category", c.0),
+            Resource::Item(i) => ("Improv::Item", i.0),
+            Resource::View(v) => ("Improv::View", v.0),
+            Resource::Model | Resource::Cell(..) => return false,
+        };
+        let key = (ty.to_string(), id.to_string());
+        (self.policies.as_ref()).is_some_and(|p| p.named.contains(&key))
+    }
+
     fn class(&self, r: &Resource) -> Option<Class> {
         let named = |i: &ItemId| self.named_items.contains(i);
         Some(match r {

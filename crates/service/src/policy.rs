@@ -44,6 +44,10 @@ pub trait Access: Send + Sync {
     fn allowed(&self, action: Action, what: &Resource) -> bool;
     /// Whether anything is restricted; when false every check is skipped.
     fn restricted(&self) -> bool;
+    /// Whether a policy names `what` by its id, in the model or not.
+    fn names(&self, _what: &Resource) -> bool {
+        false
+    }
 }
 
 /// No policy: everyone may do everything (Improv 0.12's behavior, and a

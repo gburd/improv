@@ -862,7 +862,8 @@ impl Authority {
                 need(Action::EditStructure, Resource::Model)?;
                 let name = name_of(&n)?;
                 taken(&name, None)?;
-                let id = next_id(m.categories.keys().map(|c| c.0));
+                let named = |i| access.names(&Resource::Category(CategoryId(i)));
+                let id = next_id(m.categories.keys().map(|c| c.0), named);
                 c.add_category(CategoryId(id), name.clone());
                 (c, format!("added category {name}"), Some(id))
             }
@@ -932,7 +933,8 @@ impl Authority {
                         k.name.0
                     )));
                 }
-                let id = next_id(m.items.keys().map(|i| i.0));
+                let named = |i| access.names(&Resource::Item(ItemId(i)));
+                let id = next_id(m.items.keys().map(|i| i.0), named);
                 c.add_item(ItemId(id), cid, name.clone());
                 (c, format!("added {name} to {}", k.name.0), Some(id))
             }
@@ -996,7 +998,8 @@ impl Authority {
                 if m.view_by_name(&name).is_some() {
                     return Err(Refusal::bad(format!("a view is already named {name:?}")));
                 }
-                let id = next_id(m.views.keys().map(|v| v.0));
+                let named = |i| access.names(&Resource::View(ViewId(i)));
+                let id = next_id(m.views.keys().map(|v| v.0), named);
                 let view =
                     self.view_of(&g, ViewId(id), name.clone(), v.matrices.unwrap_or_default())?;
                 c.add_view(view);
@@ -1087,6 +1090,7 @@ impl Authority {
         let g = self.gate(&access);
         let m = &self.model;
         let mut c = structure_of(m);
+        let named = |i| access.names(&Resource::Measure(MeasureId(i)));
         // What the text may name; the model itself says what is taken.
         let seen = g.visible();
         if let Some(text) = d.definition.as_deref() {
@@ -1128,7 +1132,7 @@ impl Authority {
                 if !callers.iter().all(may) {
                     return Err(Refusal::forbidden());
                 }
-                let id = old.unwrap_or_else(|| next_id(m.lambdas.keys().copied()));
+                let id = old.unwrap_or_else(|| next_id(m.lambdas.keys().copied(), |_| false));
                 let lname = lt.name.0.clone();
                 c.lambdas.insert(id, lt.lambda);
                 let verb = if old.is_some() {
@@ -1158,7 +1162,7 @@ impl Authority {
                 return Err(Refusal::forbidden());
             }
             check_free(m, name)?;
-            let id = MeasureId(next_id(m.measures.keys().map(|x| x.0)));
+            let id = MeasureId(next_id(m.measures.keys().map(|x| x.0), named));
             let formula =
                 parse_formula(&seen.with_provisional(id, name), rhs).map_err(|r| shift(r, at))?;
             let (value_type, cats) = improv_engine::compiler::derived_shape(&c, id, name, &formula)
@@ -1203,7 +1207,7 @@ impl Authority {
                 all
             }
         };
-        let id = next_id(m.measures.keys().map(|x| x.0));
+        let id = next_id(m.measures.keys().map(|x| x.0), named);
         c.add_measure(Measure {
             id: MeasureId(id),
             name: Name(name.to_owned()),
@@ -1680,8 +1684,14 @@ fn names_category(e: &Expr, c: CategoryId) -> bool {
     }
 }
 
-fn next_id(ids: impl Iterator<Item = u32>) -> u32 {
-    ids.max().map_or(1, |m| m + 1)
+/// An id above all of `ids` that no policy names (`named`): the deleted
+/// object a policy was written for must not hand its permits to a new one.
+fn next_id(ids: impl Iterator<Item = u32>, named: impl Fn(u32) -> bool) -> u32 {
+    let mut id = ids.max().map_or(1, |m| m + 1);
+    while named(id) {
+        id += 1;
+    }
+    id
 }
 
 /// Milliseconds since 1970.
