@@ -260,6 +260,25 @@ model's recompute (`datums converted to &str should be valid UTF-8`).
 Columns no measure or category binds may hold anything.
 `improv.create_model` warns in such a database.
 
+## Changes a mode does not see
+
+A model follows ordinary writes. These reach only some modes, and none of
+them raises an error:
+
+| Change to a bound table | `logical` | `trigger` | `commit` |
+| --- | --- | --- | --- |
+| Rows that arrive by logical replication (the table is a subscriber's) | yes | no | no |
+| A write under `session_replication_role = replica`, or with triggers disabled | yes | no | yes |
+| `ALTER TABLE … ALTER COLUMN … TYPE … USING` that changes values | no | no | at the next write to the table |
+
+On a subscriber use `logical` mode. After any other "no", run
+`improv.recalc('plan')`.
+
+A model's name is fixed: its result schema and its triggers carry it. Do not
+change `improv.model.name` by hand (in `trigger` mode every write to the
+tables would then fail); create a model under the new name and drop the old
+one.
+
 ## Partitioned tables and inheritance
 
 A bound table may be partitioned. Bind the root, not a partition. What each

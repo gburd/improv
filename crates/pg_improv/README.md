@@ -315,6 +315,11 @@ transaction or savepoint, and a prepared one, send nothing. A listener
 re-reads through the filtered read path, which applies the model's
 policies. `tests/logical.sh` section 23 checks every source.
 
+No mode sees every kind of change. Rows that arrive on a logical
+replication subscriber reach `logical` mode only, and a table rewrite that
+changes values reaches none at once: [the guide](../../docs/src/postgres.md#changes-a-mode-does-not-see)
+lists them.
+
 ### Trigger mode
 
 `set_sync_mode(model, 'trigger')` installs four `AFTER … FOR EACH STATEMENT`
