@@ -642,8 +642,6 @@ pub(crate) fn pre_commit() {
             Ok(m) => m,
             Err(e) => error!("improv: commit-mode sync could not read its catalog: {e}"),
         };
-        // Only now: a restored binding is seen while the session that loaded
-        // it has its lock, which it took before the binding committed.
         match restoring() {
             Ok(false) => {}
             Ok(true) => {
@@ -702,25 +700,32 @@ pub(crate) fn pre_commit() {
     forget();
 }
 
-/// Whether this session is one of a `pg_restore` (by the settings
-/// `improv.restore_rows` goes by) while one loads the catalog here.  With
-/// several jobs a bound table's rows may commit beside a half loaded catalog:
-/// a recompute would fail and take the table's rows with it, or mint items
-/// under ids that the dump's own rows are about to use.  The dump carries the
-/// results.  Not psql: it runs a script in one session and in its order, where
-/// [`unkeyed_results`] is enough, and may go on to other writes after it.
-fn restoring() -> Res<bool> {
-    let setting = |name: &std::ffi::CStr| {
-        // SAFETY: a setting's current text, copied before anything changes it.
-        unsafe {
-            let v = pg_sys::GetConfigOption(name.as_ptr(), true, false);
-            (!v.is_null()).then(|| std::ffi::CStr::from_ptr(v).to_owned())
-        }
-    };
-    if setting(c"check_function_bodies").as_deref() != Some(c"off")
-        || setting(c"search_path").as_deref() != Some(c"")
-        || setting(c"application_name").as_deref() == Some(c"psql")
-    {
+/// Setting `name`'s current text.
+fn setting(name: &std::ffi::CStr) -> Option<std::ffi::CString> {
+    // SAFETY: the text is copied before anything can change the setting.
+    unsafe {
+        let v = pg_sys::GetConfigOption(name.as_ptr(), true, false);
+        (!v.is_null()).then(|| std::ffi::CStr::from_ptr(v).to_owned())
+    }
+}
+
+/// Whether this session runs a `pg_dump` script, by the two settings that each
+/// one starts with (as `improv.restore_rows` knows it).
+pub(crate) fn dump_script() -> bool {
+    setting(c"check_function_bodies").as_deref() == Some(c"off")
+        && setting(c"search_path").as_deref() == Some(c"")
+}
+
+/// Whether this session is one of a `pg_restore` while one loads the catalog
+/// here.  A bound table's rows may then come beside a half loaded catalog: a
+/// recompute would fail, or deadlock with the one of another bound table, and
+/// take the table's rows with it, or mint items under ids that the dump's own
+/// rows are about to use.  The dump carries the results.  Ask once the model
+/// is seen: the session that loaded it has its lock by then.  Not psql: it
+/// runs a script in one session and in its order, where [`unkeyed_results`]
+/// is enough, and may go on to other writes after it.
+pub(crate) fn restoring() -> Res<bool> {
+    if !dump_script() || setting(c"application_name").as_deref() == Some(c"psql") {
         return Ok(false);
     }
     super::owner::as_catalog(super::worker::restoring)

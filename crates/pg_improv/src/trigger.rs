@@ -622,6 +622,13 @@ fn on_change<'a>(
     let synced = (|| {
         let args = t.extra_args()?;
         let name = args.first().ok_or("the trigger has no model argument")?;
+        // A dump's rows, loaded after its schema: this trigger is there
+        // before the model, or beside half of it.  Asked first, while the
+        // session's own settings hold, and before any lock.
+        let missing = || super::owner::as_catalog(|| Ok(super::sync_mode(name)?.is_none()));
+        if super::commit::dump_script() && missing()? || super::commit::restoring()? {
+            return Ok(());
+        }
         let owner = super::policy::owner_named(name)?;
         super::owner::hide_errors(name, owner, || super::owner::as_catalog(|| sync(t)))
     })();

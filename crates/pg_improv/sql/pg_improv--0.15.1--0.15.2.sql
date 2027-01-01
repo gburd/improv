@@ -14,8 +14,11 @@ GRANT EXECUTE ON FUNCTION improv.item_changed(), improv.result_written(), improv
 -- the two settings pg_dump starts each with.  Only a role that may set
 -- session_replication_role gets this (the function runs as its caller); for
 -- any other role, and in every other session, the keys hold.
--- The advisory lock lasts as long as the session: until it ends, the sync
--- worker and commit mode leave the models alone (src/worker.rs, RESTORING).
+-- The advisory lock lasts as long as the session, so that whoever sees a model
+-- from a dump sees the lock: until it goes, the sync worker leaves the models
+-- alone (src/worker.rs, RESTORING), and the restore's own rows recompute
+-- nothing (src/commit.rs, restoring).  improv.model has no such key and takes
+-- only the lock.
 CREATE FUNCTION improv.restore_rows() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -30,7 +33,7 @@ BEGIN
     RETURN NULL;
   END IF;
   PERFORM pg_catalog.pg_advisory_lock_shared(pg_catalog.hashtext('improv.restore'));
-  IF pg_catalog.has_parameter_privilege('session_replication_role', 'SET') THEN
+  IF TG_TABLE_NAME OPERATOR(pg_catalog.<>) 'model' AND pg_catalog.has_parameter_privilege('session_replication_role', 'SET') THEN
     PERFORM pg_catalog.set_config('improv.replication_role', pg_catalog.current_setting('session_replication_role'), true),
             pg_catalog.set_config('session_replication_role', 'replica', true);
   END IF;
@@ -53,6 +56,10 @@ BEGIN
       ALTER TABLE improv.%1$I ENABLE REPLICA TRIGGER restore_end $t$, t);
   END LOOP;
 END $$;
+CREATE TRIGGER restore_begin BEFORE INSERT ON improv.model FOR EACH STATEMENT
+  WHEN (pg_catalog.current_setting('check_function_bodies') OPERATOR(pg_catalog.=) 'off'
+    AND pg_catalog.current_setting('search_path') OPERATOR(pg_catalog.=) '')
+  EXECUTE FUNCTION improv.restore_rows();
 -- A dumped position is in the WAL of the server it was dumped on.  One ahead of
 -- this server's would have the worker skip every change until it gets there:
 -- without one, it rebuilds the model first.

@@ -229,12 +229,14 @@ fn result_written<'a>(
     Ok(None)
 }
 
-/// Mark model `mid` stale: its result rows are not vouched for.
+/// Mark model `mid` stale: its result rows are not vouched for.  A model that
+/// is not there, as while a dump's results load before it, has no row to mark,
+/// which is as good: without one it is not clean.
 fn bump_stale(mid: i64) -> Res<()> {
     owner::as_catalog(|| {
         Spi::connect_mut(|c| {
             c.update(
-                "INSERT INTO improv.stale AS s (model_id) VALUES ($1) \
+                "INSERT INTO improv.stale AS s (model_id) SELECT id FROM improv.model WHERE id = $1 \
                  ON CONFLICT (model_id) DO UPDATE SET gen = s.gen + 1",
                 None,
                 &[mid.into()],

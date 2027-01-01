@@ -20,6 +20,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   model; `create_model` then refuses an id that has such rows. The backup
   runbook says what to do, and keeps the repair for a database restored with
   several jobs by an earlier version.
+- **pg_improv: `pg_restore --schema-only`, then `--data-only`, keeps your
+  tables.** The triggers of a trigger-mode model are there before the model
+  in that order. They failed the load of the table they are on, which stayed
+  empty, even with one job.
 - **pg_improv: a logical model follows writes after the runbook's repair.**
   The repair loads the model's position in the old server's WAL. When that was
   ahead of the new server's, the worker skipped every change, and

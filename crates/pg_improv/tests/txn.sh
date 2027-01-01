@@ -21,7 +21,9 @@
 #      --single-transaction) and by psql -f of a plain dump: both succeed
 #      (a commit-mode recompute is skipped while its result tables have no
 #      primary key yet) and every model follows writes afterwards
-#   4c. the same dump restored by a plain pg_restore -j 2, 4 and 8, with and
+#   4c. the same dump restored table by table in the orders that did harm (a
+#      bound table must keep its rows in every mode, and two of them may
+#      commit side by side), then by a plain pg_restore -j 2, 4 and 8, with and
 #      without --exit-on-error, also into the database the worker serves:
 #      no error, every catalog row is there once, and every model follows
 #      writes; the catalog's foreign keys hold for everyone else; and the
@@ -307,6 +309,61 @@ restored() { # database, how, whether the worker serves it
 	for m in lg tg cm mn; do eq "$(DB=$1 q "$W improv_$m.w")" "a=-2,b=-3" "$2: $m follows a write"; done
 	DB=$1 q "SET client_min_messages = error; SELECT improv.create_model('fresh')" >/dev/null # ids keep minting
 }
+SCRIPT="SET check_function_bodies = false; SELECT pg_catalog.set_config('search_path', '', false)"
+# First the orders that did harm, one at a time; then whatever -j makes of it.
+#
+# The bound tables' rows come while the catalog has the bindings and not yet
+# the items, and, after --schema-only, with the sync triggers there. No model
+# may fail that COMMIT (the table would lose its rows) or mint items itself.
+FIRST="model category category_binding measure binding"
+# shellcheck disable=SC2046,SC2086
+{ "$PG_BIN/pg_restore" -a -n improv $(printf -- '-t %s ' $FIRST) -f - "$D/s.dump"; echo "SELECT pg_catalog.pg_sleep(3);"; } >"$D/half.sql"
+"$PG_BIN/pg_restore" -l "$D/s.dump" | grep -vE "TABLE DATA improv (${FIRST// /|}) " >"$D/rest.list"
+for schema in --section=pre-data --schema-only; do
+	"$PG_BIN/createdb" -h "$D" -p "$P" -U improv half
+	restore half $schema || fail "$schema: $(cat "$D/half.err")"
+	"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d half -qAtX -v ON_ERROR_STOP=1 -f "$D/half.sql" >/dev/null &
+	sleep 1
+	restore half -a -N improv -j 2 || fail "$schema: the tables beside a half loaded catalog: $(cat "$D/half.err")"
+	eq "$(DB=half q "SELECT count(*) FROM improv.item")" 0 "$schema: no item is minted beside a restore"
+	wait
+	restore half -a -n improv -L "$D/rest.list" || fail "$schema: the rest of the catalog: $(cat "$D/half.err")"
+	[ $schema = --schema-only ] || restore half --section=post-data || fail "post-data: $(cat "$D/half.err")"
+	restored half "$schema, the tables before the catalog's items"
+	"$PG_BIN/dropdb" -h "$D" -p "$P" -U improv --force half
+done
+# The schema, the tables, and only then the catalog, as --data-only loads them
+# when a bound table's schema sorts before improv: the triggers on the tables
+# and on a result table with access policies are there, and no model is.
+"$PG_BIN/createdb" -h "$D" -p "$P" -U improv late
+restore late --schema-only || fail "--schema-only: $(cat "$D/late.err")"
+restore late -a -N improv || fail "the tables before the catalog: $(cat "$D/late.err")"
+restore late -a -n improv || fail "the catalog after the tables: $(cat "$D/late.err")"
+restored late "the tables before the catalog"
+# Two tables of one model commit side by side, each truncated first, as
+# pg_restore -j does. A recompute at either COMMIT locks the model and reads
+# the other table: a deadlock, which cost one of the tables its rows.
+DB=late q "CREATE TABLE public.kept AS SELECT * FROM improv.binding; DELETE FROM improv.binding"
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d late -qAtX -v ON_ERROR_STOP=1 -c "$SCRIPT" -c "INSERT INTO improv.binding SELECT * FROM public.kept" -c "SELECT pg_sleep(5)" >/dev/null &
+sleep 0.5
+for m in cm tg; do
+	load() { # table, its rows, seconds before its COMMIT
+		PGAPPNAME=pg_restore "$PG_BIN/psql" -h "$D" -p "$P" -U improv -d late -qAtX -v ON_ERROR_STOP=1 -c "$SCRIPT" \
+			-c "BEGIN; TRUNCATE TABLE ONLY public.$1; INSERT INTO public.$1 VALUES $2; SELECT pg_sleep($3); COMMIT" >/dev/null 2>"$D/$1.err"
+	}
+	load "g_$m" "('a', 5), ('b', 5)" 1.5 &
+	sleep 0.4
+	load "f_$m" "('a', 3), ('b', 2)" 0 || true
+	wait $! || true
+	eq "$(grep -h ERROR "$D/f_$m.err" "$D/g_$m.err" || true)" "" "$m: two bound tables restored side by side"
+	eq "$(DB=late q "SELECT (SELECT count(*) FROM public.f_$m) + (SELECT count(*) FROM public.g_$m)")" 4 "$m: their rows"
+done
+wait
+for m in cm tg; do
+	DB=late q "UPDATE public.f_$m SET v = 4 WHERE k = 'a'"
+	eq "$(DB=late q "$W improv_$m.w")" "a=-1,b=-3" "$m follows a write afterwards"
+done
+echo "ok: in every order, a restored table keeps its rows, whatever mode the model that binds it is in"
 for round in 1 2 3; do
 	for j in 2 4 8; do
 		for how in "" --exit-on-error; do
@@ -335,25 +392,6 @@ for j in 1 2 4 8; do
 done
 echo "ok: pg_restore -j 2, 4 and 8 keep every model, in every sync mode, also beside the sync worker"
 
-# The order that loses the most, step by step: the bound tables commit while
-# the catalog has the bindings and not yet the items. Commit mode must neither
-# fail that COMMIT (the table would lose its rows) nor mint the items itself.
-"$PG_BIN/createdb" -h "$D" -p "$P" -U improv half
-restore half --section=pre-data || fail "pre-data: $(cat "$D/half.err")"
-FIRST="model category category_binding measure binding"
-# shellcheck disable=SC2046,SC2086
-{ "$PG_BIN/pg_restore" -a -n improv $(printf -- '-t %s ' $FIRST) -f - "$D/s.dump"; echo "SELECT pg_catalog.pg_sleep(3);"; } >"$D/half.sql"
-"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d half -qAtX -v ON_ERROR_STOP=1 -f "$D/half.sql" >/dev/null &
-sleep 1
-restore half -a -N improv -j 2 || fail "the tables beside a half loaded catalog: $(cat "$D/half.err")"
-eq "$(DB=half q "SELECT count(*) FROM improv.item")" 0 "no item is minted beside a restore"
-wait
-"$PG_BIN/pg_restore" -l "$D/s.dump" | grep -vE "TABLE DATA improv (${FIRST// /|}) " >"$D/rest.list"
-restore half -a -n improv -L "$D/rest.list" || fail "the rest of the catalog: $(cat "$D/half.err")"
-restore half --section=post-data || fail "post-data: $(cat "$D/half.err")"
-restored half "the tables before the catalog's items"
-echo "ok: a bound table restored before its model's items keeps its rows, and the model its items"
-
 # A session that loaded a dump and stays open holds the worker, and says so.
 { sed -n '/^SET\|^SELECT pg_catalog.set_config/p' "$D/s.sql"; echo "INSERT INTO improv.view SELECT id, 1, 'v', '{}' FROM improv.model WHERE name = 'lg';"
   echo "SELECT pg_catalog.pg_sleep(3);"; } >"$D/open.sql"
@@ -374,7 +412,6 @@ for _ in $(seq 40); do [ "$(DB=served8 q "$W improv_lg.w")" = "a=2,b=-3" ] && br
 eq "$(DB=served8 q "$W improv_lg.w")" "a=2,b=-3" "the worker beside an ordinary role that holds the lock"
 wait
 ORPHAN="INSERT INTO improv.meta VALUES (999, '{}')"
-SCRIPT="SET check_function_bodies = false; SELECT pg_catalog.set_config('search_path', '', false)"
 for who in "improv SELECT 1" "loader $SCRIPT"; do
 	err=$("$PG_BIN/psql" -h "$D" -p "$P" -U "${who%% *}" -d served8 -qAtX -v ON_ERROR_STOP=1 -c "${who#* }" -c "$ORPHAN" 2>&1) && fail "a row without its model, by $who"
 	case $err in *'violates foreign key constraint "meta_model_id_fkey"'*) ;; *) fail "a row without its model, by $who: $err" ;; esac
@@ -418,6 +455,25 @@ restore stopped --section=data || fail "loading it again: $(cat "$D/stopped.err"
 restore stopped --section=post-data || fail "post-data: $(cat "$D/stopped.err")"
 restored stopped "a stopped restore, emptied and loaded again"
 echo "ok: a new model never takes over the rows a stopped restore left, and the catalog can be loaded again"
+
+# A superuser can load rows past the keys outside a restore as well. A model
+# that cannot be read then is an error, in a call and in the worker, which
+# goes on with the others.
+worker() { q "SELECT pid FROM pg_stat_activity WHERE backend_type = 'pg_improv sync'"; }
+pid=$(worker)
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d served8 -qAtX -v ON_ERROR_STOP=1 -c "$SCRIPT" \
+	-c "INSERT INTO improv.item SELECT id, 900, 77, 'ghost' FROM improv.model WHERE name = 'lg'" -c "INSERT INTO improv.item VALUES (999, 1, 1, 'ghost')" >/dev/null
+DB=served8 q "UPDATE improv.model_version SET tx = tx + 1"
+err=$(DB=served8 q "SELECT improv.recalc('lg')" 2>&1) && fail "recalc of a model with an item of no category"
+case $err in *"item 900 references unknown category 77"*) ;; *) fail "recalc of a model with an item of no category: $err" ;; esac
+ERR="SELECT coalesce(last_error, '') LIKE '%unknown category 77%' FROM improv.status('lg')"
+for _ in $(seq 100); do [ "$(DB=served8 q "$ERR")" = t ] && break; sleep 0.05; done
+eq "$(DB=served8 q "$ERR")" t "the worker's error for it"
+DB=served8 q "DELETE FROM improv.item WHERE name = 'ghost'; UPDATE public.f_lg SET v = 9 WHERE k = 'a'"
+for _ in $(seq 400); do [ "$(DB=served8 q "$W improv_lg.w")" = "a=4,b=-3" ] && break; sleep 0.05; done
+eq "$(DB=served8 q "$W improv_lg.w")" "a=4,b=-3" "the model follows again without it"
+eq "$(worker)" "$pid" "the worker that had the error is still the same one"
+echo "ok: rows that a superuser loaded past the keys give an error and no crash"
 
 # The runbook's repair of what pg_restore -j made before 0.15.2, in the
 # database the worker serves, whose slot is there: the dump's position in
