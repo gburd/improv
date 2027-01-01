@@ -17,7 +17,9 @@
 //! `Connection::open` here panics with "API not initialized".
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::error::Error;
+use std::ffi::CString;
 use std::fmt::Write as _;
 use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -392,33 +394,84 @@ const SESSION_SETTINGS: [&std::ffi::CStr; 6] = [
     c"ieee_floating_point_ops",
 ];
 
-/// The `SET` statements that give another connection the calling session's
-/// [`SESSION_SETTINGS`]. One this DuckDB does not know is left out
-/// (`TimeZone` and `Calendar` come with the ICU extension).
-fn session_settings(bind: &BindInfo) -> String {
-    // `BindInfo` keeps the C handle to itself; it is the struct's only field.
-    const _: () = assert!(size_of::<BindInfo>() == size_of::<ffi::duckdb_bind_info>());
-    let mut sql = String::new();
-    // SAFETY: the handle is valid during the bind, and so is the context,
-    // which is destroyed before returning. `Value` frees each value.
-    unsafe {
-        let info = *std::ptr::from_ref(bind).cast::<ffi::duckdb_bind_info>();
+/// The session that calls `improv(...)`, as far as the C API shows it while
+/// the call is bound.
+struct Session(ffi::duckdb_client_context);
+
+impl Session {
+    fn of(bind: &BindInfo) -> Session {
+        // `BindInfo` keeps the C handle to itself; it is the struct's only field.
+        const _: () = assert!(size_of::<BindInfo>() == size_of::<ffi::duckdb_bind_info>());
         let mut context = std::ptr::null_mut();
-        ffi::duckdb_table_function_get_client_context(info, &mut context);
+        // SAFETY: the handle is valid during the bind, and so is the context.
+        unsafe {
+            let info = *std::ptr::from_ref(bind).cast::<ffi::duckdb_bind_info>();
+            ffi::duckdb_table_function_get_client_context(info, &mut context);
+        }
+        Session(context)
+    }
+
+    /// The `SET` statements that give another connection this session's
+    /// [`SESSION_SETTINGS`]. One this DuckDB does not know is left out
+    /// (`TimeZone` and `Calendar` come with the ICU extension).
+    fn settings(&self) -> String {
+        let mut sql = String::new();
         for name in SESSION_SETTINGS {
-            let value = ffi::duckdb_client_context_get_config_option(
-                context,
-                name.as_ptr(),
-                std::ptr::null_mut(),
-            );
-            if !value.is_null() {
-                let value = Value::from(value).to_string().replace('\'', "''");
-                sql += &format!("SET {} = '{value}';", name.to_string_lossy());
+            // SAFETY: the context is valid, and `Value` frees the value.
+            unsafe {
+                let value = ffi::duckdb_client_context_get_config_option(
+                    self.0,
+                    name.as_ptr(),
+                    std::ptr::null_mut(),
+                );
+                if !value.is_null() {
+                    let value = Value::from(value).to_string().replace('\'', "''");
+                    sql += &format!("SET {} = '{value}';", name.to_string_lossy());
+                }
             }
         }
-        ffi::duckdb_destroy_client_context(&mut context);
+        sql
     }
-    sql
+
+    /// Those of `names` that are a `TEMP` table or view of this session, which
+    /// no other connection can read. The C API cannot list them.
+    fn temp_names(&self, names: BTreeSet<&str>) -> Result<Vec<String>, BoxErr> {
+        // SAFETY: the context is valid and in a transaction (a bind always is),
+        // and each handle is destroyed after its last use.
+        unsafe {
+            let mut temp = ffi::duckdb_client_context_get_catalog(self.0, c"temp".as_ptr());
+            if temp.is_null() {
+                return Err("improv: cannot look up the session's TEMP tables".into());
+            }
+            let is_temp = |name: &&str| {
+                let Ok(name) = CString::new(*name) else {
+                    return false;
+                };
+                // Tables and views share one namespace, so this finds both.
+                let mut entry = ffi::duckdb_catalog_get_entry(
+                    temp,
+                    self.0,
+                    ffi::duckdb_catalog_entry_type_DUCKDB_CATALOG_ENTRY_TYPE_TABLE,
+                    c"main".as_ptr(),
+                    name.as_ptr(),
+                );
+                let found = !entry.is_null();
+                ffi::duckdb_destroy_catalog_entry(&mut entry);
+                found
+            };
+            let found = names.into_iter().filter(is_temp).map(str::to_string);
+            let found = found.collect();
+            ffi::duckdb_destroy_catalog(&mut temp);
+            Ok(found)
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // SAFETY: made by `of`, and destroyed once.
+        unsafe { ffi::duckdb_destroy_client_context(&mut self.0) }
+    }
 }
 
 /// Run `sql` on `c` and map each row.
@@ -454,9 +507,13 @@ fn value_at(row: &duckdb::Row<'_>, i: usize, vt: ValueType) -> Result<Option<Cel
     })
 }
 
-/// The source's columns; an error if the source is not one table or query.
-fn describe(c: &Connection, source: &str) -> Result<Vec<dm::Column>, BoxErr> {
+/// The source's columns; an error if the source is not one table or query, or
+/// uses one of `temp`, the calling session's `TEMP` tables: this connection
+/// cannot read those, and must not read a regular table of the same name. The
+/// traps stay until the transaction ends, so no later read can either.
+fn describe(c: &Connection, source: &str, temp: &[String]) -> Result<Vec<dm::Column>, BoxErr> {
     let run = |sql: String| {
+        c.execute_batch(&dm::traps_sql(temp))?;
         query(c, &sql, |r| {
             Ok(dm::Column {
                 name: r.get(0)?,
@@ -464,14 +521,22 @@ fn describe(c: &Connection, source: &str) -> Result<Vec<dm::Column>, BoxErr> {
             })
         })
     };
-    match run(dm::describe_sql(source)) {
+    let columns = match run(dm::describe_sql(source)) {
         Err(e) if dm::needs_pivot_sql(&e.to_string()) => {
-            // The error ended the caller's transaction.
+            // The error ended the caller's transaction, and the traps with it.
             c.execute_batch("ROLLBACK; BEGIN TRANSACTION")?;
             run(dm::describe_pivot_sql(source))
         }
         columns => columns,
-    }
+    };
+    columns.map_err(|e| match dm::trapped(temp, &e.to_string()) {
+        Some(name) => format!(
+            "{name:?} is a TEMP table or view, which only the connection that made it can read; \
+             copy it into a regular table with another name and use that"
+        )
+        .into(),
+        None => e,
+    })
 }
 
 struct ModelBind {
@@ -482,24 +547,32 @@ struct ModelBind {
 /// Read the source and evaluate the model at bind time (the columns depend
 /// on the spec). The cells stay in the engine's form; `func` writes each
 /// chunk's rows from them, so no row is materialized beyond its chunk.
-/// `settings` ([`session_settings`]) makes the source mean what it means to
-/// the caller.
+/// `session` is the caller's: the source means what it means there, or is an
+/// error.
 fn evaluate(
     pool: &Pool,
-    settings: &str,
+    session: &Session,
     source: &str,
     model: &str,
 ) -> Result<(dm::Spec, dm::Cells), BoxErr> {
     let spec = dm::parse_spec(model)?;
     let lease = pool.lease()?;
     lease
-        .execute_batch(settings)
+        .execute_batch(&session.settings())
         .map_err(|e| format!("improv: cannot take over the session's settings: {e}"))?;
     // One transaction, so every read below sees the same version of the
     // source. Dropping it rolls back.
     let c = lease.unchecked_transaction()?;
-    let columns =
-        describe(&c, source).map_err(|e| format!("improv: cannot read source {source:?}: {e}"))?;
+    let mut texts = query(&c, dm::NAMES_SQL, |r| Ok(r.get::<_, String>(0)?)).map_err(|e| {
+        format!(
+            "improv: cannot check the source for TEMP tables, because listing the tables \
+             failed; if an attached database does not answer, DETACH it: {e}"
+        )
+    })?;
+    texts.push(source.to_string());
+    let temp = session.temp_names(texts.iter().flat_map(|t| dm::possible_names(t)).collect())?;
+    let columns = describe(&c, source, &temp)
+        .map_err(|e| format!("improv: cannot read source {source:?}: {e}"))?;
     let bound = dm::bind(&spec, &columns)?;
     let at = |line: usize, name: &str, e: BoxErr| dm::Error::Line {
         line,
@@ -546,7 +619,7 @@ impl VTab for ImprovModel {
         let model = param(bind, 1).ok_or("improv: model must not be NULL")?;
         // SAFETY: the entrypoint registers `improv` with an `Arc<Pool>`.
         let pool = unsafe { &*bind.get_extra_info::<Arc<Pool>>() };
-        let (spec, cells) = evaluate(pool, &session_settings(bind), &source, &model)?;
+        let (spec, cells) = evaluate(pool, &Session::of(bind), &source, &model)?;
         bind.add_result_column("measure", varchar());
         for c in &spec.categories {
             bind.add_result_column(&c.name, varchar());

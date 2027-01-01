@@ -118,6 +118,34 @@ check("improv() while another session writes", dict(seen), {"one version": 50})
 if commits < 10:
     errors.append(f"the writer committed only {commits} times")
 
+# Sessions with a TEMP table f, and sessions without one, share the extension's
+# connections. The first always get the error, the others always their numbers.
+seen = collections.Counter()
+
+
+def session(t):
+    cur = con.cursor()
+    temp = t % 2 == 0
+    if temp:
+        cur.execute("CREATE TEMP TABLE f AS SELECT 0 AS k, -1 AS v")
+    for _ in range(ROUNDS):
+        try:
+            got = sorted(v for (v,) in cur.execute("SELECT value FROM improv('f', ?)", [one]).fetchall())
+            got = "right" if got == sorted(map(float, want_k.values())) else str(got)
+        except duckdb.Error as e:
+            got = "named" if '"f" is a TEMP table or view' in str(e) else str(e)
+        with lock:
+            seen["TEMP" if temp else "no TEMP", got] += 1
+
+
+ts = [threading.Thread(target=session, args=(t,)) for t in range(THREADS)]
+for t in ts:
+    t.start()
+for t in ts:
+    t.join()
+half = THREADS // 2 * ROUNDS
+check("TEMP tables of some sessions", dict(seen), {("TEMP", "named"): half, ("no TEMP", "right"): half})
+
 # improv() over a view that uses improv(): the outer call holds a connection
 # while the inner one needs another. With 2 connections and more callers than
 # that, a call works or says what to change; it never waits for good (the

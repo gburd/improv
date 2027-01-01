@@ -50,8 +50,14 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
   2 to 8), in one transaction, with the caller's settings that change what
   a query returns (`SESSION_SETTINGS` in `src/lib.rs`: the schema, the time
   zone, ...). It therefore sees committed data, not the calling
-  transaction's uncommitted writes, and not the caller's `TEMP` tables or
-  variables (they belong to one connection): materialize into a regular
+  transaction's uncommitted changes, and not the caller's variables. Nor can
+  it read the caller's `TEMP` tables and views (they belong to one
+  connection), so a source that uses one is an error: `describe` in
+  `src/lib.rs` puts a `TEMP` view that cannot be read under each such name on
+  the extension's connection, and DuckDB's own binder then decides whether the
+  source uses it. The C API looks a `TEMP` name up but cannot list them, so the
+  names come from the source text and from a listing of all tables, views and
+  macros, which needs every attached database to answer. Materialize into a regular
   table first. The pool keeps the database open until the process ends (the
   C API gives an extension a connection only at `LOAD`, and no word when the
   database is closed); with `IMPROV_DUCKDB_POOL=0` there is no pool, the

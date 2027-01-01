@@ -32,6 +32,14 @@ this project follows [Semantic Versioning](https://semver.org/).
   `improv.status` showed no error. A restored position is no longer used. If
   you ran the repair on 0.15.1, the backup runbook has one statement that gets
   such a model going again.
+- **DuckDB: `improv()` no longer reads another table than your query would.**
+  It cannot read a `TEMP` table, and when a regular table had the same name it
+  read that one and said nothing: numbers from the wrong table.  The same
+  happened with a view or a table macro over the name.  A source that uses a
+  `TEMP` table or view now fails with an error that names it and says what to
+  do.  The check lists the tables of every attached database, so if one does
+  not answer (a Postgres server that is down), `improv()` fails until you
+  `DETACH` it.
 
 ## [0.15.1] - 2027-01-01
 

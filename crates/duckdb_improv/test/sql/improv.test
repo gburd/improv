@@ -594,13 +594,125 @@ W = V');
 ----
 model line 1: K: an input has a row for
 
-# The source is read on the extension's own connection: a TEMP table (one
-# connection's) is not visible to it.
+# The source is read on the extension's own connection, which cannot read the
+# caller's TEMP tables. A source that uses one is an error that names it, also
+# when a regular table has the same name, and from inside a view or a macro.
 statement ok
-CREATE TEMP TABLE tmp_sales AS SELECT * FROM sales;
+CREATE TABLE shadowed AS SELECT 1 AS k, 10 AS v;
+
+statement ok
+CREATE VIEW over_shadowed AS FROM shadowed;
+
+statement ok
+CREATE VIEW over_view AS FROM over_shadowed;
+
+statement ok
+CREATE MACRO shadowed_macro() AS TABLE FROM shadowed;
+
+statement ok
+CREATE TEMP TABLE shadowed AS SELECT 1 AS k, -10 AS v;
+
+statement ok
+CREATE TEMP TABLE only_temp AS SELECT 1 AS k, -1 AS v;
 
 statement error
-SELECT * FROM improv('tmp_sales', 'category Time = year
-Q = 1');
+SELECT value FROM improv('shadowed', 'category K = k
+input V = v
+W = V');
 ----
-improv: cannot read source "tmp_sales"
+"shadowed" is a TEMP table or view
+
+statement error
+SELECT value FROM improv('main.SHADOWED', 'category K = k
+input V = v
+W = V');
+----
+"shadowed" is a TEMP table or view
+
+statement error
+SELECT value FROM improv('over_view', 'category K = k
+input V = v
+W = V');
+----
+"shadowed" is a TEMP table or view
+
+statement error
+SELECT value FROM improv('FROM shadowed_macro()', 'category K = k
+input V = v
+W = V');
+----
+"shadowed" is a TEMP table or view
+
+statement error
+SELECT value FROM improv('only_temp', 'category K = k
+input V = v
+W = V');
+----
+"only_temp" is a TEMP table or view
+
+statement error
+SELECT value FROM improv('SELECT 1 AS k, "1" AS v FROM (PIVOT shadowed ON k USING sum(v))', 'category K = k
+input V = v
+W = V');
+----
+"shadowed" is a TEMP table or view
+
+# A view over a name that is a table nowhere but in the caller's session.
+statement ok
+CREATE TABLE gone AS SELECT 1 AS k, 1 AS v;
+
+statement ok
+CREATE VIEW over_gone AS FROM gone;
+
+statement ok
+DROP TABLE gone;
+
+statement ok
+CREATE TEMP TABLE gone AS SELECT 1 AS k, -1 AS v;
+
+statement error
+SELECT value FROM improv('over_gone', 'category K = k
+input V = v
+W = V');
+----
+"gone" is a TEMP table or view
+
+# The name alone does not make a source use the table.
+query R
+SELECT value FROM improv('WITH shadowed AS (SELECT 1 AS k, 30 AS v) FROM shadowed', 'category K = k
+input V = v
+W = V');
+----
+30.0
+
+query R
+SELECT value FROM improv('memory.main.shadowed', 'category K = k
+input V = v
+W = V');
+----
+10.0
+
+# A TEMP view hides a regular one that only another view names.
+statement ok
+CREATE TEMP VIEW over_shadowed AS SELECT 1 AS k, -20 AS v;
+
+statement error
+SELECT value FROM improv('over_view', 'category K = k
+input V = v
+W = V');
+----
+"over_shadowed" is a TEMP table or view
+
+statement ok
+DROP VIEW temp.over_shadowed;
+
+statement ok
+DROP TABLE temp.shadowed;
+
+# Nothing of the check stays on the extension's connections.
+query R
+SELECT value FROM improv('over_view', 'category K = k
+input V = v
+W = V');
+----
+10.0

@@ -354,6 +354,53 @@ pub fn describe_pivot_sql(source: &str) -> String {
     format!("DESCRIBE SELECT * FROM {}", source_sql(source))
 }
 
+/// The SQL listing what a source may lead to: the name of every table and
+/// view, and the text of every view and macro. A view can use a name that is
+/// no table, which a file or a Python variable then answers.
+pub const NAMES_SQL: &str = "SELECT table_name FROM system.main.duckdb_tables() \
+     UNION SELECT unnest([view_name, sql]) FROM system.main.duckdb_views() WHERE NOT internal \
+     UNION SELECT macro_definition FROM system.main.duckdb_functions() \
+     WHERE NOT internal AND macro_definition IS NOT NULL";
+
+/// Every part of `text`, a name or some SQL, that may be the name of a table:
+/// all of it, its words, and what stands between quotes.
+pub fn possible_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_ascii() && !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .chain(text.split('"'))
+        .chain(text.split('\''))
+        .chain([text])
+        .filter(|name| !name.is_empty())
+}
+
+/// The missing table that the trap for the `i`-th name reads.
+fn trap_target(i: usize) -> String {
+    format!("improv_no_table_{i}_")
+}
+
+/// The SQL that makes each of `names` a trap: a `TEMP` view that cannot be
+/// read, since the table under it is gone. A `TEMP` name comes before all
+/// others, so DuckDB itself then decides whether a source uses the name, also
+/// from inside a view or a macro, and fails if it does. Run it in a
+/// transaction that is rolled back.
+pub fn traps_sql(names: &[String]) -> String {
+    let trap = |(i, name): (usize, &String)| {
+        let (target, name) = (trap_target(i), pm::quote_ident(name));
+        format!(
+            "CREATE TEMP TABLE {target}(x INTEGER); \
+             CREATE OR REPLACE TEMP VIEW {name} AS FROM temp.main.{target}; \
+             DROP TABLE temp.main.{target};"
+        )
+    };
+    names.iter().enumerate().map(trap).collect()
+}
+
+/// The name among `names` whose trap ([`traps_sql`]) caused `error`.
+pub fn trapped<'a>(names: &'a [String], error: &str) -> Option<&'a str> {
+    let hit = |(i, _): &(usize, &String)| error.contains(&format!("{} ", trap_target(*i)));
+    let (_, name) = names.iter().enumerate().find(hit)?;
+    Some(name)
+}
+
 /// The SQL listing a category's items: its column's distinct non-NULL values
 /// as text, in the column's own order (`ASC` in so many words: the user may
 /// have changed `default_order`). They are distinct as texts, like the

@@ -278,6 +278,31 @@ fn sql() {
     assert_eq!(line_of(input_sql("t", &s, &b, 0).unwrap_err()), 5);
 }
 
+#[test]
+fn temp_name_traps() {
+    let names = |s| possible_names(s).collect::<Vec<_>>();
+    for (source, name) in [
+        ("main.sales", "sales"),
+        ("SELECT max(v) FROM t1, (FROM Ünï)", "Ünï"),
+        ("FROM \"two words\" -- t", "two words"),
+        ("query_table('a b')", "a b"),
+        ("a \"b", "a \"b"),
+    ] {
+        assert!(names(source).contains(&name), "{source}: {name}");
+    }
+    let names = ["a".to_string(), "b\"c".to_string()];
+    assert_eq!(
+        traps_sql(&names[1..]),
+        "CREATE TEMP TABLE improv_no_table_0_(x INTEGER); \
+         CREATE OR REPLACE TEMP VIEW \"b\"\"c\" AS FROM temp.main.improv_no_table_0_; \
+         DROP TABLE temp.main.improv_no_table_0_;"
+    );
+    let error = |i: usize| format!("Catalog Error: Table with name improv_no_table_{i}_ does not");
+    assert_eq!(trapped(&names, &error(1)), Some("b\"c"));
+    assert_eq!(trapped(&names, &error(10)), None);
+    assert_eq!(trapped(&names, "Table with name a does not exist"), None);
+}
+
 /// The canonical Time x Product oracle (values checked by hand).
 fn oracle() -> Vec<Row> {
     let s = parse_spec(REVENUE).unwrap();

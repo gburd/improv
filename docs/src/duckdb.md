@@ -242,11 +242,19 @@ improv: model line 7: definition: parse error at 9: unknown measure: Revnue
   all of it in one transaction. It means what it means in your session:
   the schema `USE` chose, the time zone and calendar, `file_search_path`,
   `integer_division` and `ieee_floating_point_ops` apply.
-- Three things of your session do not reach it. Rows your transaction has
-  written but not committed are not seen. A `TEMP` table is not either: its
-  name is an error, or, if a regular table has the same name, that table is
-  read. And `getvariable('x')` is NULL. Copy what you need into a regular
-  table first, and write a variable's value into the source text.
+- It cannot read your `TEMP` tables and views. A source that uses one fails
+  and names it, also when a regular table has the same name, and when a view
+  or a table macro uses it: `"sales" is a TEMP table or view, which only the
+  connection that made it can read`. Copy it into a regular table with another
+  name first.
+- To check that, each call lists the tables and views of every attached
+  database. If one of them does not answer, such as a Postgres server that is
+  down, the call fails even for a local source: `DETACH` that database.
+- Three other things of your session do not reach the source, and there is no
+  error. Changes of a transaction you have not committed are not seen: not
+  new rows, and not a table you created or dropped. `getvariable('x')` is
+  NULL: write the value into the source text. And a `TEMP` macro is not seen,
+  so a regular macro of the same name is used.
 - A source can use `improv()` itself, for example a view over a model. Each
   level takes one connection of the pool while it runs. When all of them are
   held by calls that wait for one more, a call fails and names
