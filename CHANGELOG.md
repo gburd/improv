@@ -837,8 +837,8 @@ improv-server on a network.
   or its formulas did not build, and its audit log showed a password that
   holds a `/` or a `?`. If a log of yours has one, change that password.
 - **Dependency updates** for the advisories published since 0.15.0:
-  serde_json 1.0.158 (RUSTSEC-2026-0649, -0650, -0659), zbus 5.19.2
-  (RUSTSEC-2026-0724, -0740) and zvariant 5.15.2 (RUSTSEC-2026-0741), in
+  serde_json 1.0.158 (RUSTSEC-2026-0649, -0650, -0659), zbus 5.19.3
+  (RUSTSEC-2026-0724, -0740, -0752) and zvariant 5.15.2 (RUSTSEC-2026-0741), in
   every lockfile; url 2.5.9 in pg_improv's too. The yanked wasmi,
   owned_ttf_parser, serde and pin-project-lite releases are replaced.
 - **DuckDB: the source of `improv()` can only be read.** A source text with
