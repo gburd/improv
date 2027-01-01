@@ -235,10 +235,13 @@ It changes the model where `EditCell` and `DefineMeasure` allow:
 owner. A definition cannot read a measure the role may not. When a table
 refuses the change (a constraint, a trigger, a dependent view), the role
 learns the kind of failure and its SQLSTATE, and nothing of the row: the
-server log has the details. Each change
-adds a row to `improv.policy_audit`; a refusal is logged by the server as
-one `pg_improv audit:` line. A change to the policies, the groups or a
-role's memberships applies from another session's next statement.
+server log has the details. What the owner's triggers and
+functions raise meanwhile (`RAISE NOTICE`, `WARNING`, `INFO`) can quote a row
+too, so it goes to the server log alone, as far as `log_min_messages` lets
+it; the default leaves NOTICE and INFO out. The owner still sees all of it.
+Each change adds a row to `improv.policy_audit`; a refusal is logged by the
+server as one `pg_improv audit:` line. A change to the policies, the groups
+or a role's memberships applies from another session's next statement.
 
 A restricted role needs `improv_reader`, a role the extension makes
 (`GRANT improv_reader TO ann`, as a superuser or an `improv_admin`): it

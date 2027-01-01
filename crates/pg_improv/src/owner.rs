@@ -147,8 +147,19 @@ pub(crate) fn as_role<R>(role: Option<pg_sys::Oid>, f: impl FnOnce() -> Res<R>) 
 /// value, and a constraint's name often a column's.  So the role gets
 /// `failed` with the error's SQLSTATE and kind, and the server log the rest.
 /// An `Err` of `f` is returned as it is: its text is the caller's to check.
+/// What the owner's triggers and functions say meanwhile (RAISE NOTICE) can
+/// quote it too: the role gets none of it, and the server log what
+/// log_min_messages lets through, as always.
 pub(crate) fn conceal<R>(failed: &str, f: impl FnOnce() -> Res<R>) -> Res<R> {
     let f = std::panic::AssertUnwindSafe(f);
+    // client_min_messages would not do: INFO is sent whatever it says.
+    // SAFETY: a backend global, read and set on the backend thread; the
+    // `finally` below restores it on success and on error.
+    let client = unsafe {
+        let client = pg_sys::whereToSendOutput;
+        pg_sys::whereToSendOutput = pg_sys::CommandDest::DestNone;
+        client
+    };
     let r = PgTryBuilder::new(move || {
         // The whole wrapper, not its field: closures capture disjointly.
         let f = f;
@@ -165,6 +176,8 @@ pub(crate) fn conceal<R>(failed: &str, f: impl FnOnce() -> Res<R>) -> Res<R> {
             ),
         })
     })
+    // SAFETY: as above.
+    .finally(move || unsafe { pg_sys::whereToSendOutput = client })
     .execute();
     let (code, message, detail) = match r {
         Ok(r) => return Ok(r?),

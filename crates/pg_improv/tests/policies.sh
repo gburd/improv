@@ -209,10 +209,12 @@ eq "$(U=ed q "SELECT improv.define('m','Triple = Revenue * 4', replace => true)"
 U=ed q "SELECT improv.drop_measure('m','Triple')" >/dev/null
 # What the owner's tables refuse is refused without a word of what they hold:
 # Price (10, hidden from ed), an unbound column, a constraint's or a view's
-# name. The server log has all of it, and the owner still sees it.
+# name. The server log has all of it, and the owner still sees it. So with
+# what the owner's triggers say of them, INFO too, which no setting holds back.
 q "ALTER TABLE sales ADD note text DEFAULT 'boss earns 900k', ADD CONSTRAINT price_and_qty CHECK (qty >= 0),
    ADD CONSTRAINT one_note UNIQUE (qty, note)"
 q "CREATE FUNCTION no_five() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN
+     RAISE NOTICE 'price was %', OLD.price; RAISE INFO 'price was %', OLD.price; RAISE WARNING 'price was %', OLD.price;
      IF NEW.qty = 55 THEN RAISE EXCEPTION 'not at price %', NEW.price; END IF; RETURN NEW; END \$\$"
 q "CREATE TRIGGER no_five BEFORE UPDATE ON sales FOR EACH ROW EXECUTE FUNCTION no_five()"
 U=ed q "SELECT improv.define('m','Dep = Revenue * 5')" >/dev/null
@@ -225,6 +227,27 @@ refused() { # sql, kind: as ed, the whole output with VERBOSITY verbose, so DETA
 	has "$out" "improv model \"m\" could not make the change ($2): the server log has the details" "ed: $1"
 	for secret in 900k price note board_pack 10,; do lacks "$out" "$secret" "ed: $1"; done
 }
+quiet() { # sql: as ed, it succeeds and says nothing but its result
+	local out
+	out=$(U=ed q "$1" 2>&1) || fail "ed: $1: $out"
+	lacks "$out" price "ed: $1"
+}
+quiet "$(SET 7)"
+quiet "$(SET 5)"
+grep -q 'WARNING:  price was 10' "$D/log" || fail "the server log has what a trigger says"
+out=$(U=alice q "$(SET 5)" 2>&1)
+for level in NOTICE INFO WARNING; do has "$out" "$level:  price was 10" "the owner sees what a trigger says"; done
+q "CREATE FUNCTION loud() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE INFO 'price: a result row'; RETURN NULL; END \$\$;
+   CREATE TRIGGER loud AFTER INSERT OR UPDATE ON improv_m.dep EXECUTE FUNCTION loud();
+   CREATE FUNCTION loud_drop() RETURNS event_trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE INFO 'price: a drop'; END \$\$;
+   CREATE EVENT TRIGGER loud_drop ON sql_drop EXECUTE FUNCTION loud_drop()"
+has "$(U=alice q "SELECT improv.define('m','Dep = Revenue * 6', replace => true)" 2>&1)" "INFO:  price: a result row" "the owner's define"
+quiet "SELECT improv.define('m','Dep = Revenue * 5', replace => true)"
+quiet "SELECT improv.define('m','Gone = Revenue * 5')"
+quiet "SELECT improv.drop_measure('m','Gone')"
+U=alice q "SELECT improv.define('m','Gone = Revenue * 5')" >/dev/null
+has "$(U=alice q "SELECT improv.drop_measure('m','Gone')" 2>&1)" "INFO:  price: a drop" "the owner's drop_measure"
+q "DROP EVENT TRIGGER loud_drop"
 refused "$(SET -1)" "check violation"
 refused "$(SET 30)" "unique violation"
 refused "$(SET 55)" "raise exception"
@@ -250,7 +273,7 @@ grep -q '"who":"ann","model":"m","action":"DefineMeasure","resource":"Mine"' "$D
 has "$(U=ann e "SELECT improv.bind_measure('m','B','sales','qty')")" "permission denied" "a restricted role binds nothing"
 has "$(U=ed e "SELECT improv.recalc('m')")" "permission denied" "nor recalcs"
 eq "$(U=alice q "SELECT string_agg(action || ':' || who || ':' || resource, ',' ORDER BY at) FROM improv.policy_audit WHERE who = 'ed'")" \
-	"EditCell:ed:1 cells,DefineMeasure:ed:Triple,DefineMeasure:ed:Triple,DefineMeasure:ed:Triple,DefineMeasure:ed:Dep,DefineMeasure:ed:Dep" "ed's changes are audited"
+	"EditCell:ed:1 cells,DefineMeasure:ed:Triple,DefineMeasure:ed:Triple,DefineMeasure:ed:Triple,DefineMeasure:ed:Dep,EditCell:ed:1 cells,EditCell:ed:1 cells,DefineMeasure:ed:Dep,DefineMeasure:ed:Gone,DefineMeasure:ed:Gone,DefineMeasure:ed:Dep" "ed's changes are audited"
 echo "ok: allowed edits and defines run as the owner and are audited; denied ones write nothing and are logged"
 
 # ---- 6. the owner is never locked out -----------------------------------------

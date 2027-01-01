@@ -812,7 +812,13 @@ improv-server on a network.
   Postgres's own error. For a `CHECK` or `NOT NULL` that error prints the
   whole row, with measures the policies hide and columns no measure binds.
   The role now gets the kind of failure and its SQLSTATE; the details go to
-  the server log, and the owner still sees them.
+  the server log, and the owner still sees them. The same holds for what the
+  owner's triggers say: a `RAISE NOTICE 'price was %', OLD.price` on the
+  bound table reached the role even when its edit went through. Notices,
+  warnings and `INFO` messages raised while the change runs as the owner now
+  go to the server log only, as far as `log_min_messages` lets them. A role
+  that writes the bound table by SQL no longer gets those its model's
+  recompute raises.
 - **Passwords stay out of messages and logs.** `improv init` and the TUI's
   "cannot open model" printed the whole database URL, password included.
   improv-server wrote it to its log when a store's policies could not be read
