@@ -503,10 +503,12 @@ fn undo_and_redo_are_per_session() {
         })
     };
     a.serve(&ann(), "s1", edit(1.0)).unwrap();
-    a.serve(&ann(), "s2", edit(2.0)).unwrap();
-    // s1 undoes its own edit: the cell goes back to what s1 replaced.
+    let b25 = [(1, 10), (2, 21)];
+    a.serve(&ann(), "s2", edit1(101, &b25, 2.0)).unwrap();
+    // s1 undoes its own edit, not the one s2 made after it.
     a.serve(&ann(), "s1", Request::Undo).unwrap();
     assert_eq!(cell(&a, 101, &A25), Some(WireValue::Number(100.0)));
+    assert_eq!(cell(&a, 101, &b25), Some(WireValue::Number(2.0)));
     a.serve(&ann(), "s1", Request::Redo).unwrap();
     assert_eq!(cell(&a, 101, &A25), Some(WireValue::Number(1.0)));
     assert!(
@@ -1396,8 +1398,7 @@ fn overwritten_under_the_handle(a: &mut Authority, path: &str) {
 }
 
 /// Undo and redo at their edges: a new step empties redo; another
-/// session's edit between is kept by a structural undo and written over by
-/// a cell undo (it restores what this session replaced); an undo after
+/// session's edit between is kept by a structural undo; an undo after
 /// an outside reload still applies; an undo whose cell is gone is refused
 /// with the edit's index and keeps nothing; and only the last 100 steps
 /// are kept.
@@ -1411,13 +1412,6 @@ fn undo_edges_reloads_other_sessions_and_depth() {
     a.serve(&ann(), "s1", edit1(101, &A25, 2.0)).unwrap();
     let r = a.serve(&ann(), "s1", Request::Redo).unwrap_err();
     assert_eq!(said(r), (400, "nothing to redo".into()));
-    // Another session's edit of the same cell between: s1's undo writes
-    // back what s1 replaced (100); its redo, what s1 set (2).
-    a.serve(&ann(), "s2", edit1(101, &A25, 3.0)).unwrap();
-    a.serve(&ann(), "s1", Request::Undo).unwrap();
-    assert_eq!(q(&a), Some(WireValue::Number(100.0)));
-    a.serve(&ann(), "s1", Request::Redo).unwrap();
-    assert_eq!(q(&a), Some(WireValue::Number(2.0)));
     // After an outside write (a reload), the undo still applies, over the
     // reloaded model, and keeps the outside change.
     let mut other = improv_store::Store::open(&path).unwrap();
@@ -2404,6 +2398,93 @@ fn a_structural_undo_keeps_what_others_built() {
     assert_eq!(cell(&a, 100, &[(2, 20)]), Some(WireValue::Number(11.0)));
 }
 
+/// An undo writes back the cells that still hold what the session's edit
+/// gave them, leaves those someone changed since, and says how many; redo
+/// does the same.
+#[test]
+fn a_cell_undo_leaves_what_others_changed_since() {
+    let (mut a, path) = seeded();
+    let bob = Principal::user("bob");
+    let b25 = [(1, 10), (2, 21)];
+    let held = |a: &Authority| [cell(a, 101, &A25), cell(a, 101, &b25)];
+    let n = |v: f64| Some(WireValue::Number(v));
+    done(&mut a, edit1(101, &A25, 1.0));
+    a.serve(&bob, "bob", edit1(101, &A25, 999.0)).unwrap();
+    let said = done(&mut a, Request::Undo).message;
+    assert_eq!(held(&a), [n(999.0), n(50.0)], "bob's stays");
+    assert_eq!(said, "nothing undone: 1 cell changed since");
+    let r = refused(&mut a, Request::Redo);
+    assert_eq!(r.body.error, "nothing to redo");
+
+    // Two cells, and bob changes one of them: hers alone goes, and returns.
+    let both = |x, y| {
+        Request::Edit(EditReq {
+            edits: vec![set(101, &A25, Some(x)), set(101, &b25, Some(y))],
+        })
+    };
+    done(&mut a, both(2.0, 3.0));
+    a.serve(&bob, "bob", edit1(101, &b25, 7.0)).unwrap();
+    let said = done(&mut a, Request::Undo).message;
+    assert_eq!(held(&a), [n(999.0), n(7.0)]);
+    assert_eq!(said, "undone, but for 1 cell changed since");
+    let revenue = cell(&a, 102, &A25);
+    assert_eq!(revenue, n(9990.0), "recalculated");
+    assert_eq!(done(&mut a, Request::Redo).message, "redone");
+    assert_eq!(held(&a), [n(2.0), n(7.0)]);
+
+    // Bob changes one between her undo and her redo.
+    done(&mut a, both(4.0, 5.0));
+    assert_eq!(done(&mut a, Request::Undo).message, "undone");
+    a.serve(&bob, "bob", edit1(101, &A25, 8.0)).unwrap();
+    let said = done(&mut a, Request::Redo).message;
+    assert_eq!(held(&a), [n(8.0), n(5.0)]);
+    assert_eq!(said, "redone, but for 1 cell changed since");
+    let stored = improv_store::Store::open(&path).unwrap().load_model();
+    assert_eq!(stored.unwrap().inputs, a.model().inputs);
+}
+
+/// A structural undo or redo that would drop a cell someone set since is
+/// refused as a conflict, and the cell stays.
+#[test]
+fn a_structural_undo_does_not_drop_cells_set_since() {
+    let (mut a, path) = seeded();
+    let bob = Principal::user("bob");
+    let free = Request::Define(DefineReq {
+        name: Some("Free".into()),
+        categories: Some(vec![2]),
+        ..Default::default()
+    });
+    let id = done(&mut a, free).id.unwrap();
+    a.serve(&bob, "bob", edit1(id, &[(2, 20)], 5.0)).unwrap();
+    let r = a.serve(&ann(), "s1", Request::Undo);
+    assert_eq!(cell(&a, id, &[(2, 20)]), Some(WireValue::Number(5.0)));
+    assert_eq!(
+        said(r.unwrap_err()),
+        (
+            409,
+            "cells it would remove were set since: this step can no longer be undone".into()
+        )
+    );
+    let stored = improv_store::Store::open(&path).unwrap().load_model();
+    assert_eq!(stored.unwrap().inputs, a.model().inputs);
+
+    // Ann deletes an item and takes that back; bob then sets one of its
+    // cells, so she cannot delete it again by a redo.
+    done(&mut a, Request::DeleteItem(11));
+    done(&mut a, Request::Undo);
+    let a26 = [(1, 11), (2, 20)];
+    a.serve(&bob, "bob", edit1(101, &a26, 6.0)).unwrap();
+    let r = a.serve(&ann(), "s1", Request::Redo);
+    assert_eq!(cell(&a, 101, &a26), Some(WireValue::Number(6.0)));
+    assert_eq!(
+        said(r.unwrap_err()),
+        (
+            409,
+            "cells it would remove were set since: this step can no longer be redone".into()
+        )
+    );
+}
+
 /// An enum cell takes its index, as typed; nothing else.
 #[test]
 fn enum_cells_are_set_by_index() {
@@ -2579,20 +2660,25 @@ fn undo_history_keeps_the_newest_sessions_of_each_caller() {
 /// and only of the caller who is over it.
 #[test]
 fn undo_history_is_bounded_by_its_cells() {
-    let (mut a, _) = seeded();
+    let mut a = Authority::open(&stored(&grid(2, 101))).unwrap();
     let bob = Principal::user("bob");
-    a.serve(&bob, "b", edit1(101, &A25, 1.0)).unwrap();
-    // 10,001 cells a step (one before, all of them after): 49 fit 500,000.
-    for i in 0..60 {
-        let edits = vec![set(101, &A25, Some(f64::from(i))); crate::authority::MAX_EDITS];
-        let batch = Request::Edit(EditReq { edits });
+    let first = [(1, 10_000), (2, 20_000)];
+    a.serve(&bob, "b", edit1(1, &first, 1.0)).unwrap();
+    // 20,000 cells a step (each before, and each after): 25 fit 500,000.
+    // Clearing empty cells counts, and is quick to save.
+    let cells = (1..=100).flat_map(|i| (0..100).map(move |j| [(1, 10_000 + i), (2, 20_000 + j)]));
+    let edits: Vec<_> = cells.map(|at| set(1, &at, None)).collect();
+    for i in 0..30 {
+        let batch = Request::Edit(EditReq {
+            edits: edits.clone(),
+        });
         a.serve(&ann(), &format!("s{}", i % 2), batch).unwrap();
     }
     let mut undone = |s: &str| {
         let undo = || a.serve(&ann(), s, Request::Undo).is_ok();
         std::iter::repeat_with(undo).take_while(|ok| *ok).count()
     };
-    assert_eq!([undone("s0"), undone("s1")], [24, 25]);
+    assert_eq!([undone("s0"), undone("s1")], [12, 13]);
     a.serve(&bob, "b", Request::Undo).unwrap();
 }
 

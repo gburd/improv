@@ -84,12 +84,17 @@ change that races another writer's gets 409.
 window, up to 64 characters) with each write; without it a token's writes
 share one stack. Undo writes back the cells an edit replaced (each checked
 as a new edit), or restores the structure and the cells a structural
-change dropped. When another session or program has changed the structure
-since, a structural undo or redo is refused with 409 and changes nothing,
-since it would take their change back too; the step is then spent. For
-each caller (a token's name) the server keeps the 100 sessions used last,
-100 steps in each, and 500,000 cells in all; past that the oldest steps
-go. A restart forgets them all.
+change dropped. A cell that no longer holds what the edit gave it stays
+as it is: someone else changed it, or the column it is bound to rounded
+it. The answer's `message` says how many did (`undone, but for 1 cell
+changed since`, or `nothing undone: 1 cell changed since`). When another
+session or program has changed the structure since, or set a cell that a
+structural undo would remove, that undo is refused with 409 and changes
+nothing, since it would take their change back too. A redo follows the
+same rules, and a refused step is spent. For each caller (a token's name)
+the server keeps the 100 sessions used last, 100 steps in each, and
+500,000 cells in all; past that the oldest steps go. A restart forgets
+them all.
 
 ## Authentication
 

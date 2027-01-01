@@ -154,21 +154,22 @@ fn edit_cells(g: &Gate, m: &Model, id: MeasureId) -> &'static str {
     }
 }
 
-/// One undo step: the model before a change (without its cells for a
-/// structural one), or the cells a batch replaced.
+/// One undo (or redo) step: the model before a change (without its cells
+/// for a structural one), or the cells a batch replaced.
 enum Step {
     /// The structure before (no cells) with its version, the version the
     /// change made (undone only while the model is still at it, or it
     /// would take back what others built since), and the cells the change
-    /// dropped.
+    /// dropped or brought back: any other cell with no place in `before`
+    /// was set since.
     Structure {
         before: Box<Model>,
         version: u64,
         after: u64,
-        dropped: Cells,
+        moved: Cells,
     },
-    /// The cells before a batch, and as it set them: undo writes the
-    /// first, redo the second, whatever others wrote between.
+    /// The cells before a batch, and the same cells as it left them: each
+    /// goes back only while it still holds that.
     Cells(Cells, Cells),
 }
 
@@ -176,9 +177,9 @@ impl Step {
     /// How much it holds, in cells; an item or a measure counts as one.
     fn size(&self) -> usize {
         match self {
-            Step::Structure {
-                before, dropped, ..
-            } => before.items.len() + before.measures.len() + dropped.len(),
+            Step::Structure { before, moved, .. } => {
+                before.items.len() + before.measures.len() + moved.len()
+            }
             Step::Cells(before, after) => before.len() + after.len(),
         }
     }
@@ -618,7 +619,7 @@ impl Authority {
         // wrote the row it is bound to): the caller has not seen what it
         // holds now, so they are told, and it is not overwritten.
         let mut tries = 0;
-        let (before, after) = loop {
+        let before = loop {
             let checked = self.check_edits(who, &req.edits)?;
             match self.apply_cells(checked.clone()) {
                 Err(r) if r.status == 409 && tries < 3 => {
@@ -633,9 +634,12 @@ impl Authority {
                         return Err(r);
                     }
                 }
-                r => break (r?, checked),
+                r => break r?,
             }
         };
+        let after = (before.iter())
+            .map(|(m, at, _)| (*m, at.clone(), self.model.input(*m, at).cloned()))
+            .collect();
         self.record(who, session, Step::Cells(before, after));
         Ok(Done {
             version: self.version(),
@@ -778,7 +782,7 @@ impl Authority {
         id: Option<u32>,
     ) -> Answer<Done> {
         let (version, after) = (self.structure_version, self.new_structure());
-        let (previous, dropped) = self.adopt(candidate, after, Vec::new())?;
+        let (previous, moved) = self.adopt(candidate, after, Vec::new())?;
         self.record(
             who,
             session,
@@ -786,7 +790,7 @@ impl Authority {
                 before: Box::new(previous),
                 version,
                 after,
-                dropped,
+                moved,
             },
         );
         Ok(Done {
@@ -799,33 +803,24 @@ impl Authority {
     /// Swap in a structure, `version`: keep the cells it still has room for, add
     /// `restore` (the cells an undone change dropped) where none is set,
     /// check it builds, save it. Returns the structure it replaced and the
-    /// cells this change dropped.
+    /// cells this change dropped or added back.
     fn adopt(
         &mut self,
         mut candidate: Model,
         version: u64,
         restore: Cells,
     ) -> Answer<(Model, Cells)> {
-        let fits = |c: &Model, m: &MeasureId, at: &Coordinate| {
-            c.measures.get(m).is_some_and(|x| {
-                x.is_input()
-                    && at.dims.len() == x.categories.len()
-                    && at.dims.iter().all(|(k, i)| {
-                        x.categories.contains(k)
-                            && c.items.get(i).is_some_and(|it| it.category == *k)
-                    })
-            })
-        };
-        let mut dropped = Vec::new();
+        let mut moved = Vec::new();
         for ((m, at), v) in &self.model.inputs {
             if fits(&candidate, m, at) {
                 candidate.inputs.insert((*m, at.clone()), v.clone());
             } else {
-                dropped.push((*m, at.clone(), Some(v.clone())));
+                moved.push((*m, at.clone(), Some(v.clone())));
             }
         }
         for (m, at, v) in restore {
             if let (Some(v), true) = (v, fits(&candidate, &m, &at)) {
+                moved.push((m, at.clone(), Some(v.clone())));
                 candidate.inputs.entry((m, at)).or_insert(v);
             }
         }
@@ -838,7 +833,7 @@ impl Authority {
         self.snapshot = snap;
         self.push_log(None);
         previous.inputs.clear();
-        Ok((previous, dropped))
+        Ok((previous, moved))
     }
 
     /// The structure a request asks for, checked; nothing changes yet.
@@ -1426,10 +1421,11 @@ impl Authority {
     }
 
     /// Undo (or redo) `session`'s last step. A structure step restores the
-    /// structure (refused when another change moved it since, or when it no
-    /// longer builds); a cell step writes the cells back as they were, each
-    /// still checked for `who`. A refused step is spent.
+    /// structure (refused when another change moved it since, when it would
+    /// drop cells set since, or when it no longer builds); a cell step writes
+    /// the cells back ([`Authority::put_back`]). A refused step is spent.
     fn undo(&mut self, who: &Principal, session: &str, redo: bool) -> Answer<Done> {
+        let done = if redo { "redone" } else { "undone" };
         // A session with no history gets none: it would push one out.
         let mine = self.undo.get(&who.user);
         let known = mine.is_some_and(|m| m.iter().any(|h| h.session == session));
@@ -1445,61 +1441,100 @@ impl Authority {
                 "nothing to undo"
             }));
         };
-        let result = match step {
+        let (inverse, message) = match step {
             Step::Structure {
                 before,
                 version,
                 after,
-                dropped,
+                moved,
             } => {
                 let access = self.access(who);
                 let g = self.gate(&access);
                 if !g.allows(Action::DefineMeasure, &Resource::Model)
                     || !g.allows(Action::EditStructure, &Resource::Model)
                 {
-                    Err(Refusal::forbidden())
-                } else if self.structure_version != after {
-                    Err(Refusal::conflict(format!(
-                        "the model's structure changed since: this step can no longer be {}",
-                        if redo { "redone" } else { "undone" }
-                    )))
-                } else {
-                    self.adopt(*before, version, dropped)
-                        .map(|(prev, dropped)| Step::Structure {
-                            before: Box::new(prev),
-                            version: after,
-                            after: version,
-                            dropped,
-                        })
-                        .map_err(|r| self.scrubbed(who, r))
+                    return Err(Refusal::forbidden());
                 }
+                let too_late = |why: &str| {
+                    let why = format!("{why} since: this step can no longer be {done}");
+                    Err(Refusal::conflict(why))
+                };
+                if self.structure_version != after {
+                    return too_late("the model's structure changed");
+                }
+                if self.drops_others(&before, &moved) {
+                    return too_late("cells it would remove were set");
+                }
+                let (previous, moved) = self
+                    .adopt(*before, version, moved)
+                    .map_err(|r| self.scrubbed(who, r))?;
+                let inverse = Step::Structure {
+                    before: Box::new(previous),
+                    version: after,
+                    after: version,
+                    moved,
+                };
+                (Some(inverse), done.to_owned())
             }
-            Step::Cells(before, after) => {
-                let cells = if redo { &after } else { &before };
-                let edits: Vec<CellEdit> = (cells.iter())
-                    .map(|(m, at, v)| CellEdit {
-                        measure: m.0,
-                        at: encode_coord(at).to_vec(),
-                        value: v.as_ref().map(WireValue::from_value),
-                    })
-                    .collect();
-                self.check_edits(who, &edits)
-                    .and_then(|checked| self.apply_cells(checked))
-                    .map(|_| Step::Cells(before, after))
-            }
+            Step::Cells(before, after) => self.put_back(who, &before, &after, done)?,
         };
-        let inverse = result?;
         let h = self.history(who, session);
         match redo {
-            false => h.redo.push(inverse),
-            true => h.undo.push(inverse),
+            false => h.redo.extend(inverse),
+            true => h.undo.extend(inverse),
         }
         self.trim(who);
         Ok(Done {
             version: self.version(),
-            message: if redo { "redone" } else { "undone" }.into(),
+            message,
             id: None,
         })
+    }
+
+    /// Whether the structure `before` has no place for a cell that is not
+    /// one of `moved`, or no longer as it was there: one set since that step.
+    fn drops_others(&self, before: &Model, moved: &Cells) -> bool {
+        let own: HashMap<_, _> = (moved.iter())
+            .map(|(m, at, v)| ((*m, at), v.as_ref()))
+            .collect();
+        (self.model.inputs.iter())
+            .filter(|((m, at), _)| !fits(before, m, at))
+            .any(|((m, at), v)| own.get(&(*m, at)) != Some(&Some(v)))
+    }
+
+    /// Write the cells back as `before` has them, where they still hold what
+    /// `after` has: the others were changed since, and stay. All are checked
+    /// for `who` first, so nothing is said of a cell they may not see.
+    /// Returns the step that reverses it, if any cell was written, and the
+    /// message, `done` and how many were not.
+    fn put_back(
+        &mut self,
+        who: &Principal,
+        before: &Cells,
+        after: &Cells,
+        done: &str,
+    ) -> Answer<(Option<Step>, String)> {
+        let edits: Vec<CellEdit> = (before.iter())
+            .map(|(m, at, v)| CellEdit {
+                measure: m.0,
+                at: encode_coord(at).to_vec(),
+                value: v.as_ref().map(WireValue::from_value),
+            })
+            .collect();
+        let cells: Cells = (self.check_edits(who, &edits)?.into_iter().zip(after))
+            .filter(|(_, (m, at, v))| self.model.input(*m, at) == v.as_ref())
+            .map(|(cell, _)| cell)
+            .collect();
+        let message = match (edits.len() - cells.len(), cells.len()) {
+            (0, _) => done.to_owned(),
+            (n, 0) => {
+                let left = plural(n, "cell");
+                return Ok((None, format!("nothing {done}: {left} changed since")));
+            }
+            (n, _) => format!("{done}, but for {} changed since", plural(n, "cell")),
+        };
+        let replaced = self.apply_cells(cells.clone())?;
+        Ok((Some(Step::Cells(replaced, cells)), message))
     }
 
     // -- changes ----------------------------------------------------------
@@ -1646,6 +1681,17 @@ fn build_engine(m: &Model) -> Result<(Option<Engine>, Snapshot), String> {
     }
     let (e, s) = Engine::new(m, &derived).map_err(|e| e.to_string())?;
     Ok((Some(e), s))
+}
+
+/// Whether `c` has a place for an input cell of `m` at `at`.
+fn fits(c: &Model, m: &MeasureId, at: &Coordinate) -> bool {
+    c.measures.get(m).is_some_and(|x| {
+        x.is_input()
+            && at.dims.len() == x.categories.len()
+            && at.dims.iter().all(|(k, i)| {
+                x.categories.contains(k) && c.items.get(i).is_some_and(|it| it.category == *k)
+            })
+    })
 }
 
 /// Set (or clear) each cell; returns what each held before them all, once

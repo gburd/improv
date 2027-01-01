@@ -19,8 +19,12 @@ the CHANGELOG.  What an agent has to know beyond that:
   `improv_engine::compiler::reshape` (readers of the edited formula take its
   new shape) and a switched-off formula through `Measure::formula_disabled`.
   Every front end and the server call them; do not write a second copy.
-- **Undo on a shared model:** a structural undo is refused when the structure
-  moved since.  Nothing computes inverse edits.
+- **Undo on a shared model:** a step holds only what its change touched.  A
+  cell goes back only while it still holds what the step left there.  On the
+  server a structural undo is refused when the structure moved since, or when
+  it would remove a cell set since; in the GUI and the TUI such a cell goes
+  with its measure or item, and redo brings it back.  Nothing computes
+  inverse edits.
 - **New ids:** the server takes them past every id a policy names or an open
   history holds.  The desktop GUI, the TUI, the CLI and pg_improv still use
   the highest id plus one (docs/src/policies.md says so).

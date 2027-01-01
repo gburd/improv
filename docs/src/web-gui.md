@@ -93,10 +93,13 @@ name](./server.md#without-tokens).
   **Model Browser** button, lists measures, categories and items, to
   open, rename, add and delete them.
 - **Undo** is per window session: each page load is a session, and its
-  Undo undoes its own changes, not another user's. Undoing a structural
+  Undo undoes its own changes, not another user's. A cell someone else
+  has changed since keeps their value, and the status line says how many
+  were left (`undone, but for 1 cell changed since`). Undoing a structural
   change (an added item, a deleted measure) is refused when someone else
-  has changed the structure since; cells they edited are kept. The server
-  keeps the last 100 steps, fewer when they are very large.
+  has changed the structure since, or set a cell that the undo would
+  remove: one in a measure you added, say. Redo follows the same rules.
+  The server keeps the last 100 steps, fewer when they are very large.
 - **Names** of categories, items, measures and views have at most 500
   characters.
 - **Live updates.** The page reads the server's change stream

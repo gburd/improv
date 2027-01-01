@@ -488,7 +488,7 @@ Example:
 
 **Redo** Scope: `write`.
 
-The session's last undone change.
+The session's last undone change, by the same rules as an undo.
 
 - Path parameter `x-improv-session`: `{"maxLength":64,"type":"string"}`.
 
@@ -531,7 +531,7 @@ Categories with their visible items, visible measures with formulas when shown, 
 
 **Undo** Scope: `write`.
 
-The session's last change (an edit batch, or a structural change with the cells it dropped). Cells written back are checked as new edits, with the same 409. A structural step is refused (409) when another change moved the structure since.
+The session's last change (an edit batch, or a structural change with the cells it dropped). Cells written back are checked as new edits, with the same 409. A cell changed since the edit stays as it is, and the message says how many did. A structural step is refused (409) when another change moved the structure since, or when it would remove a cell set since.
 
 - Path parameter `x-improv-session`: `{"maxLength":64,"type":"string"}`.
 

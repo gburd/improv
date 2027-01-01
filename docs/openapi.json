@@ -492,7 +492,7 @@
       "post": {
         "summary": "Redo",
         "x-improv-scope": "write",
-        "description": "The session's last undone change.",
+        "description": "The session's last undone change, by the same rules as an undo.",
         "parameters": [{ "$ref": "#/components/parameters/Session" }],
         "responses": {
           "200": {
@@ -547,7 +547,7 @@
       "post": {
         "summary": "Undo",
         "x-improv-scope": "write",
-        "description": "The session's last change (an edit batch, or a structural change with the cells it dropped). Cells written back are checked as new edits, with the same 409. A structural step is refused (409) when another change moved the structure since.",
+        "description": "The session's last change (an edit batch, or a structural change with the cells it dropped). Cells written back are checked as new edits, with the same 409. A cell changed since the edit stays as it is, and the message says how many did. A structural step is refused (409) when another change moved the structure since, or when it would remove a cell set since.",
         "parameters": [{ "$ref": "#/components/parameters/Session" }],
         "responses": {
           "200": {

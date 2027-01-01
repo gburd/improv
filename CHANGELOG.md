@@ -439,11 +439,15 @@ improv-server on a network.
   bound to a Postgres table it set the table's column to NULL. The answer is
   now 400, "'Price' is an input measure", as in the terminal UI.
 - **Undo in the web GUI and on improv-server no longer erases what other
-  people built.** Undoing a structural change (an added item, a deleted
-  measure) restored the whole structure from before it, so one Ctrl+Z also
-  removed the measures, items and cells others had added since. It is now
+  people built or typed.** Undoing a structural change (an added item, a
+  deleted measure) restored the whole structure from before it, so one Ctrl+Z
+  also removed the measures, items and cells others had added since. It is now
   refused (409, "the model's structure changed since") when another session or
-  program changed the structure after it.
+  program changed the structure after it, and when it would remove a cell set
+  since, such as one a colleague typed in the measure you added. Undoing an
+  edit of a cell that someone else had changed since put back the value from
+  before both; that cell now keeps their value, and the message says so
+  ("undone, but for 1 cell changed since"). Redo follows the same rules.
 - **Enum cells can be edited in the web GUI and on improv-server.** Every
   value was refused with "this measure holds enum indexes"; a whole number is
   now the index it names.
