@@ -2346,7 +2346,16 @@ fn a_formula_may_not_take_another_measures_id() {
         &["define", &db, "100", "D = CALL(dbl, Quantity)"],
         "measure id 100 is in use by Price",
     );
+    // Nor its own, when it has cells of its own.
+    for args in [
+        ["add-derived", &db, "100", "Price", "Quantity * 2"].as_slice(),
+        &["define", &db, "100", "Price = 1"],
+        &["define", &db, "100", "Price = CALL(dbl, Quantity)"],
+    ] {
+        fails_with(args, "\"Price\" is an input measure, and a formula would");
+    }
     assert_eq!(load(&db).measures, before.measures);
+    assert_eq!(load(&db).inputs, before.inputs);
     // Its own id and name: a new formula for it.
     ok(&["define", &db, "102", "Revenue = Price * Quantity * 2"]);
     stdout_has(&ok(&["eval", &db, "102"]), "= 140");

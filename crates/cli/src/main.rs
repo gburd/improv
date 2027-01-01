@@ -378,12 +378,21 @@ fn check_new(model: &Model, what: &str, id: u32, taken: bool, name: &str) -> Res
 }
 
 /// Refuse a derived measure that would replace another one, or be named like
-/// one or like a category. Its own id and name is a redefine.
+/// one or like a category. Its own id and name is a redefine, but not of a
+/// measure whose cells are typed, imported or bound to a table: the formula
+/// would drop them.
 fn check_definable(model: &Model, id: MeasureId, name: &str) -> Result<(), String> {
     if let Some(m) = model.measures.get(&id).filter(|m| m.name.0 != name) {
         return Err(format!(
             "measure id {} is in use by {}; pick another id",
             id.0, m.name.0
+        ));
+    }
+    let typed = |m: &&Measure| m.is_input() && !model.external_calls.contains_key(&id);
+    if model.measures.get(&id).filter(typed).is_some() {
+        return Err(format!(
+            "{name:?} is an input measure, and a formula would drop its cells: \
+             give the formula an id and a name of its own"
         ));
     }
     if let Some(m) = model.measure_by_name(name).filter(|m| m.id != id) {

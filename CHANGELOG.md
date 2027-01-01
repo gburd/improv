@@ -416,6 +416,11 @@ improv-server on a network.
   new formula, by its own id and name, works as before.
 - **The first example in `man improv` works.** Its two measures named no
   categories, so its `save-view` line failed.
+- **`improv define` and `add-derived` refuse an input measure.** `define 100
+  "Price = 1"` dropped the cells typed or imported there, and for a measure
+  bound to a Postgres table the next structural change set the table's column
+  to NULL. The TUI, improv-server and pg_improv refuse it too. Give the
+  formula an id and a name of its own.
 
 #### improv-server
 - **A formula typed over an input measure is refused by the server** (`Price =
