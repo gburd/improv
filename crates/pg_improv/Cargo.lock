@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "pg_improv"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "improv_core_model",
  "improv_engine",

@@ -16,7 +16,8 @@
 # (none set; one set filters the results), that the worker still follows
 # writes and the trigger, commit and manual models still recompute, that
 # define() still works, that pg_dump now keeps the model, and that the model
-# then moves to commit sync (0.10.0) and recomputes at COMMIT. From before
+# then moves to commit sync (0.10.0) and recomputes at COMMIT; and that
+# the updated catalog is a fresh one's. From before
 # 0.11.0: the per-model slot and publication give way to the shared
 # improv_db, and the model stays in sync through the switch.
 # Postgres runs from a private copy of PG_CONFIG's install, so the system's
@@ -124,6 +125,20 @@ model() { # name, relation
 as() { "$PG_BIN/psql" -h "$W" -p "$P" -U "$1" -d "$DB" -qAtX -v ON_ERROR_STOP=1 -c "$2"; }
 IDS="1, 2" # the one model p, and its measure Twice
 TOLD="SELECT string_agg(DISTINCT improv.cell_name($IDS, d, s), ',') FROM generate_series(0, 2) d, generate_series(0, 3) s"
+# The catalog, object by object: an updated one must be a fresh one.
+SHAPE="SELECT format('trigger %s %s %s', tgenabled, tgrelid::regclass, pg_get_triggerdef(oid)) FROM pg_trigger
+    WHERE NOT tgisinternal AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'improv'::regnamespace AND relname NOT LIKE 'sales%')
+  UNION ALL SELECT format('constraint %s %s %s', conrelid::regclass, conname, pg_get_constraintdef(oid)) FROM pg_constraint
+    WHERE connamespace = 'improv'::regnamespace AND contype <> 'n' AND conrelid::regclass::text NOT LIKE '%sales%'
+  UNION ALL SELECT format('function %s %s %s %s %s', oid::regprocedure, prosrc, proconfig, prosecdef,
+    (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(proacl) a)) FROM pg_proc WHERE pronamespace = 'improv'::regnamespace
+  UNION ALL SELECT format('column %s %s %s %s %s', a.attrelid::regclass, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid))
+    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE c.relnamespace = 'improv'::regnamespace AND c.relkind = 'r' AND c.relname NOT LIKE 'sales%' AND a.attnum > 0 AND NOT a.attisdropped
+  UNION ALL SELECT format('policy %s %s %s', polrelid::regclass, polname, pg_get_expr(polqual, polrelid)) FROM pg_policy
+    WHERE polrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'improv'::regnamespace)
+  UNION ALL SELECT format('dumped %s', o::regclass) FROM pg_extension, unnest(extconfig) o WHERE extname = 'pg_improv'
+  ORDER BY 1"
 results=()
 
 for from in "$@"; do
@@ -219,7 +234,10 @@ for from in "$@"; do
 		falcon=$(DB=p q "SELECT id FROM improv.item WHERE name = 'Falcon'")
 		DB=p q "SELECT improv.set_policies('p', 'permit (principal, action in Improv::Action::\"Read\", resource); forbid (principal == Improv::User::\"ros\", action == Improv::Action::\"ReadItem\", resource == Improv::Item::\"$falcon\");')" >/dev/null
 		DB=p q "SELECT improv.recalc('p')" >/dev/null
-		eq "$(DB=p as ros "$TOLD")" Falcon "$fv tells the role the hidden name (what the update must stop)"
+		# 0.15.1 no longer told it, and its policies no longer ask.
+		leaks=f told=
+		if older "$fv" 0.15.1; then leaks=t told=Falcon; fi
+		eq "$(DB=p as ros "$TOLD")" "$told" "$fv tells the role the hidden name (what the update must stop)"
 		"$PG_BIN/pg_dump" -h "$W" -p "$P" -U improv -Fc p >"$W/p.dump"
 	fi
 
@@ -258,6 +276,11 @@ for from in "$@"; do
 	q "ALTER EXTENSION pg_improv UPDATE"
 	wait "$poll_pid" || fail "the poll beside the update failed: $(cat "$W/poll.out")"
 	eq "$(q "SELECT extversion FROM pg_extension WHERE extname = 'pg_improv'")" "$to" "updated version"
+	"$PG_BIN/createdb" -h "$W" -p "$P" -U improv fresh
+	DB=fresh q "CREATE EXTENSION pg_improv"
+	DB=fresh q "$SHAPE" >"$W/shape.fresh"
+	q "$SHAPE" >"$W/shape.updated"
+	diff "$W/shape.fresh" "$W/shape.updated" >"$W/shape.diff" || fail "an updated catalog is not a fresh one: $(head -20 "$W/shape.diff")"
 	# 0.15.1: the policies the old release made, in place and restored from its
 	# dump: the same rows, no name, and a hidden name answers as a missing one.
 	if [ -n "$old_policies" ]; then
@@ -266,7 +289,7 @@ for from in "$@"; do
 		"$PG_BIN/pg_restore" -h "$W" -p "$P" -U improv -d pr --exit-on-error "$W/p.dump" 2>"$W/pr.err" || fail "restoring $fv's dump: $(cat "$W/pr.err")"
 		for db in p pr; do
 			eq "$(DB=$db q "SELECT extversion FROM pg_extension WHERE extname = 'pg_improv'")" "$to" "$db: the version"
-			eq "$(DB=$db q "SELECT pg_get_expr(polqual, polrelid) LIKE '%cell_name%' FROM pg_policy WHERE polname = 'improv_access'")" t \
+			eq "$(DB=$db q "SELECT pg_get_expr(polqual, polrelid) LIKE '%cell_name%' FROM pg_policy WHERE polname = 'improv_access'")" $leaks \
 				"$db: the policy is $fv's own"
 			for state in "as it came" recomputed; do
 				[ "$state" = "as it came" ] || DB=$db q "SELECT improv.recalc('p')" >/dev/null
