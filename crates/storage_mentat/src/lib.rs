@@ -639,6 +639,7 @@ impl ModelStore {
         let closure = roots.map(|r| model.measure_dependency_closure(r));
         let _returned = load_cells(&ip, &mut model, closure.as_ref())?;
         drop(ip);
+        fit_categories_to_cells(&mut model);
         #[cfg(test)]
         {
             self.cell_rows_returned = _returned;
@@ -825,6 +826,44 @@ fn load_measure_categories(
             .collect(),
         None => refs.into_iter().collect(),
     })
+}
+
+/// Take the categories off an input measure that none of its cells has.
+///
+/// A release before 0.15.1 did not retract a category that a measure left,
+/// so it read the measure back with it, and its next save wrote that as the
+/// measure's own (see [`load_measure_categories`] for a file without that
+/// save). No cell fits such a measure: it shows blank, and a structural
+/// change in improv-server deletes cells that do not fit.
+fn fit_categories_to_cells(model: &mut Model) {
+    use std::collections::hash_map::Entry;
+    // Each measure's first cell, while its cells agree on too few categories.
+    let mut narrow: std::collections::HashMap<MeasureId, Option<&Coordinate>> = Default::default();
+    for (m, at) in model.inputs.keys() {
+        let wide = model.measures.get(m).filter(|m| m.is_input());
+        let fits = wide.is_none_or(|m| at.dims.len() >= m.categories.len());
+        match narrow.entry(*m) {
+            Entry::Vacant(e) => drop(e.insert((!fits).then_some(at))),
+            Entry::Occupied(mut e) => {
+                let same = |first: &Coordinate| first.dims.keys().eq(at.dims.keys());
+                if !e.get().is_some_and(same) {
+                    e.insert(None);
+                }
+            }
+        }
+    }
+    let narrow: Vec<(MeasureId, Coordinate)> = narrow
+        .into_iter()
+        .filter_map(|(m, at)| Some((m, at?.clone())))
+        .collect();
+    for (m, at) in narrow {
+        let Some(m) = model.measures.get_mut(&m) else {
+            continue;
+        };
+        if at.dims.keys().all(|c| m.categories.contains(c)) {
+            m.categories.retain(|c| at.dims.contains_key(c));
+        }
+    }
 }
 
 /// Load the cells of the measures in `filter` (`None`: all). Returns how
@@ -2991,6 +3030,58 @@ mod tests {
             loaded.measures[&MeasureId(7)].categories.len(),
             MAX_CATEGORIES_PER_MEASURE
         );
+    }
+
+    /// A measure that left a category, as 0.15.0 saved it twice: the
+    /// category came back and counts as the measure's own. Its cells say
+    /// otherwise, and only when they all agree.
+    #[test]
+    fn a_measure_opens_with_the_categories_its_cells_have() {
+        let (time, product) = (CategoryId(1), CategoryId(2));
+        let mut m = Model::new();
+        m.add_category(time, "Time");
+        m.add_category(product, "Product");
+        m.add_item(ItemId(10), time, "2025");
+        m.add_item(ItemId(20), product, "A");
+        m.add_item(ItemId(21), product, "B");
+        let at = |pairs: &[(CategoryId, u32)]| {
+            Coordinate::from_pairs(pairs.iter().map(|(c, i)| (*c, ItemId(*i))))
+        };
+        let measure = |id, name: &str| Measure {
+            id: MeasureId(id),
+            name: Name(name.into()),
+            value_type: ValueType::Number,
+            categories: vec![product, time],
+            kind: MeasureKind::Input,
+            description: None,
+            format: None,
+        };
+        for (id, name) in [(100, "Price"), (101, "Rate"), (102, "Mixed"), (103, "Full")] {
+            m.add_measure(measure(id, name));
+        }
+        m.add_measure(measure(104, "Empty"));
+        for (id, pairs) in [
+            (100, [(product, 20)].as_slice()),
+            (100, &[(product, 21)]),
+            (101, &[]),
+            (102, &[(product, 20)]),
+            (102, &[(time, 10)]),
+            (103, &[(time, 10), (product, 20)]),
+        ] {
+            m.set_input(MeasureId(id), at(pairs), Value::Number(7.0));
+        }
+        let mut store = ModelStore::open("").expect("open in-memory");
+        store.save_model(&m).expect("save");
+        let back = store.load_model().expect("load");
+        let cats = |id| back.measures[&MeasureId(id)].categories.clone();
+        assert_eq!(cats(100), [product]);
+        assert_eq!(cats(101), []);
+        for id in [102, 103, 104] {
+            assert_eq!(cats(id), [product, time], "{id}");
+        }
+        assert_eq!(back.inputs, m.inputs);
+        store.save_model(&back).expect("save");
+        assert_eq!(store.load_model().expect("load"), back);
     }
 
     /// Moving a measure to other categories leaves none of the old ones, on

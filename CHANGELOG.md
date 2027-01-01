@@ -172,8 +172,7 @@ improv-server on a network.
   back showed blank, because its cells no longer matched it, and the next
   structural change made through improv-server deleted those cells. The save
   now removes what the measure lost. A file an earlier release left in that
-  state opens with the categories the measure was last saved with (one that
-  had left all of them still shows its old ones: define it again), and its
+  state opens with the categories that the measure's cells have, and the
   cells show again. A description or SQL source that already came back has
   to be cleared once more.
 - **Deleting a measure bound to a Postgres table no longer locks everyone
