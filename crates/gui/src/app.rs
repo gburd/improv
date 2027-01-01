@@ -12,7 +12,7 @@
 //! changes — a formula edit or a new derived measure. Plain cell-value edits go
 //! through `engine.set` incrementally.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::{mpsc, Arc};
 
@@ -468,9 +468,9 @@ pub struct ImprovApp {
     menu: menu::MenuState,
     export_form: ExportForm,
 
-    /// Undo/redo history: whole-`Model` snapshots, oldest first. `undo_stack`
-    /// holds the states BEFORE each recorded mutation; `redo_stack` the states
-    /// undone away. See [`ImprovApp::undo`] and `UNDO_DEPTH`.
+    /// Undo/redo history, oldest first: `undo_stack` holds what puts each
+    /// change back, `redo_stack` what puts back each change undone. See
+    /// [`ImprovApp::undo`] and `UNDO_DEPTH`.
     undo_stack: Vec<Step>,
     redo_stack: Vec<Step>,
 
@@ -707,34 +707,22 @@ const GRID_MIN_H: f32 = 120.0;
 
 /// How many steps the undo (and redo) stack keeps; older entries are
 /// evicted.
-///
-/// shortcut: an import or a delete records a FULL `Model` clone, up to 50
-/// resident copies. Grid edits record a [`Step::Cell`], and changes that
-/// leave the cells alone a [`Step::Structure`]; undoing either of those two
-/// rebuilds the engine in the background. Give imports and deletes inverse
-/// operations too if huge models need it.
 const UNDO_DEPTH: usize = 50;
 
-/// [`ImprovApp::swap_model`]'s outcome: the model it replaced and the
-/// save's, or why it changed nothing and the candidate back.
-type ModelSwap = Result<(Model, Result<(), String>), (String, Box<Model>)>;
+/// [`ImprovApp::apply_step`]'s outcome: the step that restores what it
+/// replaced and the save's, or why it changed nothing and the step back.
+type Applied = Result<(Step, Result<(), String>), (String, Step)>;
 
-/// [`ImprovApp::swap_structure`]'s outcome: the structure it replaced and
-/// the save's, or why it changed nothing and the candidate back.
-type StructureSwap = Result<(Box<Model>, Result<(), String>), (String, Box<Model>)>;
-
-/// One undo (or redo) step: what to put back.
+/// One undo (or redo) step: what to put back. It holds only what the change
+/// touched, so undoing it keeps the cells other programs set since
+/// ([`ImprovApp::take_inputs`]).
 #[derive(Debug, Clone)]
 enum Step {
-    /// The whole model, before a change to its cells and structure at
-    /// once (an import, a delete). Boxed: a `Model` is ten times a cell
-    /// step.
-    Model(Box<Model>),
-    /// Everything but the input cells ([`structure_of`]), before a change
-    /// that left them alone (a formula, a name, a new category). Copying
-    /// 1M cells for the step took 140 ms, and diffing them for the save
-    /// 480 ms (H3).
-    Structure(Box<Model>),
+    /// Everything but the input cells ([`structure_of`]), and the input
+    /// cells the change touched: none for a formula, a name or a new
+    /// category, and then nothing copies or diffs the cells (140 ms and
+    /// 480 ms at 1M, H3). Boxed: a `Model` is ten times a cell step.
+    Structure(Box<Model>, CellWrites),
     /// One input cell's value (`None`: empty), before a grid edit. Cloning
     /// the model per keystroke cost 170 ms at 1M cells, and undoing it was
     /// a full rebuild; this undoes incrementally.
@@ -743,6 +731,9 @@ enum Step {
     /// paste): one undo step, applied in one engine round.
     Cells(MeasureId, CellValues),
 }
+
+/// Input cells of any measure and the value each gets (`None`: empty).
+type CellWrites = Vec<((MeasureId, improv_core_model::Coordinate), Option<Value>)>;
 
 /// Input cells of one measure and the value each has or gets (`None`: empty).
 type CellValues = Vec<(CoordKey, Option<Value>)>;
@@ -2592,7 +2583,7 @@ impl ImprovApp {
             ..Default::default()
         };
         let saved = self.save_changes(&structure);
-        self.record_step(Step::Structure(prior));
+        self.record_step(Step::Structure(prior, Vec::new()));
         self.current_view = Some(id);
         self.status = match saved {
             Ok(()) => format!("saved view '{name}'"),
@@ -2744,13 +2735,9 @@ impl ImprovApp {
                 self.import_form.measure_id.clear();
                 // The model changed whether or not the store write worked, so
                 // the import is undoable either way.
-                self.record_history(prior_model);
+                let changes = self.record_history(prior_model);
                 // A failed autosave is reported as the failure it is; the
                 // imported cells are already in the live model.
-                let changes = improv_store::ChangeSet::between(
-                    self.undo_model().expect("just recorded"),
-                    &self.model,
-                );
                 self.status = match self.save_changes(&changes) {
                     Ok(()) => format!(
                         "imported {n} cell(s) into measure {} '{}'",
@@ -3260,72 +3247,86 @@ impl ImprovApp {
     /// otherwise the replaced model becomes an undo point, and a failed save
     /// is returned with the change kept ([`Self::save_changes`]).
     ///
-    /// ponytail: a full model clone per structural edit (the candidate, then
-    /// the undo point). The engine is checked over the structure alone
-    /// ([`check_engine`]) and rebuilt in the background (H3).
-    fn publish(&mut self, candidate: Model) -> Result<(), String> {
-        let (previous, saved) = self.swap_model(Box::new(candidate)).map_err(|(e, _)| e)?;
-        self.record_history(previous);
-        saved
-    }
-
-    /// The atomic model swap behind [`Self::publish`] and undo/redo: check
-    /// that `candidate` builds an engine ([`check_engine`]), then adopt it,
-    /// save it, and rebuild the engine (in the background, see
-    /// [`Self::rebuild_engine`]). Returns the model it replaced and the save's
-    /// outcome; if it does not build, the error and `candidate`, so a refused
-    /// undo keeps its step without a copy. Records no history — callers decide (an undo must not become
-    /// an undo point of its own).
-    fn swap_model(&mut self, mut candidate: Box<Model>) -> ModelSwap {
-        if let Err(e) = check_engine(&mut candidate) {
-            return Err((e, candidate));
-        }
-        let _ = self.model_mut();
-        let previous = std::mem::replace(&mut self.model, Arc::new(*candidate));
-        let changes = improv_store::ChangeSet::between(&previous, &self.model);
+    /// ponytail: a full model clone per structural edit (the candidate).
+    /// The engine is checked over the structure alone ([`check_engine`])
+    /// and rebuilt in the background ([`Self::rebuild_engine`], H3).
+    fn publish(&mut self, mut candidate: Model) -> Result<(), String> {
+        check_engine(&mut candidate)?;
+        let previous = std::mem::replace(self.model_mut(), candidate);
+        let changes = self.record_history(previous);
         let saved = self.save_changes(&changes);
         self.rebuild_engine();
-        Ok((into_model(previous), saved))
+        saved
     }
 
     /// [`Self::publish`] for a change that leaves the input cells alone:
     /// `candidate` is the new model without them ([`structure_of`]).
     fn publish_structure(&mut self, candidate: Model) -> Result<(), String> {
-        let (previous, saved) = self
-            .swap_structure(Box::new(candidate))
+        let (back, saved) = self
+            .swap_structure(Box::new(candidate), Vec::new())
             .map_err(|(e, _)| e)?;
-        self.record_step(Step::Structure(previous));
+        self.record_step(back);
         saved
     }
 
-    /// [`Self::swap_model`] for a model without input cells: `candidate`
-    /// takes the current cells, so nothing copies or diffs them. Returns the
-    /// structure it replaced, also without cells; on failure, the error and
-    /// `candidate`.
-    fn swap_structure(&mut self, mut candidate: Box<Model>) -> StructureSwap {
+    /// The atomic swap behind [`Self::publish_structure`] and undo/redo:
+    /// check that `candidate`, a model without input cells, builds an engine
+    /// ([`check_engine`]), then adopt it with the current cells, so nothing
+    /// copies or diffs them, make `writes` to them, save, and rebuild the
+    /// engine (in the background, see [`Self::rebuild_engine`]). Returns what
+    /// [`Self::apply_step`] does. Records no history: callers decide (an undo
+    /// must not become an undo point of its own).
+    fn swap_structure(&mut self, mut candidate: Box<Model>, writes: CellWrites) -> Applied {
         debug_assert!(candidate.inputs.is_empty(), "a structure has no cells");
         if let Err(e) = check_engine(&mut candidate) {
-            return Err((e, candidate));
+            return Err((e, Step::Structure(candidate, writes)));
         }
         let model = self.model_mut();
-        candidate.inputs = std::mem::take(&mut model.inputs);
+        let mut inputs = std::mem::take(&mut model.inputs);
+        // Neither has cells now: this compares the rest.
+        let mut changes = improv_store::ChangeSet::between(model, &candidate);
+        let mut back: CellWrites = writes
+            .into_iter()
+            .map(|(cell, value)| {
+                let old = match value {
+                    Some(v) => inputs.insert(cell.clone(), v),
+                    None => inputs.remove(&cell),
+                };
+                (cell, old)
+            })
+            .collect();
+        // A cell another program set in a measure or an item that now goes
+        // has no place left, so it goes too.
+        if takes_places(model, &candidate) {
+            let gone =
+                inputs.extract_if(|cell, _| !has_place(&candidate, cell) && has_place(model, cell));
+            back.extend(gone.map(|(cell, v)| (cell, Some(v))));
+        }
+        // Last first, so a cell written twice gets its first value back.
+        back.reverse();
+        candidate.inputs = inputs;
         let previous = std::mem::replace(model, *candidate);
-        let structure = improv_store::ChangeSet {
-            structure: true,
-            ..Default::default()
-        };
-        let saved = self.save_changes(&structure);
+        changes.cells = back.iter().map(|(cell, _)| cell.clone()).collect();
+        let saved = self.save_changes(&changes);
         self.rebuild_engine();
-        Ok((Box::new(previous), saved))
+        Ok((Step::Structure(Box::new(previous), back), saved))
     }
 
     // -- undo / redo -------------------------------------------------------
 
     /// Record `prior` (the model as it was *before* the mutation that just
     /// succeeded) as an undo point, and drop the redo stack — a fresh mutation
-    /// makes the undone future unreachable (standard semantics).
-    fn record_history(&mut self, prior: Model) {
-        self.record_step(Step::Model(Box::new(prior)));
+    /// makes the undone future unreachable (standard semantics). Returns what
+    /// the mutation changed.
+    fn record_history(&mut self, mut prior: Model) -> improv_store::ChangeSet {
+        let changes = improv_store::ChangeSet::between(&prior, &self.model);
+        let mut inputs = std::mem::take(&mut prior.inputs);
+        let cells = (changes.cells.iter())
+            .map(|cell| (cell.clone(), inputs.remove(cell)))
+            .collect();
+        drop_off_thread(inputs);
+        self.record_step(Step::Structure(Box::new(prior), cells));
+        changes
     }
 
     /// Record an undo step (see [`Self::record_history`]).
@@ -3336,28 +3337,13 @@ impl ImprovApp {
         self.quit_armed = false;
     }
 
-    /// The model the last undo step restores, if it is a whole-model step.
-    fn undo_model(&self) -> Option<&Model> {
-        match self.undo_stack.last()? {
-            Step::Model(m) => Some(m),
-            Step::Structure(_) | Step::Cell(..) | Step::Cells(..) => None,
-        }
-    }
-
     /// Put `step` back, returning the step that restores what it replaced
     /// and the save's outcome (a failed save keeps the change, see
     /// [`Self::save_changes`]), or on failure the error and `step` itself
     /// (nothing changed).
-    fn apply_step(&mut self, step: Step) -> Result<(Step, Result<(), String>), (String, Step)> {
+    fn apply_step(&mut self, step: Step) -> Applied {
         match step {
-            Step::Model(m) => self
-                .swap_model(m)
-                .map(|(m, saved)| (Step::Model(Box::new(m)), saved))
-                .map_err(|(e, m)| (e, Step::Model(m))),
-            Step::Structure(m) => self
-                .swap_structure(m)
-                .map(|(m, saved)| (Step::Structure(m), saved))
-                .map_err(|(e, m)| (e, Step::Structure(m))),
+            Step::Structure(m, cells) => self.swap_structure(m, cells),
             // All or nothing.
             Step::Cells(measure, cells) => match self.put_cells(measure, &cells) {
                 Ok((inverse, saved)) => Ok((Step::Cells(measure, inverse), saved)),
@@ -3384,7 +3370,8 @@ impl ImprovApp {
 
     /// Undo the last model mutation: restore the previous model, rebuild the
     /// engine and snapshot from it, and persist it (so undo-then-quit does not
-    /// resurrect the undone state). The current model moves to the redo stack.
+    /// resurrect the undone state). What puts the change back moves to the
+    /// redo stack. What other programs changed since stays.
     ///
     /// An empty history is a no-op, not an error. A failed restore (a store
     /// write failure) leaves everything as it was and keeps the undo point, so
@@ -3953,8 +3940,8 @@ impl ImprovApp {
     /// nothing here is unsaved, apply the cells that differ (through the
     /// engine, as an edit: no undo step, no save), take the read's token
     /// (it knows those cells), and say so; this window's own save diffs to
-    /// nothing. Else nothing changes, and `false` says so: an unsaved edit
-    /// is never overwritten.
+    /// nothing. Those cells leave the undo and redo steps. Else nothing
+    /// changes, and `false` says so: an unsaved edit is never overwritten.
     fn take_inputs(&mut self, tx: i64, cells: Inputs, token: improv_store::SaveToken) -> bool {
         let busy = self.saving.is_some()
             || self.dirty
@@ -3978,6 +3965,22 @@ impl ImprovApp {
         self.save_token = token;
         if diff.is_empty() {
             return true;
+        }
+        // A cell they changed is theirs now: what this window did to it
+        // before is no longer there to undo or redo.
+        let taken: HashSet<_> = diff.iter().map(|(m, at, _)| (*m, at)).collect();
+        for stack in [&mut self.undo_stack, &mut self.redo_stack] {
+            stack.retain_mut(|step| match step {
+                Step::Structure(_, cells) => {
+                    cells.retain(|((m, at), _)| !taken.contains(&(*m, at)));
+                    true
+                }
+                Step::Cell(m, at, _) => !taken.contains(&(*m, &decode(at))),
+                Step::Cells(m, cells) => {
+                    cells.retain(|(at, _)| !taken.contains(&(*m, &decode(at))));
+                    !cells.is_empty()
+                }
+            });
         }
         let n = diff.len();
         let edits: Vec<improv_engine::session::Edit> = diff
@@ -4799,9 +4802,24 @@ fn put_input(
     }
 }
 
-/// The model in `m`, copied only when a build still holds it.
-fn into_model(m: Arc<Model>) -> Model {
-    Arc::unwrap_or_clone(m)
+/// Whether `model` has a place for a cell: its measure, its items and, for a
+/// measure that declares its categories, exactly those.
+fn has_place(model: &Model, (measure, at): &(MeasureId, improv_core_model::Coordinate)) -> bool {
+    let over = |cats: &[CategoryId]| {
+        cats.is_empty()
+            || cats.len() == at.dims.len() && cats.iter().all(|c| at.dims.contains_key(c))
+    };
+    (model.measures.get(measure)).is_some_and(|m| over(&m.categories))
+        && at.dims.values().all(|i| model.items.contains_key(i))
+}
+
+/// Whether an input cell of `before` can have no place in `now`. Most changes
+/// take none away, and then nobody need look at every cell.
+fn takes_places(before: &Model, now: &Model) -> bool {
+    let moved = |m: &Measure| {
+        m.is_input() && (now.measures.get(&m.id)).is_none_or(|n| n.categories != m.categories)
+    };
+    before.measures.values().any(moved) || (before.items.keys()).any(|i| !now.items.contains_key(i))
 }
 
 /// Drop `x` on a thread of its own: an engine or a snapshot of 1M cells
@@ -12624,6 +12642,119 @@ mod tests {
         assert_eq!(app.model.items.len(), imported_items);
     }
 
+    /// Another program's cells, as [`ImprovApp::take_inputs`] receives them:
+    /// this window's, with measure `m` at `at` set to `v`.
+    fn theirs(app: &mut ImprovApp, m: MeasureId, at: &[(u32, u32)], v: f64) {
+        let at = at.iter().map(|(c, i)| (CategoryId(*c), ItemId(*i)));
+        let at = improv_core_model::Coordinate::from_pairs(at);
+        let mut cells = app.model.inputs.clone();
+        cells.insert((m, at), Value::Number(v));
+        let token = app.save_token.clone();
+        assert!(app.take_inputs(token.tx().expect("loaded"), cells, token));
+        assert_eq!(app.status, "1 cell changed by another program");
+    }
+
+    /// Undo and redo put back what this window changed and nothing else: a
+    /// cell another program set since stays, and is not written to the store,
+    /// whether the step is an import, a delete or an edit. A cell of a
+    /// measure that goes away goes with it, and comes back with it.
+    #[test]
+    fn undo_keeps_the_cells_another_program_set() {
+        let db = temp_db("undo_theirs");
+        let csv = temp_db("undo_theirs_csv");
+        let _cleanup = (Cleanup(db.clone()), Cleanup(csv.clone()));
+        Store::open(&db)
+            .and_then(|mut s| s.save_model(&grid_2x2_model()))
+            .expect("seed");
+        let mut app = ImprovApp::load(&db).expect("load");
+        let (price, quantity) = (MeasureId(100), MeasureId(101));
+        let text = |app: &ImprovApp, m: MeasureId, at: &[(u32, u32)]| {
+            app.cell_text(m, &at.iter().copied().collect())
+        };
+        let import = |app: &mut ImprovApp, id: &str, rows: &str| {
+            std::fs::write(&csv, format!("City,V\n{rows}")).expect("write csv");
+            app.import_form = ImportForm {
+                path: csv.clone(),
+                tsv: false,
+                has_header: true,
+                measure_id: id.into(),
+                measure_name: "Sales".into(),
+                value_column: "V".into(),
+                dimensions: vec![csv_wizard::DimRow {
+                    column: "City".into(),
+                    category_id: "9".into(),
+                    category_name: "City".into(),
+                }],
+            };
+            app.run_csv_import();
+            assert!(app.status.starts_with("imported"), "{}", app.status);
+        };
+        import(&mut app, "", "Oslo,1\nRome,2\n");
+        let sales = app.model.measure_by_name("Sales").expect("imported").id;
+        let item = |app: &ImprovApp, name: &str| {
+            let mut items = app.model.items.values();
+            items.find(|i| i.name.0 == name).expect("imported").id.0
+        };
+        let (oslo, rome) = (item(&app, "Oslo"), item(&app, "Rome"));
+        import(&mut app, &sales.0.to_string(), "Oslo,5\nRome,6\n");
+
+        // The second import set Sales; they set Price, and then Sales too.
+        theirs(&mut app, price, &[(2, 21)], 999.0);
+        theirs(&mut app, sales, &[(9, rome)], 7.0);
+        app.undo().expect("undo the second import");
+        assert_eq!(text(&app, sales, &[(9, oslo)]).as_deref(), Some("1"));
+        assert_eq!(text(&app, sales, &[(9, rome)]).as_deref(), Some("7"));
+        assert_eq!(text(&app, price, &[(2, 21)]).as_deref(), Some("999"));
+        // It wrote this window's cell alone: theirs are not in this file.
+        let stored = stored_model(&db);
+        let at = |c, i| improv_core_model::Coordinate::from_pairs([(CategoryId(c), ItemId(i))]);
+        assert_eq!(stored.input(sales, &at(9, oslo)), Some(&Value::Number(1.0)));
+        assert_eq!(stored.input(price, &at(2, 21)), Some(&Value::Number(20.0)));
+        app.redo().expect("redo it");
+        assert_eq!(text(&app, sales, &[(9, oslo)]).as_deref(), Some("5"));
+        assert_eq!(text(&app, sales, &[(9, rome)]).as_deref(), Some("7"));
+        assert_eq!(text(&app, price, &[(2, 21)]).as_deref(), Some("999"));
+
+        // The first import made Sales: their cell in it goes and comes back.
+        let with_sales = (*app.model).clone();
+        app.undo().expect("undo the second");
+        app.undo().expect("undo the first");
+        assert!(app.model.inputs.keys().all(|(m, _)| *m != sales));
+        assert_eq!(text(&app, price, &[(2, 21)]).as_deref(), Some("999"));
+        app.redo().expect("redo the first");
+        app.redo().expect("redo the second");
+        assert_eq!(*app.model, with_sales);
+
+        // A delete brings back what it took, over what they set since.
+        app.delete(Thing::Item(ItemId(20))).expect("delete");
+        theirs(&mut app, quantity, &[(1, 11), (2, 21)], 321.0);
+        app.undo().expect("undo the delete");
+        assert_eq!(text(&app, price, &[(2, 20)]).as_deref(), Some("10"));
+        assert_eq!(
+            text(&app, quantity, &[(1, 11), (2, 21)]).as_deref(),
+            Some("321")
+        );
+
+        // An edit of a cell they changed since is no longer there to undo.
+        let (q, _) = q_and_rev_keys();
+        app.set_cell(quantity, q.clone(), Value::Number(3.0))
+            .expect("edit");
+        theirs(&mut app, quantity, &[(1, 10), (2, 20)], 500.0);
+        let steps = app.undo_stack.len();
+        app.undo().expect("undo");
+        assert_eq!(app.cell_text(quantity, &q).as_deref(), Some("500"));
+        assert_eq!(app.undo_stack.len(), steps - 1, "the step before it");
+
+        // Nor is one undone before they changed it there to redo.
+        app.set_cell(quantity, q.clone(), Value::Number(4.0))
+            .expect("edit");
+        app.undo().expect("undo");
+        theirs(&mut app, quantity, &[(1, 10), (2, 20)], 600.0);
+        assert!(!app.can_redo());
+        app.redo().expect("nothing to redo");
+        assert_eq!(app.cell_text(quantity, &q).as_deref(), Some("600"));
+    }
+
     #[test]
     fn undo_at_the_bottom_of_the_stack_is_a_no_op() {
         let mut app = build_app(revenue_model());
@@ -17249,8 +17380,7 @@ mod tests {
     fn quit_warns_once_only_for_an_edited_in_memory_model() {
         let mut app = build_app(revenue_model());
         assert!(app.quit_allowed(), "nothing to lose");
-        app.undo_stack
-            .push(Step::Model(Box::new((*app.model).clone())));
+        app.record_history((*app.model).clone());
         app.db = "/some/file.db".into();
         assert!(app.quit_allowed(), "a file-backed model is saved");
         app.db.clear();
@@ -17796,8 +17926,7 @@ mod tests {
 
         let mut app = build_app(revenue_model());
         app.db = "/nowhere/sales.db".into();
-        app.undo_stack
-            .push(Step::Model(Box::new((*app.model).clone())));
+        app.record_history((*app.model).clone());
         let _ = full_frame(&ctx, &mut app, egui::vec2(1200.0, 800.0), 1.0);
         assert!(!app.dirty, "a store-backed model is not dirtied by history");
         assert_eq!(app.last_title, "Improv \u{2014} sales");

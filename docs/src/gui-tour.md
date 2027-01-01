@@ -202,8 +202,11 @@ notifications; see [Live updates](./postgres.md#live-updates)), so it
 knows at once and reads nothing in between. There, another program's
 change to the cells (an `UPDATE` of a bound table) comes in by itself
 when nothing in the window is unsaved: the status line says how many
-cells changed, and the derived ones recompute. When another program
-changed the structure or saved, or you have an unsaved edit, a
+cells changed, and the derived ones recompute. Undo and Redo leave those
+cells alone: they put back only what this window changed, and not a cell
+another program has changed since. (A cell it set in a measure or an item
+that the undo takes away goes too; Redo brings it back.) When another
+program changed the structure or saved, or you have an unsaved edit, a
 **Changed** panel offers **Reload** (File ▸ Revert
 to Saved: their changes come in and the undo history is dropped) or
 **Not Now**, which hides it until they save again. Until you reload, a

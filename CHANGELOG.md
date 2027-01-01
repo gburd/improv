@@ -301,6 +301,16 @@ improv-server on a network.
   model and asked for a save after every pasted cell, so pasting thousands
   of cells into a model with formulas froze the window. A paste, a cut and
   their undo are now one recalculation and one save.
+- **Undo in `improv-gui` keeps other people's cells.** On a Postgres model the
+  window takes in the cells other programs change, but undoing a CSV import, a
+  delete or a change of a measure's categories put back every cell of the
+  model as it was before, theirs included, and wrote the old values to a bound
+  table without a word. Undoing an edit of a cell they had changed since did
+  the same to that cell. Undo and Redo now touch only what this window
+  changed, and a cell someone else has changed since keeps their value. Such a
+  step is also no longer a copy of the whole model. **If you used Undo in
+  `improv-gui` on a model with bound tables, check those tables for values
+  that went back.**
 - **The status bar's Sum in `improv-gui` covers the whole selection.** It
   stopped after 10,000 cells without saying so, so Select All on a 200 by
   100 worksheet showed half the total. Copy and Cut still take at most
