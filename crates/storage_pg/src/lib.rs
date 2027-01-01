@@ -546,15 +546,18 @@ impl PgSnapshot {
     }
 }
 
-/// Refuse cells of a measure the database does not hold (a new measure
-/// needs a structural save first, or with them).
+/// Refuse to set cells of a measure the database does not hold (a new
+/// measure needs a structural save first, or with them). Clearing one is a
+/// delete: the save that drops a measure names the cells it had.
 fn check_measures_saved(
     tx: &mut impl GenericClient,
     mid: i64,
+    model: &Model,
     keys: &BTreeSet<&(MeasureId, Coordinate)>,
 ) -> Result<()> {
     let measures: Vec<i64> = keys
         .iter()
+        .filter(|k| model.inputs.contains_key(*k))
         .map(|k| i64::from(k.0 .0))
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -1783,7 +1786,7 @@ impl PgModelStore {
         let bound_set: HashSet<MeasureId> = bound.iter().map(|b| b.measure).collect();
         let only: Option<BTreeSet<&(MeasureId, Coordinate)>> = only.map(|c| c.iter().collect());
         let full_cells = if let Some(keys) = &only {
-            check_measures_saved(&mut tx, mid, keys)?;
+            check_measures_saved(&mut tx, mid, model, keys)?;
             for b in bound
                 .iter()
                 .filter(|b| keys.iter().any(|k| k.0 == b.measure))

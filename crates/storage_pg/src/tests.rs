@@ -450,6 +450,32 @@ fn load_partial_loads_only_the_closure_cells() {
     assert!(s.load_partial(&[]).unwrap().inputs.is_empty());
 }
 
+/// The save that drops a measure names the cells it had, and is no reason
+/// to refuse it. Setting a cell of a measure nobody saved still is.
+#[test]
+fn a_measure_is_dropped_with_the_cells_it_had() {
+    let Some(url) = live("drop_cells") else {
+        return;
+    };
+    let mut s = PgModelStore::open(&url).unwrap();
+    let mut m = sample();
+    s.save_model(&m).unwrap();
+    let price = MeasureId(100);
+    let had = m.measures.remove(&price).unwrap();
+    let (gone, kept): (Vec<_>, Vec<_>) = m.inputs.drain().partition(|((id, _), _)| *id == price);
+    m.inputs = kept.into_iter().collect();
+    m.measures.retain(|_, x| !x.is_derived());
+    let cells: Vec<_> = gone.iter().map(|(k, _)| k.clone()).collect();
+    assert!(!cells.is_empty());
+    s.save_changes(&m, &cells, true).unwrap();
+    assert_eq!(s.load_model().unwrap(), m);
+
+    m.measures.insert(price, had);
+    m.inputs.extend(gone);
+    let e = s.save_changes(&m, &cells, false).unwrap_err().to_string();
+    assert!(e.contains("measure 100, which is not saved"), "{e}");
+}
+
 /// A partial load reads only the bound columns its measures need.
 #[test]
 fn load_partial_skips_the_bound_columns_it_does_not_need() {

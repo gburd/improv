@@ -249,6 +249,11 @@ improv-server on a network.
 - **Two programs can open a new Postgres model at the same moment.** One of
   them could fail with "query returned an unexpected number of rows", and
   worked when it was started again.
+- **A measure with cells can be removed from a Postgres model.** The save
+  refused the cells it was about to delete ("a cell of measure 103, which is
+  not saved"). improv-server answered 500; in `improv-gui` and the TUI,
+  undoing a CSV import failed that way, and so did every save after it, so
+  later edits were not stored.
 
 #### The desktop and web GUIs
 - **Clicking away from a cell stores what you typed in it.** In
