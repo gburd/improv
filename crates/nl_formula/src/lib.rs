@@ -67,21 +67,26 @@ impl<'m> NlContext<'m> {
         NlContext { model }
     }
 
-    // Names arrive lowercased from the tokenizer, so match case-insensitively.
-    fn measure_id(&self, name: &str) -> Option<MeasureId> {
-        self.model
-            .measures
-            .values()
-            .find(|m| m.name.0.eq_ignore_ascii_case(name))
-            .map(|m| m.id)
+    // Names arrive lowercased from the tokenizer, so match case-insensitively,
+    // and refuse a word that two names match.
+    fn measure_id(&self, name: &str) -> Result<MeasureId, NlError> {
+        let all = self.model.measures.values();
+        let mut found = all.filter(|m| m.name.0.eq_ignore_ascii_case(name));
+        match (found.next(), found.next()) {
+            (Some(m), None) => Ok(m.id),
+            (None, _) => Err(NlError::UnknownMeasure(name.into())),
+            _ => Err(NlError::Ambiguous(name.into())),
+        }
     }
 
-    fn category_id(&self, name: &str) -> Option<CategoryId> {
-        self.model
-            .categories
-            .values()
-            .find(|c| c.name.0.eq_ignore_ascii_case(name))
-            .map(|c| c.id)
+    fn category_id(&self, name: &str) -> Result<CategoryId, NlError> {
+        let all = self.model.categories.values();
+        let mut found = all.filter(|c| c.name.0.eq_ignore_ascii_case(name));
+        match (found.next(), found.next()) {
+            (Some(c), None) => Ok(c.id),
+            (None, _) => Err(NlError::UnknownCategory(name.into())),
+            _ => Err(NlError::Ambiguous(name.into())),
+        }
     }
 
     fn measure_name(&self, id: MeasureId) -> Option<&str> {
@@ -99,6 +104,8 @@ pub enum NlError {
     UnknownMeasure(String),
     #[error("unknown category: {0}")]
     UnknownCategory(String),
+    #[error("{0} is two names that differ in case only; write a formula with the exact name")]
+    Ambiguous(String),
     #[error("unexpected end of input")]
     UnexpectedEof,
     #[error("unexpected token: {0}")]
@@ -374,10 +381,7 @@ impl<'a, 'm> Parser<'a, 'm> {
             Some(w) if is_keyword(w) => return Err(NlError::Unexpected(w.to_string())),
             Some(w) => w.to_string(),
         };
-        let id = self
-            .ctx
-            .measure_id(&name)
-            .ok_or_else(|| NlError::UnknownMeasure(name.clone()))?;
+        let id = self.ctx.measure_id(&name)?;
         self.bump();
 
         let mut spec = DimensionSpec::default();
@@ -417,10 +421,7 @@ impl<'a, 'm> Parser<'a, 'm> {
             Some(w) if is_keyword(w) => return Err(NlError::Unexpected(w.to_string())),
             Some(w) => w.to_string(),
         };
-        let id = self
-            .ctx
-            .category_id(&name)
-            .ok_or_else(|| NlError::UnknownCategory(name.clone()))?;
+        let id = self.ctx.category_id(&name)?;
         self.bump();
         Ok(id)
     }
@@ -663,6 +664,24 @@ mod tests {
                 Box::new(refr(QUANTITY))
             )
         );
+    }
+
+    /// English has no case, so of `Price` and `price` it cannot mean one.
+    #[test]
+    fn refuses_a_word_two_names_match() {
+        let mut m = fixture();
+        let mut twin = m.measures[&PRICE].clone();
+        twin.id = MeasureId(900);
+        twin.name = Name("PRICE".into());
+        m.add_measure(twin);
+        m.add_category(CategoryId(90), "TIME");
+        for (text, word) in [
+            ("price times quantity", "price"),
+            ("the sum of quantity over time", "time"),
+        ] {
+            let e = parse_nl_formula(&NlContext::new(&m), text).unwrap_err();
+            assert_eq!(e, NlError::Ambiguous(word.into()));
+        }
     }
 
     #[test]

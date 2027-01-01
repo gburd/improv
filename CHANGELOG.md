@@ -160,6 +160,10 @@ improv-server on a network.
 - **In German, a LAMBDA cannot take a German function's name.** `Rest =
   LAMBDA(a; b; a - b)` was accepted, but `Rest(Price; 2)` still called the
   built-in `REST` (`MOD`). It is refused now, as an English name already was.
+- **An English formula no longer picks a measure at random.** English ignores
+  case, so in a model with both `Price` and `price`, `Price times 2` read one
+  or the other, and another one the next time. It is refused now; `Price * 2`
+  always meant the exact name.
 
 #### Model files, Postgres models, and imports
 - **What you clear on a measure stays cleared in a model file.** Taking a
