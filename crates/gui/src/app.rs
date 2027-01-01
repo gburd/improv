@@ -504,10 +504,11 @@ pub struct ImprovApp {
     /// at, `.1`): it shows again only when the mark moves on.
     probed_at: f64,
     outside: Option<(i64, bool)>,
-    /// A Postgres model's change notifications (pg_improv 0.15+), from a
-    /// thread on a second connection ([`Self::listen`]), in place of the
-    /// [`PROBE_SECS`] probe. `None` for a Mentat file, or once the thread
-    /// stopped (then the probe again).
+    /// What a Postgres model's listening thread says of other programs'
+    /// changes, on a second connection ([`Self::listen`]), in place of the
+    /// [`PROBE_SECS`] probe. `None` for a Mentat file, for a model with
+    /// nothing to listen for, or once the thread stopped (then the probe
+    /// again).
     heard: Option<mpsc::Receiver<Option<improv_store::Heard>>>,
     /// [`Self::listen`] has run for this store (it tries once).
     listened: bool,
@@ -3823,11 +3824,15 @@ impl ImprovApp {
     /// model never saved, and a store that cannot be read now).
     // shortcut: opens the store per check (a new connection for Postgres),
     // on the UI thread; keep a probe handle, as the server does, if it lags.
-    pub fn outside_save(&self) -> Option<i64> {
+    pub fn outside_save(&mut self) -> Option<i64> {
         let mine = self.save_token.tx()?;
-        let hw = Store::open(&self.db)
-            .and_then(|mut s| s.tx_high_water())
+        let (hw, bound) = Store::open(&self.db)
+            .and_then(|mut s| Ok((s.tx_high_water()?, s.has_bindings())))
             .ok()?;
+        // A measure was bound to a table since, or the listener stopped.
+        if bound && self.heard.is_none() {
+            self.listened = false;
+        }
         (hw != mine).then_some(hw)
     }
 
@@ -3889,8 +3894,8 @@ impl ImprovApp {
         match done {
             Some(Ok(read)) => {
                 self.reread.running = None;
-                if let Some((tx, cells, token)) = read {
-                    if !self.take_inputs(tx, cells, token) && self.outside.is_none() {
+                if let Some((tx, read, token)) = read {
+                    if !self.take_inputs(tx, &read, token) && self.outside.is_none() {
                         // Not now (an edit unsaved, a save running, our own
                         // save moved the version since): again later.
                         self.reread.wanted = true;
@@ -3917,10 +3922,10 @@ impl ImprovApp {
                 .spawn(move || {
                     let read = Store::open(&db).and_then(|mut s| {
                         let m = s.load_model()?;
-                        Ok((s.loaded_tx(), m.inputs, s.take_save_token()))
+                        Ok((s.loaded_tx(), m, s.take_save_token()))
                     });
                     let _ = tx.send(match read {
-                        Ok((Some(t), cells, token)) => Some((t, cells, token)),
+                        Ok((Some(t), m, token)) => Some((t, m, token)),
                         _ => None,
                     });
                     if let Some(w) = wake {
@@ -3934,15 +3939,18 @@ impl ImprovApp {
     }
 
     /// Another program changed this model's input cells (SQL on a bound
-    /// table, through the sync worker or a trigger): `cells` are its
-    /// inputs as re-read at version `tx`, with that read's save `token`.
+    /// table, through the sync worker or a trigger): `read` is the model as
+    /// re-read at version `tx`, with that read's save `token`.
     /// When the structure is this window's (`tx` is its save token's) and
     /// nothing here is unsaved, apply the cells that differ (through the
     /// engine, as an edit: no undo step, no save), take the read's token
     /// (it knows those cells), and say so; this window's own save diffs to
-    /// nothing. Those cells leave the undo and redo steps. Else nothing
+    /// nothing. Those cells leave the undo and redo steps. Items that the
+    /// table's new rows made come in too, here and in those steps, or a save
+    /// would delete what the token knows and the model lacks. Else nothing
     /// changes, and `false` says so: an unsaved edit is never overwritten.
-    fn take_inputs(&mut self, tx: i64, cells: Inputs, token: improv_store::SaveToken) -> bool {
+    fn take_inputs(&mut self, tx: i64, read: &Model, token: improv_store::SaveToken) -> bool {
+        let cells = &read.inputs;
         let busy = self.saving.is_some()
             || self.dirty
             || !self.unsaved.is_empty()
@@ -3963,7 +3971,8 @@ impl ImprovApp {
                 .map(|(m, at)| (*m, at.clone(), None)),
         );
         self.save_token = token;
-        if diff.is_empty() {
+        let new_items = (read.items.keys()).any(|i| !self.model.items.contains_key(i));
+        if diff.is_empty() && !new_items {
             return true;
         }
         // A cell they changed is theirs now: what this window did to it
@@ -3971,8 +3980,11 @@ impl ImprovApp {
         let taken: HashSet<_> = diff.iter().map(|(m, at, _)| (*m, at)).collect();
         for stack in [&mut self.undo_stack, &mut self.redo_stack] {
             stack.retain_mut(|step| match step {
-                Step::Structure(_, cells) => {
+                Step::Structure(before, cells) => {
                     cells.retain(|((m, at), _)| !taken.contains(&(*m, at)));
+                    if new_items {
+                        before.take_new_items(read);
+                    }
                     true
                 }
                 Step::Cell(m, at, _) => !taken.contains(&(*m, &decode(at))),
@@ -3996,10 +4008,15 @@ impl ImprovApp {
                     .and_then(|(x, v)| improv_engine::session::input_cell(x.value_type, v)),
             })
             .collect();
+        if new_items {
+            self.model_mut().take_new_items(read);
+        }
         for (m, at, v) in diff {
             self.write_input(m, at, v);
         }
         let applied = match &mut self.engine {
+            // Its plans may list the items there were.
+            _ if new_items => false,
             Some(engine) => {
                 self.snapshot = Snapshot::default();
                 engine.apply(edits).map(|s| self.snapshot = s).is_ok()
@@ -4010,15 +4027,18 @@ impl ImprovApp {
             // A fresh engine agrees with the model.
             self.rebuild_engine();
         }
-        self.status = format!("{} changed by another program", plural(n, "cell"));
+        if n > 0 {
+            self.status = format!("{} changed by another program", plural(n, "cell"));
+        }
         true
     }
 
-    /// For a Postgres model, follow its notifications on a thread of its
-    /// own (a second connection), waking `ctx` for each; the probe then
-    /// runs only when the version moves. Nothing for a Mentat file, or
-    /// when the listening connection cannot be made (the probe polls, as
-    /// before).
+    /// For a Postgres model, follow its changes on a thread of its own (a
+    /// second connection: [`improv_store::Listener`]), waking `ctx` for
+    /// each; the probe then runs only when the version moves. Nothing for a
+    /// Mentat file, for a model with no bound measure on a database that does
+    /// not notify, or when the listening connection cannot be made (the
+    /// probe polls, as before).
     fn listen(&mut self, ctx: &egui::Context) {
         if self.listened || !improv_store::is_postgres(&self.db) {
             return;
@@ -4768,9 +4788,6 @@ fn full_sizing() -> bool {
 }
 
 /// Set (`Some`) or clear the input cell `measure` at `at` in `model`.
-/// A model's input cells.
-type Inputs = HashMap<(MeasureId, improv_core_model::Coordinate), Value>;
-
 /// A re-read of a Postgres model's inputs after its data moved
 /// ([`ImprovApp::follow_notifications`]).
 #[derive(Default)]
@@ -4779,9 +4796,9 @@ struct Reread {
     wanted: bool,
     /// When (egui time) the last one started.
     last: f64,
-    /// The one running: its version, inputs and save token (`None`: the
-    /// read failed).
-    running: Option<mpsc::Receiver<Option<(i64, Inputs, improv_store::SaveToken)>>>,
+    /// The one running: its version, the model and the save token (`None`:
+    /// the read failed).
+    running: Option<mpsc::Receiver<Option<(i64, Model, improv_store::SaveToken)>>>,
     /// Wakes the window when one lands.
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -12647,10 +12664,10 @@ mod tests {
     fn theirs(app: &mut ImprovApp, m: MeasureId, at: &[(u32, u32)], v: f64) {
         let at = at.iter().map(|(c, i)| (CategoryId(*c), ItemId(*i)));
         let at = improv_core_model::Coordinate::from_pairs(at);
-        let mut cells = app.model.inputs.clone();
-        cells.insert((m, at), Value::Number(v));
+        let mut read = (*app.model).clone();
+        read.inputs.insert((m, at), Value::Number(v));
         let token = app.save_token.clone();
-        assert!(app.take_inputs(token.tx().expect("loaded"), cells, token));
+        assert!(app.take_inputs(token.tx().expect("loaded"), &read, token));
         assert_eq!(app.status, "1 cell changed by another program");
     }
 
@@ -19289,6 +19306,142 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    /// A database of its own, for a test that needs a catalog no other test
+    /// puts a trigger on; gone when this is. `None` without `IMPROV_TEST_PG`
+    /// (a libpq `key=value` DSN).
+    struct OwnDb(String, String);
+
+    impl OwnDb {
+        fn new(name: &str) -> Option<OwnDb> {
+            let Ok(dsn) = std::env::var("IMPROV_TEST_PG") else {
+                println!("skipped: IMPROV_TEST_PG not set");
+                return None;
+            };
+            let db = OwnDb(format!("{name}_{}", std::process::id()), dsn);
+            db.admin(&format!("CREATE DATABASE {}", db.0));
+            Some(db)
+        }
+
+        fn admin(&self, sql: &str) {
+            let mut c = postgres::Client::connect(&self.1, postgres::NoTls).unwrap();
+            c.batch_execute(sql).unwrap();
+        }
+
+        fn client(&self) -> postgres::Client {
+            let dsn = format!("{} dbname={}", self.1, self.0);
+            postgres::Client::connect(&dsn, postgres::NoTls).unwrap()
+        }
+
+        /// The URL of its model `plan`.
+        fn url(&self) -> String {
+            let params = self.1.split_whitespace();
+            let params: Vec<&str> = params.filter(|p| !p.starts_with("dbname=")).collect();
+            format!("postgres:///{}?{}&model=plan", self.0, params.join("&"))
+        }
+    }
+
+    impl Drop for OwnDb {
+        fn drop(&mut self) {
+            self.admin(&format!("DROP DATABASE {} WITH (FORCE)", self.0));
+        }
+    }
+
+    /// On a database without pg_improv, which sends nothing, the window finds
+    /// what SQL does to a bound table by itself: one bound while it is open,
+    /// changed values, and rows of a new item, which its undo steps then keep.
+    /// An unsaved edit is waited for, as with notifications.
+    #[test]
+    fn a_plain_catalogs_bound_table_is_followed() {
+        let Some(db) = OwnDb::new("gui_plain") else {
+            return;
+        };
+        let url = db.url();
+        let mut store = improv_store::Store::open(&url).unwrap();
+        store.save_model(&grid_2x2_model()).unwrap();
+        let mut sql = db.client();
+        let mut app = ImprovApp::load(&url).expect("load");
+        let mut desk = Desk::new();
+        desk.settle(&mut app);
+        assert!(app.heard.is_none(), "nothing is bound: it polls");
+        sql.batch_execute(
+            "CREATE TABLE sales (product text PRIMARY KEY, price float8);
+             INSERT INTO sales VALUES ('WidgetA', 10), ('WidgetB', 20);
+             DELETE FROM improv.cell WHERE measure_id = 100;
+             INSERT INTO improv.binding(model_id, measure_id, rel, value_col, dim_cols)
+               SELECT id, 100, 'sales', 'price', '{\"Product\": \"product\"}' FROM improv.model",
+        )
+        .unwrap();
+        let wait_for = |app: &mut ImprovApp, desk: &mut Desk, f: &dyn Fn(&ImprovApp) -> bool| {
+            (0..200).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                desk.time += 0.05;
+                desk.settle(app);
+                f(app)
+            })
+        };
+        let price = |p: u32| -> CoordKey { [(2, p)].into_iter().collect() };
+        let shows = |a: &ImprovApp, p: u32, v: &str| {
+            a.cell_text(MeasureId(100), &price(p)).as_deref() == Some(v)
+        };
+        assert!(
+            wait_for(&mut app, &mut desk, &|a| a.heard.is_some()),
+            "a measure is bound: it listens"
+        );
+        sql.batch_execute("UPDATE sales SET price = 42 WHERE product = 'WidgetA'")
+            .unwrap();
+        assert!(
+            wait_for(&mut app, &mut desk, &|a| shows(a, 20, "42")),
+            "SQL's value came in: {}",
+            app.status
+        );
+        assert_eq!(app.outside, None, "no panel");
+        assert_eq!(app.status, "1 cell changed by another program");
+
+        // An unsaved edit is not overwritten, and SQL's value waits.
+        app.dirty = true;
+        sql.batch_execute("UPDATE sales SET price = 43 WHERE product = 'WidgetA'")
+            .unwrap();
+        assert!(!wait_for(&mut app, &mut desk, &|a| shows(a, 20, "43")));
+        app.dirty = false;
+        assert!(wait_for(&mut app, &mut desk, &|a| shows(a, 20, "43")));
+
+        // A row of a product the model lacks. Undoing what was done before
+        // it came leaves it alone, in the window and in the table.
+        app.add_named(NewThing::Category, "Region").unwrap();
+        sql.batch_execute("INSERT INTO sales VALUES ('Gizmo', 7)")
+            .unwrap();
+        let gizmo = |a: &ImprovApp| {
+            a.model
+                .items
+                .values()
+                .find(|i| i.name.0 == "Gizmo")
+                .cloned()
+        };
+        assert!(
+            wait_for(&mut app, &mut desk, &|a| gizmo(a).is_some()),
+            "the new item came in: {}",
+            app.status
+        );
+        let id = gizmo(&app).unwrap().id;
+        assert!(wait_for(&mut app, &mut desk, &|a| shows(a, id.0, "7")));
+        app.undo().unwrap();
+        desk.settle(&mut app);
+        assert!(app.model.category_by_name("Region").is_none());
+        assert!(shows(&app, id.0, "7"), "undo keeps their row");
+        let _ = app.finish_saves();
+        let kept: Option<f64> = sql
+            .query_one("SELECT price FROM sales WHERE product = 'Gizmo'", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(kept, Some(7.0));
+        let stored = store.reload_model().unwrap();
+        assert_eq!(
+            stored.items.get(&id).map(|i| i.name.0.as_str()),
+            Some("Gizmo")
+        );
+        drop(app);
     }
 
     /// G2 through the GUI's real save path (it reopens the store for every

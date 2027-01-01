@@ -290,6 +290,15 @@ Every backend has the same methods: `load_model`, `load_partial`,
 `loaded_tx`, `set_loaded_tx`. A conflict from either backend becomes
 `improv_store::StoreError::Conflict`.
 
+SQL can change a bound table without moving `tx_high_water`, so a program that
+keeps the model in memory also calls `listen`. It returns a `Listener`, a
+second connection whose `wait` says when the model changed. pg_improv 0.15+
+notifies it. On a plain catalog with a bound measure it looks for itself:
+each look hashes the bound columns in the database, so it costs a scan of each
+bound table. `looks_at` says when the next one is due, for a program that
+wants to put it off while nobody asks. `listen` returns `None` for every other
+model; `has_bindings` says after `tx_high_water` when to ask again.
+
 `Store::save_changes(model, &ChangeSet)` is the incremental save every front
 end uses for edits. A `ChangeSet` lists the cells (measure, coordinate) that
 were set or cleared, and whether anything else changed (`structure`). The

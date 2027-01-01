@@ -125,9 +125,9 @@ fn take_slot(state: &Arc<AppState>, who: &str) -> Result<Slot, &'static str> {
     })
 }
 
-/// The one task that looks for other writers' changes (one store read
-/// every [`POLL`], however many streams are open) and wakes the streams
-/// when it finds one. Ends when the last stream closes.
+/// The one task that looks for other writers' changes (one refresh every
+/// [`POLL`], however many streams are open) and wakes the streams when it
+/// finds one. Ends when the last stream closes.
 async fn poller(state: Arc<AppState>) {
     loop {
         tokio::time::sleep(POLL).await;

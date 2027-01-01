@@ -19,6 +19,7 @@ use improv_engine::{decode_coord, encode_coord, CellValue, CoordKey};
 use improv_storage_csv::{export_measure_csv, import_csv, ColumnRef, DimensionMapping, ImportSpec};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{atomic::AtomicBool, Arc};
 
 /// Live derived-measure values, keyed by measure then coordinate. Kept in
 /// `App` and refreshed incrementally by the `Engine` on each committed edit;
@@ -759,9 +760,9 @@ pub struct App {
     /// H9: the outside high-water already reported, so the status line says
     /// it once per outside save.
     pub outside_seen: Option<i64>,
-    /// A Postgres model's change notifications (pg_improv 0.15+), from a
-    /// listening thread: each moved version. With it, H9 needs no store
-    /// probe on every key; `None` for a file (or once it stopped).
+    /// What a Postgres model's listening thread says of other programs'
+    /// changes. With it, H9 needs no store probe on every key; `None` for a
+    /// file, for a model with nothing to listen for, or once it stopped.
     pub heard: Option<std::sync::mpsc::Receiver<Heard>>,
     /// `q` was pressed and its save failed: the next `q` quits anyway.
     pub quit_armed: bool,
@@ -778,16 +779,14 @@ pub struct App {
     pub autosave_due: bool,
 }
 
-/// A model's input cells.
-pub type Inputs = HashMap<CellId, Value>;
-
 /// What a Postgres model's listening thread tells the session.
 pub enum Heard {
     /// The model's version moved to this.
     Version(i64),
-    /// Its data moved: its input cells as re-read at this version, with
-    /// that read's save token.
-    Inputs(i64, Box<(Inputs, improv_store::SaveToken)>),
+    /// Its data moved: the model as re-read at this version, with that
+    /// read's save token. The session sets the flag when it cannot take
+    /// them now, to have them read again later.
+    Inputs(i64, Box<(Model, improv_store::SaveToken)>, Arc<AtomicBool>),
     /// Nothing: the thread is alive.
     Alive,
 }
@@ -2285,14 +2284,17 @@ impl App {
         id
     }
 
-    /// Another program changed this model's input cells: `cells` as
-    /// re-read at version `tx`, with that read's save `token`. When the
+    /// Another program changed this model's input cells: `read` is the model
+    /// as re-read at version `tx`, with that read's save `token`. When the
     /// structure is this session's (`tx` its save token's) and nothing is
     /// unsaved, the cells that differ come in (no undo step, no save), the
     /// read's token is taken, and the status says how many; this
-    /// session's own save diffs to nothing. Else nothing changes (`false`):
-    /// an unsaved edit is never overwritten.
-    pub fn take_inputs(&mut self, tx: i64, cells: Inputs, token: improv_store::SaveToken) -> bool {
+    /// session's own save diffs to nothing. Items that a bound table's new
+    /// rows made come in too, here and in the undo steps, or a save would
+    /// delete what the token knows and the model lacks. Else nothing
+    /// changes (`false`): an unsaved edit is never overwritten.
+    pub fn take_inputs(&mut self, tx: i64, read: &Model, token: improv_store::SaveToken) -> bool {
+        let cells = &read.inputs;
         if self.unsaved || self.autosave_due || Some(tx) != self.save_token.tx() {
             return false;
         }
@@ -2305,7 +2307,8 @@ impl App {
             .filter(|k| !cells.contains_key(*k))
             .map(|k| (k.clone(), None));
         let theirs: Vec<CellWrite> = set.chain(cleared).collect();
-        if theirs.is_empty() {
+        let new_items = (read.items.keys()).any(|i| !self.model.items.contains_key(i));
+        if theirs.is_empty() && !new_items {
             return true;
         }
         // A cell they changed is theirs now: what this session did to it
@@ -2314,13 +2317,25 @@ impl App {
         for stack in [&mut self.undo_stack, &mut self.redo_stack] {
             for step in stack.iter_mut() {
                 step.cells.retain(|(k, _)| !taken.contains(k));
+                if let Some(before) = step.structure.as_mut().filter(|_| new_items) {
+                    before.take_new_items(read);
+                }
             }
             stack.retain(|s| s.structure.is_some() || !s.cells.is_empty());
         }
         let n = theirs.len();
-        self.put_cells(theirs);
+        if new_items {
+            self.model.take_new_items(read);
+            // The engine's plans may list the items there were.
+            write_cells(&mut self.model, theirs);
+            let _ = self.rebuild_keeping_layout();
+        } else {
+            self.put_cells(theirs);
+        }
         self.saved = Some(self.model.clone());
-        self.status = Some(format!("{} changed by another program", plural(n, "cell")));
+        if n > 0 {
+            self.status = Some(format!("{} changed by another program", plural(n, "cell")));
+        }
         true
     }
 
@@ -4639,10 +4654,10 @@ pub(crate) mod tests {
         let at = Coordinate::from_pairs(at.iter().map(|(c, i)| (CategoryId(*c), ItemId(*i))));
         (app.unsaved, app.autosave_due) = (false, false); // as after an autosave
         app.saved = Some(app.model.clone());
-        let mut cells = app.model.inputs.clone();
-        cells.insert((MeasureId(m), at), Value::Number(v));
+        let mut read = app.model.clone();
+        read.inputs.insert((MeasureId(m), at), Value::Number(v));
         let token = app.save_token.clone();
-        assert!(app.take_inputs(token.tx().unwrap(), cells, token));
+        assert!(app.take_inputs(token.tx().unwrap(), &read, token));
     }
 
     /// Undo puts back what this session changed and nothing else: a cell

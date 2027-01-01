@@ -393,18 +393,23 @@ impl Older {
         held
     }
 
-    /// The model now: the copy, or a new one when the store moved (H9).
-    fn current(&mut self) -> Result<Held, StoreError> {
-        if let Some(held) = self.model.clone() {
-            if !self.kept.moved()? {
-                return Ok(held);
-            }
-        }
+    /// The model now, for a request that `writes` or one that does not
+    /// ([`Kept::reload`]): the copy, or a new one when the store moved (H9).
+    fn current(&mut self, writes: bool) -> Result<Held, StoreError> {
+        let tx = self.kept.tx();
+        let model = match self.model.clone() {
+            None => self.kept.load()?,
+            Some(held) => match self.kept.reload(writes)? {
+                // Not when all it found is our own save to a bound table: a
+                // write checked against this copy would be refused.
+                Some(model) if self.kept.tx() != tx || model != **held => model,
+                _ => return Ok(held),
+            },
+        };
         #[cfg(test)]
         {
             self.loads += 1;
         }
-        let model = self.kept.load()?;
         Ok(self.hold(model))
     }
 
@@ -1320,9 +1325,9 @@ async fn older(
     })
 }
 
-/// The current model: [`Older::current`].
+/// The current model, for a request that only reads: [`Older::current`].
 async fn load_model(state: &Arc<AppState>) -> Result<Held, ApiError> {
-    older(state, Older::current).await
+    older(state, |o| o.current(false)).await
 }
 
 /// Set and save cells checked against `base`: [`Older::save`]. Call with
@@ -1630,7 +1635,8 @@ async fn eval_measure(
         true => Some(turn.write(&state).await?),
         false => None,
     };
-    let mut model = load_model(&state).await?;
+    let persist = req.persist;
+    let mut model = older(&state, move |o| o.current(persist)).await?;
     let access = access(&state, &model, &caller).await?;
     let measure = model
         .measures
@@ -1796,7 +1802,7 @@ async fn set_cell(
     let mid = MeasureId(id);
 
     let _write = turn.write(&state).await?;
-    let model = load_model(&state).await?;
+    let model = older(&state, |o| o.current(true)).await?;
     let access = access(&state, &model, &caller).await?;
     let g = gate(&access, &model);
     if !g.sees_measure(mid) {
@@ -2634,6 +2640,12 @@ pub(crate) mod tests {
         assert_eq!(rt.block_on(get_price_b(&app)), Some(88.0));
         assert_eq!(post("/v1/measures/100/cells", price), 200);
         assert_eq!(prices(&mut sql, &t), [11.0, 88.0]);
+        // The look at the table that follows finds that write, and no change.
+        let copy = || state.older.lock().unwrap().versions;
+        let written = copy();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(rt.block_on(get_price_b(&app)), Some(88.0));
+        assert_eq!(copy(), written, "the copy stands");
         // A value the column does not take is the caller's mistake, not ours.
         let int = format!("ALTER TABLE {t} ALTER price TYPE int");
         sql.batch_execute(&int).unwrap();
@@ -2641,13 +2653,19 @@ pub(crate) mod tests {
         assert_eq!(post("/v1/measures/100/cells", half), 400);
     }
 
+    /// Held by a test that has the test database notify for a while, and by
+    /// one that needs it not to.
+    static NOTIFIES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The GUI routes' authority over a bound table SQL writes too. An edit
     /// or an undo of a row SQL changed is a conflict, not an overwrite, and
-    /// the server then has SQL's values. On a database that notifies (as
-    /// pg_improv does; stood in for here) it takes changed rows in without
-    /// being asked for them, and its change log names them.
+    /// the server then has SQL's values. It takes changed rows in without
+    /// being asked for them, and its change log names them: on a database
+    /// that notifies (as pg_improv does; stood in for here), and on one that
+    /// does not, where it looks when it is asked to read.
     #[test]
     fn sql_on_a_bound_table_is_seen_and_not_overwritten() {
+        let _alone = NOTIFIES.lock().unwrap_or_else(PoisonError::into_inner);
         use improv_client::wire::{self, CellEdit, EditReq};
         use improv_service::authority::Authority;
         let Some((url, t, mut sql)) = bound_price("server_gui") else {
@@ -2713,6 +2731,69 @@ pub(crate) mod tests {
         let has = "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'version_moved')";
         let has: bool = sql.query_one(has, &[]).unwrap().get(0);
         if !has {
+            let mut a = Authority::open(&url).unwrap();
+            let state = Arc::new(AppState::new(url.clone(), Auth::Disabled, None));
+            let app = app(state.clone());
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            assert_eq!(rt.block_on(get_price_b(&app)), Some(20.0));
+            let before = a.version();
+            set(&mut sql, "WidgetB", 25.0);
+            let soon = |seen: &mut dyn FnMut() -> bool| {
+                (0..100).any(|_| {
+                    std::thread::sleep(Duration::from_millis(50));
+                    seen()
+                })
+            };
+            assert!(soon(&mut || a.refresh().unwrap()), "no notification");
+            assert_eq!(shown(&a, 100), [n(57.0), n(25.0)]);
+            let c = a.changes_since(&ann, &before).unwrap();
+            let at: Vec<u32> = c.cells.iter().map(|c| c.measure).collect();
+            assert_eq!((c.reload, at), (false, vec![100, 102, 102]));
+            let older = soon(&mut || rt.block_on(get_price_b(&app)) == Some(25.0));
+            assert!(older, "the older routes");
+            assert_eq!(loads(&state), 2, "and one reload");
+            // Two rows for one cell: no load takes that. What was read goes on
+            // being served, and the table is looked at again.
+            sql.batch_execute(&format!(
+                "ALTER TABLE {t} DROP CONSTRAINT {t}_pkey;
+                 INSERT INTO {t} VALUES ('WidgetB', 1)"
+            ))
+            .unwrap();
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(50));
+                assert!(!a.refresh().unwrap());
+            }
+            assert_eq!(shown(&a, 100), [n(57.0), n(25.0)]);
+            sql.batch_execute(&format!(
+                "DELETE FROM {t} WHERE price = 1; UPDATE {t} SET price = 26 WHERE price = 25"
+            ))
+            .unwrap();
+            assert!(soon(&mut || a.refresh().unwrap()), "readable again");
+            assert_eq!(shown(&a, 100), [n(57.0), n(26.0)]);
+            // A write does not look first, however long ago the last look
+            // was: it would take SQL's value for the one it replaces.
+            std::thread::sleep(Duration::from_millis(1500));
+            set(&mut sql, "WidgetA", 58.0);
+            let price = json!({"coord": {"dims": {"2": 20}}, "value": 11});
+            let post = app.oneshot(post_cell("/v1/measures/100/cells", price, None));
+            assert_eq!(rt.block_on(post).unwrap().status(), StatusCode::CONFLICT);
+            // Nor does it take in what a look has found since: the one this
+            // refresh asks for, and does not wait for. A refresh can still
+            // come upon an earlier look's news, so try a few times.
+            let unaware = (1..=5).any(|i| {
+                let took = a.refresh().unwrap();
+                if took {
+                    set(&mut sql, "WidgetA", 58.0 + f64::from(i));
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                !took
+            });
+            assert!(unaware, "each refresh waited for a look at the table");
+            std::thread::sleep(Duration::from_millis(500));
+            let r = a.serve(&ann, "s", edit_a(11.0)).unwrap_err();
+            assert_eq!(r.status, 409, "{}", r.body.error);
+            set(&mut sql, "WidgetA", 57.0);
+            set(&mut sql, "WidgetB", 20.0);
             sql.batch_execute(
                 "CREATE FUNCTION public.improv_test_server_moved() RETURNS trigger
                    LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
@@ -2743,6 +2824,98 @@ pub(crate) mod tests {
         let at: Vec<u32> = c.cells.iter().map(|c| c.measure).collect();
         assert_eq!((c.reload, at), (false, vec![100, 102, 102]));
         assert!(!a.refresh().unwrap(), "once");
+    }
+
+    /// What a look at a bound table costs its readers, on a database that
+    /// does not notify. After a quiet time the first request waits for one,
+    /// so it is not answered from long ago; while requests keep coming none
+    /// does, however long a look takes; and nobody looks unasked. The measure
+    /// is bound while the server runs.
+    #[test]
+    fn a_slow_look_at_a_bound_table_holds_nobody_up() {
+        let _alone = NOTIFIES.lock().unwrap_or_else(PoisonError::into_inner);
+        use improv_client::wire;
+        use improv_service::authority::Authority;
+        let Some((url, t, mut sql)) = bound_price("server_slow") else {
+            return;
+        };
+        let has = "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'version_moved')";
+        if sql.query_one(has, &[]).unwrap().get(0) {
+            println!("skipped: this database notifies");
+            return;
+        }
+        // Reading the view takes as long as the table `_pause` says: one
+        // time for a look (only its session has a lock_timeout), one for a
+        // load.
+        sql.batch_execute(&format!(
+            "DROP TABLE IF EXISTS {t}_pause; CREATE TABLE {t}_pause AS
+               SELECT 0::float8 AS look, 0::float8 AS load;
+             CREATE VIEW {t}_view AS SELECT product, price FROM {t},
+               (SELECT pg_sleep(CASE current_setting('lock_timeout')
+                  WHEN '0' THEN load ELSE look END) FROM {t}_pause) p;
+             CREATE TEMP TABLE binding AS SELECT * FROM improv.binding
+               WHERE rel = '{t}'::regclass;
+             UPDATE binding SET rel = '{t}_view'::regclass;
+             DELETE FROM improv.binding WHERE rel = '{t}'::regclass"
+        ))
+        .unwrap();
+        let ann = improv_policy::Principal::user("ann");
+        let mut a = Authority::open(&url).unwrap();
+        let mut ask = || {
+            let asked = std::time::Instant::now();
+            let window = wire::Request::Window(100, Default::default());
+            let Ok(wire::Response::Cells(w)) = a.serve(&ann, "s", window) else {
+                panic!("no window");
+            };
+            (w.cells.first().map(|c| c.value.clone()), asked.elapsed())
+        };
+        let looks = |sql: &mut postgres::Client| -> Option<std::time::SystemTime> {
+            let q = "SELECT max(query_start) FROM pg_stat_activity \
+                     WHERE query LIKE '%hashtext%' || $1 || '%' AND pid <> pg_backend_pid()";
+            sql.query_one(q, &[&format!("{t}_view")]).unwrap().get(0)
+        };
+        let n = |v: f64| Some(WireValue::Number(v));
+        assert_eq!(ask().0, None, "nothing is bound");
+        sql.batch_execute("INSERT INTO improv.binding SELECT * FROM binding")
+            .unwrap();
+        // Rows alone ask for a load once a second.
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(ask().0, n(10.0), "bound while it runs");
+        // Let the look that this asked for end.
+        std::thread::sleep(Duration::from_millis(1500));
+        let last = looks(&mut sql);
+        assert!(last.is_some());
+        sql.batch_execute(&format!("UPDATE {t} SET price = 77 WHERE price = 10"))
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(looks(&mut sql), last, "nobody asked");
+        assert_eq!(ask().0, n(77.0), "the first answer after a quiet time");
+
+        // One request loads what changed. The next does not take that time
+        // for a quiet one.
+        sql.batch_execute(&format!(
+            "UPDATE {t}_pause SET look = 0.6, load = 3.5;
+             UPDATE {t} SET price = 78 WHERE price = 77"
+        ))
+        .unwrap();
+        let loaded = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            ask().0 == n(78.0)
+        });
+        assert!(loaded, "the changed row did not come in");
+        let next = ask().1;
+        assert!(next < Duration::from_millis(400), "it waited {next:?}");
+
+        let last = looks(&mut sql);
+        sql.batch_execute(&format!("UPDATE {t}_pause SET look = 2, load = 0"))
+            .unwrap();
+        let slowest = (0..50).map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            ask().1
+        });
+        let slowest = slowest.max().unwrap();
+        assert!(looks(&mut sql) > last, "it looked meanwhile");
+        assert!(slowest < Duration::from_secs(1), "one waited {slowest:?}");
     }
 
     /// A write after another process's change starts from that change (the

@@ -94,6 +94,9 @@ stages 1-4 in 0.13).
   moves with inputs applied or results written); storage_pg's `Listener` /
   `Store::listen`: the GUI and TUI listen for Postgres in place of H9
   polling, and take others' input cells live when nothing is unsaved.
+  Since 0.15.2 a `Listener` on a plain catalog looks at the bound tables
+  itself (a hash of their columns, at most once a second), so the server,
+  the GUI and the TUI follow SQL there too.
 - **Also on main for 0.15:** Mentat 1.20.0 with rusqlite 0.41 (bundled
   SQLite 3.54.1, RUSTSEC-2026-0459; `fresh_for_write` gone,
   `docs/reviews/2026-11-09-mentat-1.20-upgrade.md`); the libcosmic release

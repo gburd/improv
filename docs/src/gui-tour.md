@@ -199,10 +199,11 @@ Every two seconds the GUI checks whether another program saved the
 model; on a Postgres model under pg_improv 0.15 or later it listens
 instead (a second connection that `LISTEN`s for the model's
 notifications; see [Live updates](./postgres.md#live-updates)), so it
-knows at once and reads nothing in between. There, another program's
-change to the cells (an `UPDATE` of a bound table) comes in by itself
-when nothing in the window is unsaved: the status line says how many
-cells changed, and the derived ones recompute. Undo and Redo leave those
+knows at once and reads nothing in between. Without pg_improv it [looks at
+the tables](./postgres.md#live-updates) that measures are bound to. Either
+way another program's change to the cells (an `UPDATE` of a bound table)
+comes in by itself when nothing in the window is unsaved: the status line
+says how many cells changed, and the derived ones recompute. Undo and Redo leave those
 cells alone: they put back only what this window changed, and not a cell
 another program has changed since. (A cell it set in a measure or an item
 that the undo takes away goes too; Redo brings it back.) When another

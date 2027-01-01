@@ -265,9 +265,42 @@ new rows depends on the database:
   often when the model takes long to read. A change stream carries the
   cells that differ and what they recalculated. Rows of a model in
   `manual` mode are applied by `improv.recalc`, so they show after it.
-- **On a plain catalog**, with no pg_improv, nothing announces them. The
-  server shows the old values until some program saves the model, or
-  until an edit meets a changed row.
+- **On a plain catalog** (no pg_improv, or one before 0.15) nothing
+  announces them, so the server looks, on a connection and a thread of its
+  own. A look has Postgres add up a hash of the bound columns of every row;
+  when the sum differs, the server reads the model again as above. It looks
+  at most once a second, and after each look it rests four times as long as
+  the look took, so a large table is looked at less often. It needs no
+  trigger in your tables and no right but the `SELECT` it has, and it sees
+  every kind of change, in partitions, views and foreign tables too.
+
+  Requests do not wait for a look, except the first one after three seconds
+  without any, so that it is not answered with values from long ago. It waits
+  10 seconds at most, and not at all while the server rests from a look, whose
+  result it then gets. The server looks only while requests come or a
+  change stream is open: an idle one sends no query. It never looks when no
+  measure is bound, and with pg_improv there is no look at all.
+
+  What it costs depends on the number of rows. Measured with one client that
+  polls a window ten times a second (median answer 5 ms in every case):
+
+  | | 100,000 rows | 1,000,000 rows |
+  | --- | --- | --- |
+  | A look | 0.06 s | 0.6 s |
+  | Of one Postgres core, nothing changes | 6% | 20%, the most it takes |
+  | Slowest answer, nothing changes | 7 ms | 7 ms |
+  | SQL's change shows after | under 2 s | 5 to 13 s |
+  | Slowest answer, a row changes every second | 0.2 to 0.5 s | about 4 s |
+
+  The last row is the server reading the whole model again, which the request
+  that finds the change waits for. That is the same with pg_improv, where a
+  change in 1,000,000 rows shows after 3 to 12 seconds. The `/v1` routes that a
+  GUI uses and the older ones each keep their own copy of the model and look
+  for themselves, so clients of both kinds cost twice this.
+
+When SQL leaves a table that cannot be read as the model binds it (two rows
+for one cell, a dropped column), the server goes on serving the values from
+before, logs why, and tries again when the table changes, or after a minute.
 
 Either way SQL's value is never overwritten unseen. A write of a cell
 whose row has changed since the server read it is refused with 409,
@@ -322,7 +355,8 @@ takes no in-flight slot, so open streams never hold up other requests.
 The stream caps bound them instead, counted per principal (a token's
 name). However many are open, the server reads the store's high-water
 mark for other writers' changes once every 0.5 s, from one task, and
-wakes the streams when it moves.
+wakes the streams when it moves. That also counts as a request for the
+looks at [bound tables](#bound-postgres-tables).
 
 The server speaks HTTP/1.1 only.
 

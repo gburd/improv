@@ -1011,6 +1011,28 @@ impl Model {
         }
     }
 
+    /// Add the items of `read`, this model as it was read again, that are new:
+    /// a load makes one for each new value of a bound table's column, and no
+    /// version tells. Not one whose category the model lacks, or whose name
+    /// another item there has.
+    pub fn take_new_items(&mut self, read: &Model) {
+        let mut new: Vec<&Item> = (read.items.values())
+            .filter(|i| !self.items.contains_key(&i.id))
+            .filter(|i| self.categories.contains_key(&i.category))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let taken: std::collections::HashSet<(CategoryId, String)> = (self.items.values())
+            .map(|i| (i.category, i.name.0.clone()))
+            .collect();
+        new.retain(|i| !taken.contains(&(i.category, i.name.0.clone())));
+        new.sort_by_key(|i| i.id);
+        for i in new {
+            self.add_item(i.id, i.category, i.name.0.clone());
+        }
+    }
+
     pub fn add_measure(&mut self, m: Measure) {
         if let Some(h) = self.names.0.get_mut() {
             h.measures.insert(m.name.0.clone(), m.id);

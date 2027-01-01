@@ -34,6 +34,7 @@ use improv_core_model::{
 };
 use postgres::{Client, GenericClient, IsolationLevel};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 pub mod tls;
 
@@ -429,6 +430,50 @@ struct Binding {
     /// `sum | avg | min | max | count | count_distinct`: rows per coordinate are aggregated
     /// on load and the measure is read-only.
     agg: Option<String>,
+}
+
+/// The query that reads a bound measure's cells: the text of its dimension
+/// columns `dims`, and the value as JSON.
+fn select_bound(
+    table: &str,
+    dims: &[&str],
+    value_col: &str,
+    agg: Option<&str>,
+    vt: ValueType,
+) -> Result<String> {
+    let mut cols: Vec<String> = dims.iter().map(|c| format!("{}::text", ident(c))).collect();
+    let mut v = ident(value_col);
+    let mut table = table.to_owned();
+    if agg == Some("count_distinct") {
+        // pg_model's `select_bound_sql` form: equal to count(DISTINCT v).
+        let inner: Vec<String> = cols
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{c} AS d{i}"))
+            .collect();
+        table = format!(
+            "(SELECT DISTINCT {}, {v} AS v FROM {table}) d",
+            inner.join(", ")
+        );
+        cols = (0..cols.len()).map(|i| format!("d{i}")).collect();
+        v = "v".into();
+    }
+    if let Some(a) = agg {
+        v = agg_call(a, &v, vt)?;
+    }
+    // A date/timestamp column as timestamptz: its JSON is RFC 3339.
+    if vt == ValueType::DateTime {
+        v = format!("({v})::timestamptz");
+    }
+    cols.push(format!("to_jsonb({v})::text"));
+    let select = format!("SELECT {} FROM {table}", cols.join(", "));
+    Ok(match agg {
+        None => select,
+        Some(_) => {
+            let by: Vec<String> = (1..cols.len()).map(|i| i.to_string()).collect();
+            format!("{select} GROUP BY {}", by.join(", "))
+        }
+    })
 }
 
 /// The model's bindings. One whose measure is gone does not count: a save
@@ -1069,26 +1114,126 @@ pub struct PgModelStore {
     /// What this handle last loaded or saved; `save_model` writes the diff
     /// against it. `None`: write everything, unchecked.
     loaded: Option<PgSnapshot>,
+    /// See [`Self::has_bindings`].
+    has_bindings: bool,
     /// `improv.measure` has the `format` column: not under a pg_improv
     /// older than 0.12.0, whose catalog this client leaves alone.
     has_format: bool,
 }
 
-/// A connection that `LISTEN`s on one model's channel (`improv_<id>`).
-/// pg_improv 0.15+ notifies it at the commit of every transaction that
-/// moved the model's version or applied its inputs or wrote its results,
-/// with `<tx>.<data_gen>` as the payload; without pg_improv (or an older
-/// one) nothing arrives, and a client keeps polling
-/// [`PgModelStore::tx_high_water`].
+/// A connection of its own that says when a model changed
+/// ([`PgModelStore::listen`]).
+///
+/// Where pg_improv 0.15+ is installed it `LISTEN`s on the model's channel
+/// (`improv_<id>`), which is notified at the commit of every transaction that
+/// moved the model's version, applied its inputs or wrote its results, with
+/// `<tx>.<data_gen>` as the payload. Elsewhere nothing announces what SQL
+/// does to a bound table, so it looks: [`Listener::wait`] reads the version
+/// and the rows, and says what moved in the same way.
 pub struct Listener {
     client: Client,
+    /// `None`: it is told.
+    watch: Option<Watch>,
+}
+
+/// What a [`Listener`] that looks saw last.
+struct Watch {
+    model_id: i64,
+    /// The version and the [`bound_sums`]. `None` before the first look.
+    seen: Option<(i64, Sums)>,
+    /// [`Heard::data`]: when it last found other rows, in milliseconds, so
+    /// that no two listeners give one number for different rows.
+    data: i64,
+    /// It reads no bound table before this.
+    due: Instant,
+}
+
+/// The least time a [`Listener`] rests after a look; four times what the
+/// look took when that is longer, so that a large table does not keep the
+/// database busy.
+const REST: Duration = Duration::from_secs(1);
+
+/// A [`Listener`] that looks reads the version this often while it rests: it
+/// stands in for a caller's own poll of that.
+const VERSION_EVERY: Duration = Duration::from_secs(2);
+
+/// How often, in milliseconds, a bound table that cannot be looked at counts
+/// as changed.
+const UNKNOWN_MS: i64 = 60_000;
+
+/// The session of a [`Listener`] that looks. It reads what a load reads, and
+/// gives up on a table that is locked against reading (by an `ALTER TABLE`,
+/// say). [`rows_sum`] has to come out the same each time for a table nobody
+/// writes, and a `sum` of floats depends on the order they are added in: on
+/// which worker, or which end of the table, comes first.
+const LOOK_SESSION: &str = "SET TimeZone = 'UTC'; SET DateStyle = 'ISO'; \
+     SET default_transaction_read_only = on; SET lock_timeout = '100ms'; \
+     SET max_parallel_workers_per_gather = 0; SET synchronize_seqscans = off";
+
+/// One number for all that `select` returns, in whatever order: the sum of
+/// its rows' hashes. Rows that differ give another one, but for a chance of
+/// one in 2^64.
+fn rows_sum(c: &mut Client, select: &str) -> std::result::Result<String, postgres::Error> {
+    let sum = format!(
+        "SELECT coalesce(sum(hashtextextended((r.*)::text COLLATE \"C\", 0)), 0)::text \
+         FROM ({select}) r"
+    );
+    Ok(c.query_one(&sum, &[])?.get(0))
+}
+
+/// The query each bound measure is read with, and its [`rows_sum`] or why
+/// that cannot be had (a column dropped, a right withdrawn).
+type Sums = Vec<(String, std::result::Result<String, String>)>;
+
+/// The [`Sums`] of model `mid`. A table that is locked keeps its sum of
+/// `before`: a load would wait for it.
+fn bound_sums(c: &mut Client, mid: i64, before: Option<&Sums>) -> Sums {
+    let selects = match bound_selects(c, mid) {
+        Ok(s) => s,
+        Err(e) => return vec![(String::new(), Err(e.to_string()))],
+    };
+    let locked = Some(&postgres::error::SqlState::LOCK_NOT_AVAILABLE);
+    let was = |select: &str| {
+        let mut sums = before.into_iter().flatten();
+        sums.find(|(s, _)| s == select).map(|(_, sum)| sum.clone())
+    };
+    let mut sums = Vec::with_capacity(selects.len());
+    for select in selects {
+        let sum = match rows_sum(c, &select) {
+            Ok(sum) => Ok(sum),
+            Err(e) if e.code() == locked => was(&select).unwrap_or(Ok(String::new())),
+            Err(e) => Err(StoreError::from(e).to_string()),
+        };
+        sums.push((select, sum));
+    }
+    sums
+}
+
+/// What a load reads each bound measure of model `mid` with.
+fn bound_selects(c: &mut Client, mid: i64) -> Result<Vec<String>> {
+    let rows = c.query(
+        "SELECT format('%I.%I', n.nspname, c.relname), b.value_col, b.dim_cols::text, b.agg, \
+                m.value_type \
+         FROM improv.binding b JOIN pg_class c ON c.oid = b.rel \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         JOIN improv.measure m ON m.model_id = b.model_id AND m.id = b.measure_id \
+         WHERE b.model_id = $1 ORDER BY b.measure_id",
+        &[&mid],
+    )?;
+    rows.iter()
+        .map(|r| {
+            let dims: BTreeMap<String, String> = serde_json::from_str(r.get(2))?;
+            let dims: Vec<&str> = dims.values().map(String::as_str).collect();
+            select_bound(r.get(0), &dims, r.get(1), r.get(3), vt_parse(r.get(4))?)
+        })
+        .collect()
 }
 
 /// One notification: the model's version (`improv.model_version.tx`)
-/// and its data generation (`improv.stale.data_gen`), as of the commit
-/// that sent it. A version move is a structural change or a store's save;
-/// a data move is inputs applied or results written. Opaque otherwise:
-/// compare for equality.
+/// and its data generation (`improv.stale.data_gen`, or a number that a
+/// [`Listener`] that looks makes up), as of the commit that sent it. A
+/// version move is a structural change or a store's save; a data move is
+/// inputs applied or results written. Opaque otherwise: compare for equality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heard {
     pub tx: i64,
@@ -1108,8 +1253,9 @@ impl Heard {
 
 impl Listener {
     /// Connect to `conn` (a connection string without `?model=`) and
-    /// `LISTEN` on model `model_id`'s channel.
-    fn connect(conn: &str, model_id: i64) -> Result<Listener> {
+    /// `LISTEN` on model `model_id`'s channel, or, where nothing is sent
+    /// (`look`), get ready to look. That first happens in [`Self::wait`].
+    fn connect(conn: &str, model_id: i64, look: bool) -> Result<Listener> {
         let mut client = tls::connect(conn).map_err(|e| {
             StoreError::Pg(match e {
                 tls::ConnectError::Refused(m) => m,
@@ -1117,15 +1263,41 @@ impl Listener {
                 tls::ConnectError::Driver(_) => "postgres connect failed (connection error)".into(),
             })
         })?;
-        client.batch_execute(&format!("LISTEN improv_{model_id}"))?;
-        Ok(Listener { client })
+        let listen = format!("LISTEN improv_{model_id}");
+        client.batch_execute(if look { LOOK_SESSION } else { &listen })?;
+        let watch = look.then(|| Watch {
+            model_id,
+            seen: None,
+            data: 0,
+            due: Instant::now(),
+        });
+        Ok(Listener { client, watch })
+    }
+
+    /// When this listener will look next, if it is one that has to (see
+    /// [`Listener`]): each look reads the bound tables, so a caller nobody
+    /// waits on may put off the [`Self::wait`] that does. `None` for one
+    /// that is told, which has to keep waiting: notifications pile up in
+    /// the server until they are read.
+    pub fn looks_at(&self) -> Option<Instant> {
+        self.watch.as_ref().map(|w| w.due)
     }
 
     /// Wait up to `timeout` for notifications; what they carry, in order
     /// (empty when none came; a payload that is not one is skipped). `Err`
     /// when the connection is gone: open another to keep listening.
-    pub fn wait(&mut self, timeout: std::time::Duration) -> Result<Vec<Heard>> {
+    ///
+    /// One that looks reads the version, and the rows once it has rested,
+    /// if that is within `timeout`. Its first look always says that the rows
+    /// moved: they may have since the caller loaded them.
+    pub fn wait(&mut self, timeout: Duration) -> Result<Vec<Heard>> {
         use postgres::fallible_iterator::FallibleIterator;
+        if let Some(due) = self.looks_at() {
+            let rest = due.saturating_duration_since(Instant::now());
+            let nap = rest.min(timeout).min(VERSION_EVERY);
+            std::thread::sleep(nap);
+            return self.look(nap == rest);
+        }
         let mut out = Vec::new();
         let first = self.client.notifications().timeout_iter(timeout).next()?;
         if let Some(m) = first {
@@ -1141,6 +1313,39 @@ impl Listener {
             return Err(StoreError::Pg("the listening connection closed".into()));
         }
         Ok(out)
+    }
+
+    /// Read the version and, with `rows`, the bound tables: what moved since
+    /// the last look.
+    fn look(&mut self, rows: bool) -> Result<Vec<Heard>> {
+        let Some(w) = &mut self.watch else {
+            return Ok(Vec::new());
+        };
+        let start = Instant::now();
+        let tx = version(&mut self.client, w.model_id, false)?;
+        let mut moved = w.seen.as_ref().is_some_and(|(seen, _)| *seen != tx);
+        let before = w.seen.take().map(|(_, sums)| sums);
+        let sums = match &before {
+            Some(sums) if !rows => sums.clone(),
+            _ => bound_sums(&mut self.client, w.model_id, before.as_ref()),
+        };
+        if self.client.is_closed() {
+            return Err(StoreError::Pg("the listening connection closed".into()));
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        // A load may still read what has no sum (one that takes longer than
+        // the role's statement_timeout, say): have it try now and then.
+        let unknown = now - w.data >= UNKNOWN_MS && sums.iter().any(|(_, s)| s.is_err());
+        if unknown || before.is_none_or(|b| b != sums) {
+            moved = true;
+            w.data = now.max(w.data + 1);
+        }
+        if rows {
+            w.due = Instant::now() + REST.max(start.elapsed() * 4);
+        }
+        w.seen = Some((tx, sums));
+        let heard = Heard { tx, data: w.data };
+        Ok(moved.then_some(heard).into_iter().collect())
     }
 }
 
@@ -1247,6 +1452,7 @@ impl PgModelStore {
             model_id,
             loaded_tx: None,
             loaded: None,
+            has_bindings: false,
             has_format,
         })
     }
@@ -1328,33 +1534,46 @@ impl PgModelStore {
             .get(0))
     }
 
-    /// A second connection to the same database that listens for this
-    /// model's notifications ([`Listener`]), when the database sends them:
-    /// pg_improv 0.15+ notifies every move of the model's version, from
-    /// every writer, by a trigger on `improv.model_version`. `None` without
-    /// it (no pg_improv, an older one, or the trigger disabled): poll
-    /// [`Self::tx_high_water`] then. `url` is the one this handle was
-    /// opened with.
+    /// A second connection to the same database that says when this model
+    /// changed ([`Listener`]). pg_improv 0.15+ notifies every move of the
+    /// model's version, from every writer, by a trigger on
+    /// `improv.model_version`. Without it (no pg_improv, an older one, or the
+    /// trigger disabled) the listener looks for itself when the model has
+    /// bound measures. Else `None`: nothing changes a cell without moving
+    /// [`Self::tx_high_water`], so poll that, and listen once
+    /// [`Self::has_bindings`]. `url` is the one this handle was opened with.
     pub fn listen(&mut self, url: &str) -> Result<Option<Listener>> {
-        let notifies: bool = self
-            .client
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger \
-                 WHERE tgrelid = pg_catalog.to_regclass('improv.model_version') \
-                 AND tgname = 'version_moved' AND tgenabled <> 'D')",
-                &[],
-            )?
-            .get(0);
-        if !notifies {
+        let row = self.client.query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger \
+             WHERE tgrelid = pg_catalog.to_regclass('improv.model_version') \
+             AND tgname = 'version_moved' AND tgenabled <> 'D'), \
+             EXISTS (SELECT 1 FROM improv.binding WHERE model_id = $1)",
+            &[&self.model_id],
+        )?;
+        let (notifies, bound): (bool, bool) = (row.get(0), row.get(1));
+        if !notifies && !bound {
             return Ok(None);
         }
         let (conn, _) = split_model_url(url)?;
-        Listener::connect(&conn, self.model_id).map(Some)
+        Listener::connect(&conn, self.model_id, !notifies).map(Some)
     }
 
     /// The model's current `improv.model_version.tx`, read live.
     pub fn tx_high_water(&mut self) -> Result<i64> {
-        version(&mut self.client, self.model_id, false)
+        let row = self.client.query_one(
+            "SELECT tx, EXISTS (SELECT 1 FROM improv.binding b WHERE b.model_id = v.model_id) \
+             FROM improv.model_version v WHERE v.model_id = $1",
+            &[&self.model_id],
+        )?;
+        self.has_bindings = row.get(1);
+        Ok(row.get(0))
+    }
+
+    /// Whether a measure was bound to a table at the last
+    /// [`Self::tx_high_water`]. SQL then changes cells without moving that;
+    /// [`Self::listen`] says when.
+    pub fn has_bindings(&self) -> bool {
+        self.has_bindings
     }
 
     /// The version this handle last loaded or saved at (`None` if neither).
@@ -1582,46 +1801,8 @@ impl PgModelStore {
                 continue;
             }
             let vt = value_type_of(&model, b.measure)?;
-            let mut cols: Vec<String> = b
-                .dims
-                .iter()
-                .map(|(_, c)| format!("{}::text", ident(c)))
-                .collect();
-            let mut v = ident(&b.value_col);
-            let mut table = b.table.clone();
-            if b.agg.as_deref() == Some("count_distinct") {
-                // pg_model's `select_bound_sql` form: equal to count(DISTINCT v).
-                let inner: Vec<String> = cols
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| format!("{c} AS d{i}"))
-                    .collect();
-                table = format!(
-                    "(SELECT DISTINCT {}, {v} AS v FROM {table}) d",
-                    inner.join(", ")
-                );
-                cols = (0..cols.len()).map(|i| format!("d{i}")).collect();
-                v = "v".into();
-            }
-            if let Some(a) = b.agg.as_deref() {
-                v = agg_call(a, &v, vt)?;
-            }
-            // A date/timestamp column as timestamptz: its JSON is RFC 3339.
-            if vt == ValueType::DateTime {
-                v = format!("({v})::timestamptz");
-            }
-            cols.push(format!("to_jsonb({v})::text"));
-            let sql = match b.agg {
-                None => format!("SELECT {} FROM {table}", cols.join(", ")),
-                Some(_) => {
-                    let by: Vec<String> = (1..cols.len()).map(|i| i.to_string()).collect();
-                    format!(
-                        "SELECT {} FROM {table} GROUP BY {}",
-                        cols.join(", "),
-                        by.join(", ")
-                    )
-                }
-            };
+            let cols: Vec<&str> = b.dims.iter().map(|(_, c)| c.as_str()).collect();
+            let sql = select_bound(&b.table, &cols, &b.value_col, b.agg.as_deref(), vt)?;
             'row: for r in tx.query(&sql, &[])? {
                 // NULL value: no cell. NULL dimension: the row is ignored.
                 let Some(v) = r.get::<_, Option<&str>>(b.dims.len()) else {

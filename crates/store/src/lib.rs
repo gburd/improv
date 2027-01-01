@@ -317,11 +317,22 @@ impl Store {
         delegate!(self, s => s.tx_high_water())
     }
 
-    /// A second connection that hears the model's change notifications,
-    /// when its store sends them: a Postgres model under pg_improv 0.15+
-    /// (`url` is what this store was opened with). `None` otherwise (a
-    /// Mentat file, a DuckDB file, a plain catalog): poll
-    /// [`Store::tx_high_water`].
+    /// Whether a measure of a Postgres model was bound to a table at the
+    /// last [`Store::tx_high_water`]: SQL then changes cells without moving
+    /// that, and [`Store::listen`] says when.
+    pub fn has_bindings(&self) -> bool {
+        match self {
+            Store::Pg(s) => s.has_bindings(),
+            _ => false,
+        }
+    }
+
+    /// A second connection that says when a Postgres model changed: one that
+    /// pg_improv 0.15+ notifies, or, without it, one that looks at the
+    /// tables the model's measures are bound to ([`Listener::looks_at`]).
+    /// `url` is what this store was opened with. `None` when there is nothing
+    /// to hear (a Mentat file, a DuckDB file, a model with no bound measure
+    /// on a plain catalog): poll [`Store::tx_high_water`].
     pub fn listen(&mut self, url: &str) -> Result<Option<Listener>> {
         match self {
             Store::Pg(s) => Ok(s.listen(url)?),

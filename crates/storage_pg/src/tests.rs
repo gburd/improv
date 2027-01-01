@@ -1548,6 +1548,167 @@ fn typed_bound_columns_load_and_save() {
         .unwrap();
 }
 
+/// A listener that has to look sees every change to what a bound measure
+/// reads as, in a partitioned table, through a view or a foreign table and
+/// under an aggregate, and nothing else: not a rolled back write, nor one of
+/// a column no measure is bound to. It says each once.
+#[test]
+fn changed_rows_of_a_bound_table_are_seen() {
+    let Some(url) = live("watch") else { return };
+    let table = format!("watch_{}", std::process::id());
+    let mut s = bound_model(&url, &table);
+    let (conn, _) = split_model_url(&url).unwrap();
+    let mut l = Listener::connect(&conn, s.model_id, true).unwrap();
+    // Whether a look finds other rows than the last one.
+    let moved = |l: &mut Listener| {
+        let was = l.watch.as_ref().unwrap().data;
+        let heard = l.look(true).unwrap();
+        heard.iter().any(|h| h.data != was)
+    };
+    assert!(moved(&mut l), "the first look: the caller loaded before it");
+    let mut c = client();
+    let mut run = |sql: &str| c.batch_execute(&sql.replace("$t", &table)).unwrap();
+    // The table as a partitioned one, and a view and a foreign table over it.
+    run("DROP TABLE $t;
+         CREATE TABLE $t (quarter text, product text, price numeric, qty int, note text)
+           PARTITION BY LIST (quarter);
+         CREATE TABLE $t_q1 PARTITION OF $t FOR VALUES IN ('Q1');
+         CREATE TABLE $t_rest PARTITION OF $t DEFAULT;
+         INSERT INTO $t VALUES ('Q1', 'Widget', 1, 10), ('Q2', 'Widget', 2, 20),
+           ('Q2', 'Gadget', 3, NULL);
+         CREATE VIEW $t_view AS SELECT * FROM $t");
+    // Not every server lets this one in over its own socket.
+    let far = "CREATE EXTENSION IF NOT EXISTS postgres_fdw;
+         DO $$ BEGIN
+           EXECUTE format('CREATE SERVER $t_far FOREIGN DATA WRAPPER postgres_fdw
+             OPTIONS (dbname %L, port %L)', current_database(), current_setting('port'));
+           EXECUTE format('CREATE USER MAPPING FOR CURRENT_USER SERVER $t_far
+             OPTIONS (user %L)', current_user);
+         END $$;
+         CREATE FOREIGN TABLE $t_remote (quarter text, product text, price numeric, qty int)
+           SERVER $t_far OPTIONS (table_name '$t');
+         SELECT * FROM $t_remote";
+    let far = client().batch_execute(&far.replace("$t", &table));
+    if let Err(e) = &far {
+        println!("skipped the foreign table: {e:?}");
+    }
+    let agg = "UPDATE improv.binding SET rel = $2::text::regclass, \
+               agg = CASE WHEN $3 THEN 'sum' END WHERE model_id = $1";
+    for (rel, sum) in [
+        ("", false),
+        ("", true),
+        ("_view", false),
+        ("_remote", false),
+    ] {
+        if rel == "_remote" && far.is_err() {
+            continue;
+        }
+        let of = format!("{table}{rel}, agg {sum}");
+        let rel = format!("{table}{rel}");
+        (s.client.execute(agg, &[&s.model_id, &rel, &sum])).unwrap();
+        assert!(moved(&mut l), "{of}: another binding");
+        for sql in [
+            "SELECT 1",
+            "UPDATE $t SET note = 'x'",
+            "BEGIN; UPDATE $t SET price = 9; ROLLBACK",
+        ] {
+            run(sql);
+            assert!(!moved(&mut l), "{of}: {sql}");
+        }
+        for sql in [
+            "UPDATE $t SET price = price + 1 WHERE quarter = 'Q1'",
+            "UPDATE $t SET qty = 5 WHERE product = 'Gadget'",
+            "UPDATE $t SET price = 5 - price WHERE quarter = 'Q2'",
+            "UPDATE $t SET product = 'Gizmo' WHERE quarter = 'Q1'",
+            "INSERT INTO $t VALUES ('Q3', 'Widget', 1, 1)",
+            "DELETE FROM $t WHERE quarter = 'Q3'",
+            "TRUNCATE $t_q1",
+            "INSERT INTO $t VALUES ('Q1', 'Widget', 1, 10)",
+        ] {
+            run(sql);
+            assert!(moved(&mut l), "{of}: {sql}");
+            assert!(!moved(&mut l), "{of}: {sql}, once");
+        }
+        run("UPDATE $t SET qty = NULL WHERE product = 'Gadget'");
+    }
+
+    // Locked against reading: not known, and soon said.
+    (s.client.execute(agg, &[&s.model_id, &table, &false])).unwrap();
+    assert!(moved(&mut l));
+    let mut locker = client();
+    let mut lock = locker.transaction().unwrap();
+    (lock.batch_execute(&format!(
+        "LOCK TABLE {table}; UPDATE {table} SET price = 50"
+    )))
+    .unwrap();
+    let asked = Instant::now();
+    assert!(!moved(&mut l), "locked");
+    assert!(asked.elapsed() < Duration::from_secs(2));
+    lock.commit().unwrap();
+    assert!(moved(&mut l), "unlocked");
+    // What cannot be read is a change, and so is what can be again.
+    run("DROP SERVER IF EXISTS $t_far CASCADE; DROP VIEW $t_view; \
+         ALTER TABLE $t RENAME price TO cost");
+    assert!(moved(&mut l) && !moved(&mut l), "a column dropped");
+    assert!(s.load_model().is_err());
+    l.watch.as_mut().unwrap().data -= UNKNOWN_MS;
+    assert!(moved(&mut l) && !moved(&mut l), "again after a minute");
+    run("ALTER TABLE $t RENAME cost TO price");
+    assert!(moved(&mut l) && !moved(&mut l), "and back");
+    // A column of any name is only a column.
+    run("ALTER TABLE $t RENAME product TO r");
+    let dims = "UPDATE improv.binding SET dim_cols = '{\"Time\":\"quarter\",\"Product\":\"r\"}' \
+                WHERE model_id = $1";
+    s.client.execute(dims, &[&s.model_id]).unwrap();
+    assert!(moved(&mut l));
+    run("UPDATE $t SET price = price + 1");
+    assert!(moved(&mut l), "a column named r");
+    run("DROP TABLE $t");
+}
+
+/// What [`PgModelStore::listen`] gives on a plain catalog: nothing for a
+/// model with no bound measure, else a listener that looks. It says at once
+/// that the rows moved, rests between its looks, and tells of a save by the
+/// version alone.
+#[test]
+fn a_plain_catalog_is_looked_at() {
+    let Some(url) = live("looks") else { return };
+    let mut s = PgModelStore::open(&url).unwrap();
+    if s.listen(&url).unwrap().is_some() {
+        println!("skipped: this database notifies");
+        return;
+    }
+    s.tx_high_water().unwrap();
+    assert!(!s.has_bindings());
+    let table = format!("looks_{}", std::process::id());
+    let mut s = bound_model(&url, &table);
+    let tx = s.tx_high_water().unwrap();
+    assert!(s.has_bindings());
+    let (conn, _) = split_model_url(&url).unwrap();
+    let mut l = Listener::connect(&conn, s.model_id, true).unwrap();
+    let soon = Duration::from_millis(50);
+    let first = l.wait(soon).unwrap();
+    assert_eq!(first.iter().map(|h| h.tx).collect::<Vec<_>>(), [tx]);
+    client()
+        .execute(&format!("UPDATE {table} SET price = 99"), &[])
+        .unwrap();
+    assert!(
+        l.looks_at().unwrap() > Instant::now() + soon * 4,
+        "it rests"
+    );
+    assert_eq!(l.wait(soon).unwrap(), [], "no look yet");
+    // Another client saves: the version moves, the rows are not looked at.
+    let m = s.load_model().unwrap();
+    s.save_model(&m).unwrap();
+    let data = first[0].data;
+    assert_eq!(l.wait(soon).unwrap(), [Heard { tx: tx + 1, data }]);
+    let rows = l.wait(Duration::from_secs(5)).unwrap();
+    assert!(rows.len() == 1 && rows[0].data > data, "{rows:?}");
+    client()
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .unwrap();
+}
+
 /// G2 (a): a SQL edit to a bound row survives a save that changed another
 /// cell, here through a second handle carrying the loading one's snapshot.
 #[test]
@@ -2406,7 +2567,7 @@ fn live_tls_prefer_off_the_host_uses_tls() {
 fn a_listener_hears_its_models_notifications() {
     let Some(url) = live("listen") else { return };
     let mut s = PgModelStore::open(&url).unwrap();
-    // The plain catalog (no pg_improv 0.15 trigger) sends nothing: none.
+    // A plain catalog sends nothing, and no measure is bound: none.
     let mut c = client();
     let has: bool = c
         .query_one(
@@ -2417,7 +2578,7 @@ fn a_listener_hears_its_models_notifications() {
         .get(0);
     assert_eq!(s.listen(&url).unwrap().is_some(), has);
     let (conn, _) = split_model_url(&url).unwrap();
-    let mut l = Listener::connect(&conn, s.model_id).unwrap();
+    let mut l = Listener::connect(&conn, s.model_id, false).unwrap();
     let wait = std::time::Duration::from_millis(200);
     assert_eq!(l.wait(wait).unwrap(), Vec::<Heard>::new());
     let me = format!("improv_{}", s.model_id);
@@ -2452,7 +2613,7 @@ fn a_listener_hears_its_models_notifications() {
     }
     assert!(gone, "a terminated listener reports it");
     // A bad connection string is refused, without echoing it.
-    let e = Listener::connect("host=127.0.0.1 port=1 password=s3cret", 1)
+    let e = Listener::connect("host=127.0.0.1 port=1 password=s3cret", 1, true)
         .err()
         .unwrap();
     assert!(!e.to_string().contains("s3cret"), "{e}");

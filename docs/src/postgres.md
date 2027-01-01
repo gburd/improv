@@ -151,6 +151,17 @@ when nothing in the window is unsaved; with an edit unsaved they wait,
 and never overwrite it. A re-read of a 100,000-cell bound model takes
 about 220 ms, off the window's thread.
 
+On a database without pg_improv (or with one before 0.15) nothing is sent.
+The GUI, the TUI and [`improv-server`](./server.md#bound-postgres-tables)
+then look at the bound tables themselves, at most once a second, and do the
+same with what they find. An open window looks as long as it is open, used or
+not: that takes about 6% of one Postgres core for a table of 100,000 rows, and
+20% for 1,000,000 or more, where it rests longer between looks.
+
+With pg_improv or without, each change makes a window read the whole model
+again. When a row changes every second, the TUI then uses about a quarter of a
+core at 100,000 rows, and one and a half at 1,000,000.
+
 ## Several rows per coordinate
 
 A fact table often has many rows per coordinate (one per order, say). Bind

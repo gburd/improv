@@ -52,7 +52,8 @@ you loaded, your save is refused with a conflict; choose **File ▸ Revert to
 Saved** (GUI) or press `R` (TUI) to pick up their changes, then redo yours.
 Both notice another program's save without waiting for a conflict: the GUI
 checks every two seconds and offers **Reload**, and the TUI says so on the
-next key press.
+next key press. In a Postgres model whose measures are bound to your tables,
+both also [follow what SQL changes there](./postgres.md#live-updates).
 
 ### The order of a category's items
 

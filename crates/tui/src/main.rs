@@ -41,7 +41,7 @@ use ratatui::{
 };
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 // Coverage exclusion: process entry point (argv + `process::exit`); its logic
 // lives in `load`/`save`, which are tested.
@@ -205,10 +205,11 @@ where
 /// loop wakes to say so (see [`run`]).
 static WAKE: AtomicBool = AtomicBool::new(false);
 
-/// For a Postgres model whose database notifies (pg_improv 0.15+), what
-/// a thread on a second connection hears ([`app::Heard`]); `None`
-/// otherwise. A data move re-reads the model's inputs on that thread, at
-/// most once a second ([`app::REREAD`]), coalescing what came between.
+/// For a Postgres model whose database notifies (pg_improv 0.15+) or that
+/// has a bound measure, what a thread on a second connection hears
+/// ([`app::Heard`], [`improv_store::Listener`]); `None` otherwise. A data
+/// move re-reads the model's inputs on that thread, at most once a second
+/// ([`app::REREAD`]), coalescing what came between.
 fn listen(path: &str) -> Option<mpsc::Receiver<app::Heard>> {
     let mut l = Store::open(path).ok()?.listen(path).ok()??;
     let (tx, rx) = mpsc::channel();
@@ -220,9 +221,13 @@ fn listen(path: &str) -> Option<mpsc::Receiver<app::Heard>> {
             use std::time::{Duration, Instant};
             let (mut data, mut due) = (None::<i64>, None::<Instant>);
             let mut last = Instant::now() - app::REREAD;
+            let again = Arc::new(AtomicBool::new(false));
             // Ends with its connection, or when the session drops `rx`
             // (the next send fails: one comes every 5 s at the latest).
             loop {
+                if again.swap(false, Ordering::SeqCst) {
+                    due = due.or(Some(last + app::REREAD));
+                }
                 let wait = due.map_or(Duration::from_secs(5), |d| {
                     d.saturating_duration_since(Instant::now())
                 });
@@ -238,10 +243,10 @@ fn listen(path: &str) -> Option<mpsc::Receiver<app::Heard>> {
                     (due, last) = (None, Instant::now());
                     let read = Store::open(&path).and_then(|mut s| {
                         let m = s.load_model()?;
-                        Ok((s.loaded_tx(), m.inputs, s.take_save_token()))
+                        Ok((s.loaded_tx(), m, s.take_save_token()))
                     });
-                    if let Ok((Some(t), cells, token)) = read {
-                        out.push(app::Heard::Inputs(t, Box::new((cells, token))));
+                    if let Ok((Some(t), m, token)) = read {
+                        out.push(app::Heard::Inputs(t, Box::new((m, token)), again.clone()));
                     }
                 }
                 if !out.is_empty() {
@@ -271,16 +276,21 @@ fn outside_save(app: &mut App, path: &str) -> Option<i64> {
         let gone = loop {
             match app.heard.as_ref().map(mpsc::Receiver::try_recv) {
                 Some(Ok(app::Heard::Version(v))) => moved |= v != mine,
-                Some(Ok(app::Heard::Inputs(t, b))) => inputs = Some((t, b.0, b.1)),
+                Some(Ok(app::Heard::Inputs(t, b, again))) => inputs = Some((t, b, again)),
                 Some(Ok(app::Heard::Alive)) => {}
                 Some(Err(mpsc::TryRecvError::Disconnected)) | None => break true,
                 Some(Err(mpsc::TryRecvError::Empty)) => break false,
             }
         };
-        if let Some((t, cells, token)) = inputs {
+        if let Some((t, b, again)) = inputs {
+            let (read, token) = *b;
             // Another program's input cells: taken in when nothing here is
-            // unsaved; else the reload message below says so.
-            moved |= !app.take_inputs(t, cells, token);
+            // unsaved.
+            let took = app.take_inputs(t, &read, token);
+            // Read before our own last save, or with an edit unsaved: later.
+            // At a newer version the reload message below says so.
+            again.store(!took && t <= mine, Ordering::SeqCst);
+            moved |= !took;
         }
         if gone {
             app.heard = None;
@@ -288,7 +298,13 @@ fn outside_save(app: &mut App, path: &str) -> Option<i64> {
             return None;
         }
     }
-    let hw = Store::open(path).and_then(|mut s| s.tx_high_water()).ok()?;
+    let (hw, bound) = Store::open(path)
+        .and_then(|mut s| Ok((s.tx_high_water()?, s.has_bindings())))
+        .ok()?;
+    // A measure was bound to a table since, or the listener stopped.
+    if bound && app.heard.is_none() {
+        app.heard = listen(path);
+    }
     (hw != mine).then_some(hw)
 }
 
@@ -1682,6 +1698,141 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    /// A database of its own, for a test that needs a catalog no other test
+    /// puts a trigger on; gone when this is. `None` without `IMPROV_TEST_PG`
+    /// (a libpq `key=value` DSN).
+    struct OwnDb(String, String);
+
+    impl OwnDb {
+        fn new(name: &str) -> Option<OwnDb> {
+            let Ok(dsn) = std::env::var("IMPROV_TEST_PG") else {
+                println!("skipped: IMPROV_TEST_PG not set");
+                return None;
+            };
+            let db = OwnDb(format!("{name}_{}", std::process::id()), dsn);
+            db.admin(&format!("CREATE DATABASE {}", db.0));
+            Some(db)
+        }
+
+        fn admin(&self, sql: &str) {
+            let mut c = postgres::Client::connect(&self.1, postgres::NoTls).unwrap();
+            c.batch_execute(sql).unwrap();
+        }
+
+        fn client(&self) -> postgres::Client {
+            let dsn = format!("{} dbname={}", self.1, self.0);
+            postgres::Client::connect(&dsn, postgres::NoTls).unwrap()
+        }
+
+        /// The URL of its model `plan`.
+        fn url(&self) -> String {
+            let params = self.1.split_whitespace();
+            let params: Vec<&str> = params.filter(|p| !p.starts_with("dbname=")).collect();
+            format!("postgres:///{}?{}&model=plan", self.0, params.join("&"))
+        }
+    }
+
+    impl Drop for OwnDb {
+        fn drop(&mut self) {
+            self.admin(&format!("DROP DATABASE {} WITH (FORCE)", self.0));
+        }
+    }
+
+    /// On a database without pg_improv, which sends nothing, the session
+    /// finds what SQL does to a bound table by itself, with no key pressed:
+    /// one bound while it is open, changed values, and rows of a new item,
+    /// which an undo of an earlier step then keeps.
+    #[test]
+    fn a_plain_catalogs_bound_table_is_followed() {
+        let Some(db) = OwnDb::new("tui_plain") else {
+            return;
+        };
+        let url = db.url();
+        let mut store = Store::open(&url).unwrap();
+        store.save_model(&revenue_model()).unwrap();
+        let mut sql = db.client();
+        let mut a = load(&url).unwrap();
+        assert!(a.heard.is_none(), "nothing is bound: it polls");
+        sql.batch_execute(
+            "CREATE TABLE sales (product text PRIMARY KEY, price float8);
+             INSERT INTO sales VALUES ('WidgetA', 10), ('WidgetB', 20);
+             DELETE FROM improv.cell WHERE measure_id = 100;
+             INSERT INTO improv.binding(model_id, measure_id, rel, value_col, dim_cols)
+               SELECT id, 100, 'sales', 'price', '{\"Product\": \"product\"}' FROM improv.model",
+        )
+        .unwrap();
+        run_events(&mut a, &url, vec![key(KeyCode::Down)]).unwrap();
+        assert!(a.heard.is_some(), "a measure is bound: it listens");
+        view(&mut a, MeasureId(100));
+        let wait_for = |a: &mut App, f: &dyn Fn(&App) -> bool| {
+            (0..250).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                run_events(a, &url, vec![Ok(Event::FocusGained)]).unwrap();
+                f(a)
+            })
+        };
+        let cell = |a: &App, p: u32| {
+            let at = improv_core_model::Coordinate::from_pairs([(
+                improv_core_model::CategoryId(2),
+                improv_core_model::ItemId(p),
+            )]);
+            a.model
+                .input(MeasureId(100), &at)
+                .and_then(|v| v.as_number())
+        };
+        sql.batch_execute("UPDATE sales SET price = 42 WHERE product = 'WidgetA'")
+            .unwrap();
+        assert!(
+            wait_for(&mut a, &|a| cell(a, 20) == Some(42.0)),
+            "SQL's value came in: {:?}",
+            a.status
+        );
+        // With an edit unsaved SQL's value waits, and is not lost.
+        a.unsaved = true;
+        sql.batch_execute("UPDATE sales SET price = 43 WHERE product = 'WidgetA'")
+            .unwrap();
+        assert!(!wait_for(&mut a, &|a| cell(a, 20) == Some(43.0)));
+        a.unsaved = false;
+        assert!(
+            wait_for(&mut a, &|a| cell(a, 20) == Some(43.0)),
+            "taken once nothing is unsaved"
+        );
+        // A row of a product the model lacks, after a change to undo.
+        a.save_view("kept");
+        a.autosave(&url);
+        sql.batch_execute("INSERT INTO sales VALUES ('Gizmo', 7)")
+            .unwrap();
+        let gizmo = |a: &App| {
+            a.model
+                .items
+                .values()
+                .find(|i| i.name.0 == "Gizmo")
+                .cloned()
+        };
+        assert!(
+            wait_for(&mut a, &|a| gizmo(a).is_some()),
+            "the new item came in: {:?}",
+            a.status
+        );
+        let id = gizmo(&a).unwrap().id;
+        assert_eq!(cell(&a, id.0), Some(7.0));
+        a.undo();
+        a.autosave(&url);
+        assert!(a.model.views.is_empty());
+        assert_eq!(cell(&a, id.0), Some(7.0), "undo keeps their row");
+        let kept: Option<f64> = sql
+            .query_one("SELECT price FROM sales WHERE product = 'Gizmo'", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(kept, Some(7.0));
+        let stored = store.reload_model().unwrap();
+        assert_eq!(
+            stored.items.get(&id).map(|i| i.name.0.as_str()),
+            Some("Gizmo")
+        );
+        drop(a);
     }
 
     /// A formula that does not build (an import changed what it reads) does

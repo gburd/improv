@@ -287,6 +287,8 @@ that has `USAGE` on schema `improv`, `SELECT` on its tables, and
 | `improv-server: <error>` | startup failed (bad address, refused open mode, tokens over plain HTTP off loopback, an unreadable certificate or key); it exits |
 | `accept: <error>` | a connection could not be accepted (often file descriptors exhausted) |
 | `improv-server: too many connections (<n> open, <m> of them from <address>): closing new ones` | a connection limit is reached ([Limits](./server.md#limits)); logged at most once a minute |
+| `<model>: changes to its bound tables are not followed: <error>` | the server could not open its second connection to Postgres ([Bound Postgres tables](./server.md#bound-postgres-tables)); it tries again every minute |
+| `<model>: its bound tables changed and cannot be read, so the values from before are served: <error>` | SQL left a bound table as the model cannot read it ([Bound Postgres tables](./server.md#bound-postgres-tables)); logged once for each error |
 | `request <id>: internal error: <detail>` | a 500; the client got `{"error": "internal error", "request_id": <id>}` with the same id |
 | `scheduler disabled (set IMPROV_SCHEDULER=1 to enable)` | the default |
 | `scheduler: refreshing due CALL measures every <n>s` | scheduler on |

@@ -275,12 +275,17 @@ impl Authority {
     /// a bound table; a no-op otherwise. Another writer's save is logged as
     /// a reload, changed rows as the cells they are.
     pub fn refresh(&mut self) -> Answer<bool> {
+        self.catch_up(false)
+    }
+
+    /// [`Authority::refresh`], before a request that `writes` or one that
+    /// does not ([`Kept::reload`]).
+    fn catch_up(&mut self, writes: bool) -> Answer<bool> {
         self.probes += 1;
-        if !self.store.moved()? {
-            return Ok(false);
-        }
         let before = self.store.tx();
-        let model = self.store.load()?;
+        let Some(model) = self.store.reload(writes)? else {
+            return Ok(false);
+        };
         self.loads += 1;
         let changes = ChangeSet::between(&self.model, &model);
         let same = self.store.tx() == before;
@@ -354,7 +359,7 @@ impl Authority {
 
     /// Serve one request for `who` in `session` (undo is per session).
     pub fn serve(&mut self, who: &Principal, session: &str, req: Request) -> Answer<Response> {
-        self.refresh()?;
+        self.catch_up(req.writes())?;
         self.may_open(who)?;
         Ok(match req {
             Request::Structure => Response::Structure(self.structure(who)),

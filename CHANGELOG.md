@@ -46,6 +46,22 @@ this project follows [Semantic Versioning](https://semver.org/).
   nobody had touched it, and reloading did not help. An edit to or from a
   `bigint` beyond 2^53 failed with "invalid input syntax for type bigint".
   Both are saved now, and the rows you do not edit keep every digit.
+- **The server, the GUI and the TUI see what SQL does to a bound table without
+  pg_improv.** On a Postgres database without the extension they showed the
+  old values until some program saved the model, or you reloaded it. They
+  follow within about two seconds now, and later when the table is large.
+  Each looks at the bound tables at most once a second, on a connection of its
+  own. In improv-server only the first request after a quiet time waits for a
+  look, and it looks only while clients ask or a change stream is open. The
+  guide says [what that
+  costs](https://gburd.github.io/improv/server.html#bound-postgres-tables).
+- GUI and TUI with pg_improv: when SQL added a row for an item the model did not
+  have (a new product), its cells came in without the item, so they could not
+  be seen until a reload. The next change to the model's structure (a saved
+  view, say) deleted the item in the database, until pg_improv read the table
+  again and made it anew. The row in your table kept its value.
+- TUI with pg_improv: a value that SQL changed while an edit here was unsaved did
+  not come in after the save.
 - Postgres: a bound `numeric` too large for a double precision number (`1e400`)
   kept the whole model from opening. It shows as `#NUM!`, as `NaN` does.
 - Postgres: when a bound column cannot hold a value (`2.5` in an `int` column),
