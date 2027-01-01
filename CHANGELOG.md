@@ -6,6 +6,8 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.1] - 2027-01-01
+
 A release of fixes, from a review of the whole project: wrong numbers, lost
 data, and access rules that could be got around. Everyone should upgrade, and
 soon anyone who runs improv-server or pg_improv with access policies, or
@@ -23,6 +25,11 @@ improv-server on a network.
   formula is entered again.
 - A category, description or SQL source that came back after you removed it
   has to be removed once more.
+- If you used Undo in `improv-gui` on a model bound to Postgres tables that
+  other programs write, check those tables for values that went back.
+- If a model has access policies and someone they restrict may define
+  measures, run `improv policy lint MODEL --user U` for that user: a measure
+  already defined over a hidden one stays readable until you delete it.
 - pg_improv: after `ALTER EXTENSION pg_improv UPDATE` and a restart, run
   `improv.recalc` once on each `trigger` or `commit` model whose tables are
   written by sessions with different `DateStyle` or `TimeZone` settings, and
@@ -4296,7 +4303,8 @@ Improv becomes buildable by anyone who clones it.
 - Project infrastructure: workspace, `rustfmt.toml`, `clippy.toml`, `deny.toml`,
   `.typos.toml`, CI, dual license (Apache-2.0 OR MIT), contributor guide.
 
-[Unreleased]: https://codeberg.org/gregburd/improv/compare/v0.15.0...main
+[Unreleased]: https://codeberg.org/gregburd/improv/compare/v0.15.1...main
+[0.15.1]: https://codeberg.org/gregburd/improv/compare/v0.15.0...v0.15.1
 [0.15.0]: https://codeberg.org/gregburd/improv/compare/v0.14.0...v0.15.0
 [0.14.0]: https://codeberg.org/gregburd/improv/compare/v0.13.0...v0.14.0
 [0.13.0]: https://codeberg.org/gregburd/improv/compare/v0.12.2...v0.13.0
