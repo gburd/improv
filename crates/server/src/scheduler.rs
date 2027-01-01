@@ -589,6 +589,14 @@ mod tests {
         let endless = "wat:(module (func (export \"improv_call\") (param f64) (result f64) \
                        (loop br 0) f64.const 0))";
         let (path, allow) = failing_model("endless", endless);
+        // The function ends when its fuel does, in 5 s on a slow machine and
+        // in less than 1 s on a fast one: time a tenth of that fuel here.
+        let m = Store::open(path.to_str().unwrap()).unwrap().load_model();
+        let f = &m.unwrap().external_fns["double"];
+        let start = Instant::now();
+        let limit = improv_engine::external::DEFAULT_TIMEOUT / 10;
+        assert!(improv_extfn::eval(f, &[Value::Number(3.0)], limit).is_err());
+        let tenth = start.elapsed();
         let state = app_state(path.to_str().unwrap());
         let (st, al) = (state.clone(), allow.clone());
         let tick = tokio::spawn(async move {
@@ -596,7 +604,7 @@ mod tests {
             let got = tick_once(&st, &al, &mut runs, 0).await.unwrap();
             (got, runs.error())
         });
-        tokio::time::sleep(Duration::from_millis(1000)).await;
+        tokio::time::sleep(tenth * 3).await;
         for v in [4.0, 5.0] {
             let body = serde_json::json!({"coord": {"dims": {"2": 20}}, "value": v});
             let post = axum::http::Request::post("/v1/measures/100/cells")
