@@ -195,6 +195,11 @@ Price > 15')` makes `improv_plan.pricey` a `boolean` column. Result tables'
 `value` columns are `double precision`, `boolean`, `text` or `timestamptz`.
 Other column types are refused by `bind_measure`.
 
+Improv computes with `double precision` numbers. A `numeric` value with more
+digits than one holds (about 16), or a `bigint` beyond 2^53, is read rounded,
+and an edit of that cell in Improv is refused, because its guard compares the
+value it read with the one in the table. Change such a value in SQL.
+
 An item is named by the text of its column's value, always with ISO dates,
 in UTC, and with every digit of a float, whatever the `DateStyle`,
 `TimeZone` and `extra_float_digits` of the session that writes the row or
