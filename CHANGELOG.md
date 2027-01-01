@@ -18,6 +18,12 @@ this project follows [Semantic Versioning](https://semver.org/).
   publication `improv_db` first, and then even a restore with one job ended
   in an error. The backup runbook keeps the repair for a database restored
   with several jobs by an earlier version.
+- **pg_improv: a logical model follows writes after the runbook's repair.**
+  The repair loads the model's position in the old server's WAL. When that was
+  ahead of the new server's, the worker skipped every change, and
+  `improv.status` showed no error. A restored position is no longer used. If
+  you ran the repair on 0.15.1, the backup runbook has one statement that gets
+  such a model going again.
 
 ## [0.15.1] - 2027-01-01
 

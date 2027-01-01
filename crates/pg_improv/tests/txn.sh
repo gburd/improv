@@ -245,7 +245,9 @@ for x in "tg trigger" "cm commit"; do DB=s q "SELECT improv.set_sync_mode('${x% 
 # No worker serves s, where logical mode is refused: lg is made logical as a
 # dump restored here would leave it.
 DB=s q "UPDATE improv.model SET sync_mode = 'logical' WHERE name = 'lg'"
-DB=s q "INSERT INTO improv.sync_state (model_id, slot, publication) SELECT id, 'improv_db', 'improv_db' FROM improv.model WHERE name = 'lg'"
+# (Its position is one of another server, whose WAL is far ahead.)
+DB=s q "INSERT INTO improv.sync_state (model_id, slot, publication, confirmed_lsn, last_applied_at)
+  SELECT id, 'improv_db', 'improv_db', 'FF/0', now() FROM improv.model WHERE name = 'lg'"
 DB=s q "SELECT improv.sync_publication()" >/dev/null
 # (The worker serves database t, not s: recalc the logical model too.)
 for m in mn lg; do DB=s q "SELECT improv.recalc('$m')" >/dev/null; done
@@ -398,12 +400,23 @@ eq "$(DB=served8 q "$ROWS")" "" "a deleted model's rows go with it"
 echo "ok: the catalog's keys hold outside a restore, and a deleted model takes its rows along"
 
 # The runbook's repair of what pg_restore -j made before 0.15.2, in the
-# database the worker serves.
+# database the worker serves, whose slot is there: the dump's position in
+# another server's WAL must not have the worker skip what is written here.
+# (A poll between the two commands would drop the slot and hide that.)
 serve served4
+for _ in $(seq 200); do
+	[ "$(DB=served4 q "SELECT count(*) FROM pg_replication_slots WHERE database = 'served4' AND NOT active")" = 1 ] && break
+	sleep 0.05
+done
+DB=served4 q "ALTER SYSTEM SET improv.poll_ms = 3000"
+DB=served4 q "SELECT pg_reload_conf()" >/dev/null
 DB=served4 q "DELETE FROM improv.item; DELETE FROM improv.measure; DELETE FROM improv.binding; DELETE FROM improv.category_binding"
+sleep 0.5
 DB=served4 q "SET client_min_messages = warning; TRUNCATE improv.model, improv.policy_audit CASCADE"
 eq "$(DB=served4 q "$ROWS")" "" "TRUNCATE ... CASCADE empties the catalog"
 restore served4 -a -n improv || fail "the runbook's repair: $(cat "$D/served4.err")"
+DB=served4 q "ALTER SYSTEM SET improv.poll_ms = 50"
+DB=served4 q "SELECT pg_reload_conf()" >/dev/null
 eq "$(DB=served4 q "$CATALOG ORDER BY 1")" "$(DB=s q "$CATALOG ORDER BY 1")" "the repair: every catalog row, once"
 for m in lg tg cm mn; do DB=served4 q "UPDATE public.f_$m SET v = 4 WHERE k = 'a'"; done
 DB=served4 q "SELECT improv.recalc('mn')" >/dev/null

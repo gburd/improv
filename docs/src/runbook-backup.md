@@ -157,6 +157,16 @@ verify with the queries of step 5 above:
 SELECT improv.recalc(name) FROM improv.model;
 ```
 
+**If you ran this repair on 0.15.1**, check that each logical model follows a
+write. The dump holds the model's position in the old server's WAL. When that
+is ahead of the new server's, the worker skipped every change, and
+`last_error` stayed empty. This makes it rebuild the models and follow again
+(a repair on 0.15.2 does not need it):
+
+```sql
+UPDATE improv.sync_state SET confirmed_lsn = NULL, last_applied_at = NULL;
+```
+
 `tests/txn.sh` runs the restores and the repair on every Postgres version CI
 covers, and `tests/upgrade.sh` restores the dump of every earlier release.
 

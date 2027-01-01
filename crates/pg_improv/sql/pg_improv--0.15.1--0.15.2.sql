@@ -19,6 +19,11 @@ GRANT EXECUTE ON FUNCTION improv.item_changed(), improv.result_written(), improv
 CREATE FUNCTION improv.restore_rows() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  IF TG_LEVEL OPERATOR(pg_catalog.=) 'ROW' THEN
+    NEW.confirmed_lsn := NULL;
+    NEW.last_applied_at := NULL;
+    RETURN NEW;
+  END IF;
   IF TG_WHEN OPERATOR(pg_catalog.=) 'AFTER' THEN
     PERFORM pg_catalog.set_config('session_replication_role', pg_catalog.current_setting('improv.replication_role'), true),
             pg_catalog.set_config('improv.replication_role', '', true);
@@ -48,6 +53,13 @@ BEGIN
       ALTER TABLE improv.%1$I ENABLE REPLICA TRIGGER restore_end $t$, t);
   END LOOP;
 END $$;
+-- A dumped position is in the WAL of the server it was dumped on.  One ahead of
+-- this server's would have the worker skip every change until it gets there:
+-- without one, it rebuilds the model first.
+CREATE TRIGGER restore_position BEFORE INSERT ON improv.sync_state FOR EACH ROW
+  WHEN (pg_catalog.current_setting('improv.replication_role', true) OPERATOR(pg_catalog.<>) '')
+  EXECUTE FUNCTION improv.restore_rows();
+ALTER TABLE improv.sync_state ENABLE REPLICA TRIGGER restore_position;
 -- Restored bindings too must reach every backend's cache (src/commit.rs).
 ALTER TABLE improv.binding ENABLE ALWAYS TRIGGER commit_sync;
 -- As CREATE EXTENSION grants every function.
