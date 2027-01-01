@@ -63,7 +63,7 @@ outside=$(q "SELECT count(*) FROM pg_depend d JOIN pg_extension e ON e.oid = d.r
                 OR (d.classid = 'pg_class'::regclass AND (SELECT relnamespace FROM pg_class WHERE oid = d.objid) <> 'improv'::regnamespace)
                 OR (d.classid = 'pg_type'::regclass AND (SELECT typnamespace FROM pg_type WHERE oid = d.objid) <> 'improv'::regnamespace)")
 eq "$outside" 0 "extension objects outside schema improv"
-eq "$(q "SELECT count(*) FROM pg_proc WHERE pronamespace = 'improv'::regnamespace")" 38 "functions in improv"
+eq "$(q "SELECT count(*) FROM pg_proc WHERE pronamespace = 'improv'::regnamespace")" 39 "functions in improv"
 q "CREATE TABLE sales (quarter text, product text, price float8, qty float8, PRIMARY KEY (quarter, product))"
 q "INSERT INTO sales VALUES ('Q1','Widget',10,100), ('Q1','Gadget',20,30)"
 for s in "create_model('plan')" "bind_category('plan','Time','sales','quarter')" \
@@ -398,6 +398,26 @@ eq "$(DB=served8 q "SELECT count(*) > 7 FROM ($ROWS) x")" t "the model has rows 
 "$PG_BIN/psql" -h "$D" -p "$P" -U ann -d served8 -qAtX -v ON_ERROR_STOP=1 -c "DELETE FROM improv.model WHERE name = 'mn'"
 eq "$(DB=served8 q "$ROWS")" "" "a deleted model's rows go with it"
 echo "ok: the catalog's keys hold outside a restore, and a deleted model takes its rows along"
+
+# A restore that stopped before the models and the id sequence were in: a new
+# model must not take over the rows of the one whose id it gets, whoever
+# makes it (row-level security hides those rows from ann).
+"$PG_BIN/createdb" -h "$D" -p "$P" -U improv stopped
+restore stopped --section=pre-data || fail "pre-data: $(cat "$D/stopped.err")"
+"$PG_BIN/pg_restore" -l "$D/s.dump" | grep "TABLE DATA improv " | grep -vE "TABLE DATA improv (model|model_version) " >"$D/orphans.list"
+restore stopped -a -L "$D/orphans.list" || fail "the rows without their models: $(cat "$D/stopped.err")"
+DB=stopped q "GRANT improv_user TO ann"
+for who in ann improv ann improv; do # ids 1 to 4, the four models'
+	err=$("$PG_BIN/psql" -h "$D" -p "$P" -U $who -d stopped -qAtX -v ON_ERROR_STOP=1 -c "SELECT improv.create_model('new')" 2>&1) && fail "$who's new model took over a lost model's rows"
+	case $err in *"has rows of another model"*) ;; *) fail "$who's new model beside a lost model's rows: $err" ;; esac
+done
+DB=stopped q "SET client_min_messages = error; SELECT improv.create_model('new')" >/dev/null
+eq "$(DB=stopped q "SELECT count(*) FROM improv.measure s JOIN improv.model m ON m.id = s.model_id")" 0 "a model with a free id starts empty"
+DB=stopped q "SET client_min_messages = warning; TRUNCATE improv.model, improv.policy_audit CASCADE"
+restore stopped --section=data || fail "loading it again: $(cat "$D/stopped.err")"
+restore stopped --section=post-data || fail "post-data: $(cat "$D/stopped.err")"
+restored stopped "a stopped restore, emptied and loaded again"
+echo "ok: a new model never takes over the rows a stopped restore left, and the catalog can be loaded again"
 
 # The runbook's repair of what pg_restore -j made before 0.15.2, in the
 # database the worker serves, whose slot is there: the dump's position in

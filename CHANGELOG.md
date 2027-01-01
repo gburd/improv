@@ -16,8 +16,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   pg_improv made, as long as 0.15.2 is installed where you restore it. The
   sync worker waits until the restore has ended. Before, it could make the
   publication `improv_db` first, and then even a restore with one job ended
-  in an error. The backup runbook keeps the repair for a database restored
-  with several jobs by an earlier version.
+  in an error. A restore that stops halfway can leave rows without their
+  model; `create_model` then refuses an id that has such rows. The backup
+  runbook says what to do, and keeps the repair for a database restored with
+  several jobs by an earlier version.
 - **pg_improv: a logical model follows writes after the runbook's repair.**
   The repair loads the model's position in the old server's WAL. When that was
   ahead of the new server's, the worker skipped every change, and

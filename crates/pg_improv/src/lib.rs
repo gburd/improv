@@ -274,11 +274,15 @@ CREATE TRIGGER restore_position BEFORE INSERT ON improv.sync_state FOR EACH ROW
   WHEN (pg_catalog.current_setting('improv.replication_role', true) OPERATOR(pg_catalog.<>) '')
   EXECUTE FUNCTION improv.restore_rows();
 ALTER TABLE improv.sync_state ENABLE REPLICA TRIGGER restore_position;
+CREATE TRIGGER model_made AFTER INSERT ON improv.model FOR EACH ROW
+  WHEN (pg_catalog.current_setting('check_function_bodies') OPERATOR(pg_catalog.<>) 'off'
+    OR pg_catalog.current_setting('search_path') OPERATOR(pg_catalog.<>) '')
+  EXECUTE FUNCTION improv.model_made();
 -- Restored bindings too must reach every backend's cache (src/commit.rs).
 ALTER TABLE improv.binding ENABLE ALWAYS TRIGGER commit_sync;
 "#,
     name = "restore_rows",
-    requires = ["stale", "commit_sync"]
+    requires = ["stale", "commit_sync", model_made]
 );
 
 /// The id and stored name of model `name`, row-locked so concurrent
@@ -553,6 +557,57 @@ ALTER TABLE improv.model_version ENABLE ALWAYS TRIGGER version_moved;
     name = "version_notify",
     requires = ["catalog", version_moved]
 );
+
+/// The trigger on a model made outside a restore: refuse an id that has rows
+/// already.  A restore that stopped halfway can leave rows without their model
+/// (`improv.restore_rows`), and the id sequence, which a dump sets last, at
+/// its start: the next new model would take those rows for its own.
+#[pg_trigger]
+fn model_made<'a>(
+    t: &'a PgTrigger<'a>,
+) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, PgHeapTupleError> {
+    const TABLES: [&str; 12] = [
+        "category",
+        "item",
+        "measure",
+        "binding",
+        "category_binding",
+        "cell",
+        "view",
+        "meta",
+        "model_version",
+        "lambda",
+        "sync_state",
+        "policy",
+    ];
+    let r = (|| -> Res<()> {
+        let new = t.new().ok_or("no new row")?;
+        let mid: i64 = new.get_by_name("id")?.ok_or("no id")?;
+        let any = TABLES
+            .map(|t| format!("EXISTS (SELECT 1 FROM improv.{t} WHERE model_id = $1)"))
+            .join(" OR ");
+        // As the extension: row-level security hides them from its maker.
+        let taken = owner::as_catalog(|| {
+            Ok(Spi::get_one_with_args::<bool>(
+                &format!("SELECT {any}"),
+                &[mid.into()],
+            )?)
+        })?;
+        match taken {
+            Some(true) => Err(format!(
+                "id {mid} has rows of another model, which a pg_restore that did not finish left \
+                 here: restore into a new database, or empty the catalog (TRUNCATE improv.model, \
+                 improv.policy_audit CASCADE) and load it again"
+            )
+            .into()),
+            _ => Ok(()),
+        }
+    })();
+    if let Err(e) = r {
+        error!("improv.model_made: {e}");
+    }
+    Ok(None)
+}
 
 /// Error unless `rel` has a live column `col`.
 fn check_column(rel: &PgRelation, col: &str) -> Res<()> {

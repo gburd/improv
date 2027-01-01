@@ -60,7 +60,13 @@ CREATE TRIGGER restore_position BEFORE INSERT ON improv.sync_state FOR EACH ROW
   WHEN (pg_catalog.current_setting('improv.replication_role', true) OPERATOR(pg_catalog.<>) '')
   EXECUTE FUNCTION improv.restore_rows();
 ALTER TABLE improv.sync_state ENABLE REPLICA TRIGGER restore_position;
+CREATE FUNCTION improv.model_made() RETURNS trigger
+  LANGUAGE c AS 'MODULE_PATHNAME', 'model_made_wrapper';
+CREATE TRIGGER model_made AFTER INSERT ON improv.model FOR EACH ROW
+  WHEN (pg_catalog.current_setting('check_function_bodies') OPERATOR(pg_catalog.<>) 'off'
+    OR pg_catalog.current_setting('search_path') OPERATOR(pg_catalog.<>) '')
+  EXECUTE FUNCTION improv.model_made();
 -- Restored bindings too must reach every backend's cache (src/commit.rs).
 ALTER TABLE improv.binding ENABLE ALWAYS TRIGGER commit_sync;
 -- As CREATE EXTENSION grants every function.
-GRANT EXECUTE ON FUNCTION improv.restore_rows() TO improv_user;
+GRANT EXECUTE ON FUNCTION improv.restore_rows(), improv.model_made() TO improv_user;

@@ -196,6 +196,7 @@ handler, or from its row-level security policies). Do not call them.
 | `item_changed()` | trigger | Statement trigger on `improv.item`: an item renamed or deleted marks its model's result rows stale (`improv.stale`), so the result tables' qual checks them row by row until a recalc. |
 | `may_act_as(r regrole)` | boolean | Whether the caller may act as role `r`: a superuser, or a member with the right to `SET ROLE` to it (any member on PG 15). The row-level security policies on the catalog call it. |
 | `mint_items(p_model bigint, p_cats bigint[], p_names text[])` | TABLE(category_id bigint, name text, id bigint) | Assigns ids to item names it has not seen, in lexical order, never reusing one. Shared with the `postgres://` model store. |
+| `model_made()` | trigger | Trigger on `improv.model`: refuses a new model whose id has rows already, which a `pg_restore` that did not finish can leave. |
 | `on_change()` | trigger | Trigger mode's sync trigger: recomputes the changed inputs' dependents in the writer's transaction, as the model's owner. |
 | `plimprov_call_handler()` | language_handler | The `LANGUAGE improv` call handler. |
 | `plimprov_validator(oid)` | void | The `LANGUAGE improv` validator: checks the signature, and the body when `check_function_bodies` is on. |

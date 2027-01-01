@@ -123,8 +123,9 @@ If a restore stops halfway, or prints an error for the table `model` (`role
 "ann" does not exist`, when a model's owner was not restored first), drop the
 database and start again, or empty the extension's tables and load them again
 as below. The foreign keys are not checked while a dump loads, so the rows of
-a model that failed to load are there without it. They do no harm to other
-models, but a second load of the same rows fails on them.
+a model that failed to load are there without it. Until they are gone,
+`create_model` refuses a new model that would get such a model's id, and a
+second load of the same rows fails.
 
 #### A database restored with several jobs before 0.15.2
 

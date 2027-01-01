@@ -44,6 +44,7 @@ INTERNAL = {
     "commit_catalog_changed": "Statement trigger on `improv.model` and `improv.binding`: invalidates every backend's cache of the commit-mode relations.",
     "may_act_as": "Whether the caller may act as role `r`: a superuser, or a member with the right to `SET ROLE` to it (any member on PG 15). The row-level security policies on the catalog call it.",
     "mint_items": "Assigns ids to item names it has not seen, in lexical order, never reusing one. Shared with the `postgres://` model store.",
+    "model_made": "Trigger on `improv.model`: refuses a new model whose id has rows already, which a `pg_restore` that did not finish can leave.",
     "on_change": "Trigger mode's sync trigger: recomputes the changed inputs' dependents in the writer's transaction, as the model's owner.",
     "plimprov_call_handler": "The `LANGUAGE improv` call handler.",
     "restore_rows": "Statement trigger on the catalog's tables: while a `pg_dump` script loads them, by a role that may set `session_replication_role`, a model's rows may come before the model, as with `pg_restore -j`; and the sync worker waits until that session ends.",

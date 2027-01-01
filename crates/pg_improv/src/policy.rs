@@ -2598,7 +2598,6 @@ mod tests {
         Spi::run("SELECT improv.set_policies('p', 'permit (principal, action, resource);')")
             .unwrap();
         assert_eq!(as_reader("SELECT count(*) FROM improv_p.w"), Some(2));
-        Spi::run("ALTER TABLE improv.policy DISABLE ROW LEVEL SECURITY").unwrap();
         Spi::run(
             "UPDATE improv.policy SET version = version + 1, text = \
              'permit (principal, action, resource == Improv::Nope::\"x\");'",
@@ -3022,7 +3021,6 @@ mod tests {
         let q = eq_setup();
         let bad = "permit (principal, action, resource) when { resource.nope == \"x\" };";
         assert!(improv_policy::Policies::parse(bad, "").is_err());
-        run("ALTER TABLE improv.policy DISABLE ROW LEVEL SECURITY");
         let mut rules = std::collections::BTreeSet::new();
         for (name, text, groups) in q.matrix() {
             q.set(&text, &groups);
@@ -3155,7 +3153,6 @@ mod tests {
             "a recalc vouches for the rows again"
         );
         // Without its improv.stale row a model is never clean.
-        run("ALTER TABLE improv.stale DISABLE ROW LEVEL SECURITY");
         run(&format!(
             "DELETE FROM improv.stale WHERE model_id = {}",
             q.mid
