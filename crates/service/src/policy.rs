@@ -18,7 +18,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use improv_core_model::{Coordinate, ItemId, MeasureId, MeasureKind, Model};
+use improv_core_model::{functions, Coordinate, ItemId, MeasureId, MeasureKind, Model};
 
 /// The Cedar crate's own types, so the authority and the policies agree
 /// on what a principal, an action and a resource are.
@@ -125,12 +125,15 @@ impl Gate<'_> {
                     .allowed(Action::EditCell, &Resource::Cell(m, at.clone())))
     }
 
-    /// The measures `m`'s formula reads.
+    /// The measures `m`'s formula reads, without the values a REDUCE, SCAN or
+    /// FIXPOINT in it names, which are no measures of the model.
     fn reads(&self, m: MeasureId) -> Vec<MeasureId> {
-        match self.model.measures.get(&m).map(|x| &x.kind) {
+        let mut reads = match self.model.measures.get(&m).map(|x| &x.kind) {
             Some(MeasureKind::Derived(f)) => f.referenced_measures(),
             _ => Vec::new(),
-        }
+        };
+        reads.retain(|r| functions::lambda_slot_of(*r).is_none());
+        reads
     }
 
     /// A formula may be shown: its measure and every measure it reads are

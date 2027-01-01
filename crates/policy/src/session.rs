@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use cedar_policy::{
     Authorizer, Context, Entities, Entity, EntityUid, PolicySet, Request, RestrictedExpression,
 };
-use improv_core_model::{CategoryId, Coordinate, ItemId, MeasureId, MeasureKind, Model, ViewId};
+use improv_core_model::{
+    functions, CategoryId, Coordinate, ItemId, MeasureId, MeasureKind, Model, ViewId,
+};
 
 use crate::doc::{schema, uid, Policies};
 use crate::{Action, Channel, Principal, Resource, MODEL_ID};
@@ -83,6 +85,8 @@ impl Structure {
                         MeasureKind::Input => Vec::new(),
                         MeasureKind::Derived(f) => {
                             let mut r = f.referenced_measures();
+                            // A fold's own values, not measures of the model.
+                            r.retain(|m| functions::lambda_slot_of(*m).is_none());
                             r.sort_unstable();
                             r.dedup();
                             r

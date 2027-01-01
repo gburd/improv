@@ -2202,6 +2202,36 @@ fn layoff_model() -> Model {
     m
 }
 
+/// A formula with a REDUCE, SCAN or FIXPOINT is shown and may be redefined,
+/// as any other.
+#[test]
+fn a_formula_with_a_fold_is_shown_and_redefined() {
+    let (mut a, _) = seeded();
+    for (f, new) in [
+        (
+            "REDUCE(0, Quantity OVER Time, LAMBDA(acc, v, acc + v))",
+            "acc + 2 * v",
+        ),
+        (
+            "SCAN(0, Quantity OVER Time, LAMBDA(acc, v, acc + v))",
+            "acc + 2 * v",
+        ),
+        ("FIXPOINT(Price, LAMBDA(acc, acc + v))", "acc * 0.25"),
+    ] {
+        let name = f.split('(').next().unwrap();
+        let f = |body| format!("My{name} = {}", f.replace("acc + v", body));
+        let first = if name == "FIXPOINT" {
+            "acc * 0.5"
+        } else {
+            "acc + v"
+        };
+        let id = done(&mut a, define(&f(first))).id.unwrap();
+        let shown = a.structure(&ann()).measure(id).unwrap().formula.clone();
+        assert!(shown.is_some_and(|t| t.contains(name)), "{name}");
+        done(&mut a, define(&f(new)));
+    }
+}
+
 /// A formula cannot read a measure its author may not see, or may read no
 /// cell of: the name is unknown, in the words a name no measure has gets, by
 /// `Name = formula`, by PUT, in English, and in or through a LAMBDA.

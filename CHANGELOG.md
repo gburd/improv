@@ -448,6 +448,12 @@ improv-server on a network.
   edit of a cell that someone else had changed since put back the value from
   before both; that cell now keeps their value, and the message says so
   ("undone, but for 1 cell changed since"). Redo follows the same rules.
+- **Formulas with `REDUCE`, `SCAN` or `FIXPOINT` are shown, and can be
+  redefined, in the web GUI and on improv-server.** The server took the values
+  such a formula names for measures the caller may not see, on every model: it
+  left the formula out and answered a change with 403. In pg_improv a role
+  that access policies restrict had the same, and `improv policy lint`
+  reported a hidden measure that does not exist.
 - **Enum cells can be edited in the web GUI and on improv-server.** Every
   value was refused with "this measure holds enum indexes"; a whole number is
   now the index it names.

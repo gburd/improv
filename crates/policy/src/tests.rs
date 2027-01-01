@@ -460,6 +460,22 @@ fn hide_measures_hides_formulas_and_lint_reports_it() {
     );
 }
 
+/// The values a REDUCE or FIXPOINT names are no hidden measures.
+#[test]
+fn a_fold_reads_only_its_measures() {
+    let slot = improv_core_model::functions::lambda_slot(0, 0);
+    let fold = Expr::BinaryOp(BinaryOp::Add, r(PRICE), r(slot));
+    let mut m = model();
+    let id = MeasureId(104);
+    let kind = MeasureKind::Derived(Formula::new(fold));
+    m.add_measure(measure(id, "Fold", vec![PRODUCT], kind));
+    let p = Policies::parse(&template("admin", Who::User("ann".into()), &[], &[]), "").unwrap();
+    let ann = Principal::user("ann");
+    let s = Session::new(Some(Arc::new(p)), &m, &ann, Channel::Local);
+    assert!(s.formula_visible(id) && s.formula_writable(id));
+    assert_eq!(s.lint(), vec![]);
+}
+
 /// A formula may read a measure its author may read a cell of, and no other:
 /// it is computed from all its cells. Lint says what a user who may define
 /// measures can read so.

@@ -208,6 +208,11 @@ for l in "L" "'L'" "L[Time]" "L[= LAMBDA(x, x)]" "l"; do
 		"kit may not change what a formula over Price computes ($l)"
 done
 U=alice q "SELECT improv.drop_measure('m','Fee'); SELECT improv.drop_measure('m','L')" >/dev/null
+# The values a REDUCE names are no hidden measures: its formula is shown and redefined.
+U=kit q "SELECT improv.define('m','Fold = REDUCE(0, Quantity OVER Time, LAMBDA(acc, v, acc + v))')" >/dev/null
+has "$(U=kit q "SELECT formula FROM improv.measures('m') WHERE name = 'Fold'")" "REDUCE(0, Quantity" "a fold's formula is shown"
+U=kit q "SELECT improv.define('m','Fold = REDUCE(1, Quantity OVER Time, LAMBDA(acc, v, acc + v))', replace => true)" >/dev/null
+U=kit q "SELECT improv.drop_measure('m','Fold')" >/dev/null
 U=alice q "SELECT improv.set_policies('m', \$\$$POL\$\$)" >/dev/null
 # A hidden measure may have a category's name, and a formula reads the measure
 # where either could stand: the definition is checked as it will be read.
