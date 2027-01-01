@@ -109,8 +109,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs: [fmt, clippy]
     # A cold cache compiles the bundled DuckDB C++ (several minutes on a
-    # 3-4 core runner, longest on Windows/MSVC) before any test runs.
-    timeout-minutes: 60
+    # 3-4 core runner, longest on Windows/MSVC) before any test runs,
+    # and then saves the new cache: an hour on Windows.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
