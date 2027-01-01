@@ -233,8 +233,9 @@ null (JSON has no other way to write it), after which the model did not
 load. What such a model holds is read as follows:
 
 - a scenario override: left out;
-- a cell (null in `improv.cell`, `nan` or `inf` in a DuckDB file, or `NaN` or
-  `Infinity` in a bound float column of a Postgres table): the error value
+- a cell (null in `improv.cell`, `nan` or `inf` in a DuckDB file, or `NaN`,
+  `Infinity` or a `numeric` past the range of a double in a bound column of a
+  Postgres table): the error value
   `#NUM!`, so that formulas over it show the error too. Saves of other cells
   leave it alone; give it a number or clear it to be rid of it.
 
@@ -381,10 +382,14 @@ returns `Conflict` if `tx` moved since this handle loaded. Then it writes the
   would mint the old name again and give it every cell;
 - bound cells that were added, changed or removed are written to the fact
   table with a guarded `UPDATE … WHERE <dims> AND value IS NOT DISTINCT FROM
-  <loaded value>`. A removed cell sets the value column to NULL and keeps the
+  <loaded value>`. The guard compares numbers as a load reads them, as
+  doubles, because a `numeric` or a `bigint` can hold more digits than were
+  loaded. A removed cell sets the value column to NULL and keeps the
   row. An added cell with no row is `INSERT`ed. If a guard matches no row, or
   several, SQL changed that cell since the load, and the save fails with
-  `Conflict`. The save never runs DDL and never deletes a fact-table row;
+  `Conflict`. A value its column does not take (`2.5` in an `int`) fails the
+  save with `Refused`, which names the cell. The save never runs DDL and never
+  deletes a fact-table row;
 - a deleted measure takes its `improv.binding` row with it; its fact table
   keeps every value (until 0.15.1 the row stayed and the model could not
   be opened again; a load now ignores such a row and the next structural

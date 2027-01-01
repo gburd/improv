@@ -1315,6 +1315,7 @@ async fn older(
     .map_err(|e| ApiError::Internal(format!("task join: {e}")))?
     .map_err(|e| match e {
         StoreError::Conflict(_) => ApiError::Conflict(e.to_string()),
+        StoreError::Refused(m) => ApiError::BadRequest(m),
         e => ApiError::Internal(e.to_string()),
     })
 }
@@ -2633,6 +2634,11 @@ pub(crate) mod tests {
         assert_eq!(rt.block_on(get_price_b(&app)), Some(88.0));
         assert_eq!(post("/v1/measures/100/cells", price), 200);
         assert_eq!(prices(&mut sql, &t), [11.0, 88.0]);
+        // A value the column does not take is the caller's mistake, not ours.
+        let int = format!("ALTER TABLE {t} ALTER price TYPE int");
+        sql.batch_execute(&int).unwrap();
+        let half = json!({"coord": {"dims": {"2": 20}}, "value": 2.5});
+        assert_eq!(post("/v1/measures/100/cells", half), 400);
     }
 
     /// The GUI routes' authority over a bound table SQL writes too. An edit
@@ -2678,6 +2684,15 @@ pub(crate) mod tests {
         let r = a.serve(&ann, "s", wire::Request::Undo).unwrap_err();
         assert_eq!(r.status, 409, "{}", r.body.error);
         assert_eq!(prices(&mut sql, &t), [56.0, 20.0]);
+        let column = |sql: &mut postgres::Client, ty: &str| {
+            let q = format!("ALTER TABLE {t} ALTER price TYPE {ty}");
+            sql.batch_execute(&q).unwrap();
+        };
+        column(&mut sql, "int");
+        let r = a.serve(&ann, "s", edit_a(2.5)).unwrap_err();
+        assert_eq!(r.status, 400, "{}", r.body.error);
+        assert!(r.body.error.contains("Price[WidgetA]"), "{}", r.body.error);
+        column(&mut sql, "float8");
 
         // Deleting WidgetA would clear its price, which SQL has changed: a
         // conflict that does not name Price to one who may not see it.

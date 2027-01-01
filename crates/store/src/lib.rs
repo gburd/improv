@@ -41,6 +41,9 @@ pub enum StoreError {
     /// Another writer committed since this handle loaded (any backend).
     #[error("conflict: {0}")]
     Conflict(String),
+    /// A value the column of a bound cell does not take (Postgres).
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[cfg(feature = "duckdb")]
@@ -66,6 +69,7 @@ impl From<improv_storage_pg::StoreError> for StoreError {
     fn from(e: improv_storage_pg::StoreError) -> Self {
         match e {
             improv_storage_pg::StoreError::Conflict(m) => StoreError::Conflict(m),
+            improv_storage_pg::StoreError::Refused(m) => StoreError::Refused(m),
             e => StoreError::Pg(e),
         }
     }

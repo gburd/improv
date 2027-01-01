@@ -40,6 +40,19 @@ this project follows [Semantic Versioning](https://semver.org/).
   do.  The check lists the tables of every attached database, so if one does
   not answer (a Postgres server that is down), `improv()` fails until you
   `DETACH` it.
+- **Postgres: cells with more digits than Improv reads can be edited.** An
+  edit of a cell bound to a `numeric` of more than about 16 digits (a third,
+  say) was refused as "changed in the database since it was loaded", though
+  nobody had touched it, and reloading did not help. An edit to or from a
+  `bigint` beyond 2^53 failed with "invalid input syntax for type bigint".
+  Both are saved now, and the rows you do not edit keep every digit.
+- Postgres: a bound `numeric` too large for a double precision number (`1e400`)
+  kept the whole model from opening. It shows as `#NUM!`, as `NaN` does.
+- Postgres: when a bound column cannot hold a value (`2.5` in an `int` column),
+  the message names the cell, and improv-server answers 400 with that message
+  instead of 500 "internal error".
+- pg_improv: `improv.set_cells` takes a whole number written with a decimal
+  point (`5.0`) for an integer column.
 
 ## [0.15.1] - 2027-01-01
 

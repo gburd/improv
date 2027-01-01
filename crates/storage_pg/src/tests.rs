@@ -260,6 +260,279 @@ fn doubles_round_trip_exactly() {
         .unwrap();
 }
 
+/// The columns of [`wide_model`]'s table, each with the measure bound to it.
+const WIDE: [(u32, &str, &str); 6] = [
+    (100, "n", "numeric"),
+    (101, "b", "bigint"),
+    (102, "i", "int"),
+    (103, "r", "real"),
+    (104, "p", "numeric(10,2)"),
+    (105, "w", "numeric(25,20)"),
+];
+
+/// A model over `table`, whose row per product `k` has a number column of
+/// every kind, and the model loaded from it.
+fn wide_model(url: &str, table: &str, rows: &str) -> (PgModelStore, Model) {
+    let cols: Vec<String> = WIDE.iter().map(|(_, c, t)| format!("{c} {t}")).collect();
+    client()
+        .batch_execute(&format!(
+            "DROP TABLE IF EXISTS {table}; \
+             CREATE TABLE {table} (k text PRIMARY KEY, {}); INSERT INTO {table} VALUES {rows}",
+            cols.join(", ")
+        ))
+        .unwrap();
+    let mut s = PgModelStore::open(url).unwrap();
+    let mut m = Model::new();
+    m.add_category(P, "Product");
+    for (id, name, _) in WIDE {
+        m.add_measure(measure(id, name, &[P], MeasureKind::Input));
+    }
+    s.save_model(&m).unwrap();
+    for (id, col, _) in WIDE {
+        let q = "INSERT INTO improv.binding(model_id, measure_id, rel, value_col, dim_cols) \
+                 VALUES ($1, $2, $3::text::regclass, $4, '{\"Product\":\"k\"}')";
+        (s.client
+            .execute(q, &[&s.model_id, &i64::from(id), &table, &col]))
+        .unwrap();
+    }
+    let m = s.load_model().unwrap();
+    (s, m)
+}
+
+/// The cell of `wide_model`'s column `col` at product `k`.
+fn wide_cell(m: &Model, col: &str, k: &str) -> (MeasureId, Coordinate) {
+    let item = m.items.values().find(|i| i.name.0 == k).unwrap().id;
+    let id = WIDE.iter().find(|w| w.1 == col).unwrap().0;
+    (MeasureId(id), Coordinate::from_pairs([(P, item)]))
+}
+
+/// The largest value of each of [`WIDE`]'s columns but the first.
+fn nines() -> String {
+    let n = "9".repeat(30);
+    format!(
+        "{n}, {}, {}, {}, 99999999.99, 99999.{}",
+        i64::MAX,
+        i32::MAX,
+        f32::MAX,
+        &n[..20]
+    )
+}
+
+/// A bound number with more digits than a double holds can be edited: the
+/// guard compares what the row reads as. The rows that were not edited keep
+/// every digit, and a value SQL changed to one that reads differently is
+/// still a conflict.
+#[test]
+fn a_bound_number_past_a_doubles_digits_is_edited() {
+    let Some(url) = live("wide") else { return };
+    let table = format!("wide_{}", std::process::id());
+    let row = "0.33333333333333333333, 9007199254740993, 7, 0.1, 1.25, 0.12345678901234567891";
+    let rows = format!(
+        "('a', {row}), ('b', {row}), ('c', {row}), ('d', {n}), ('e', {n})",
+        n = nines()
+    );
+    let (mut s, mut m) = wide_model(&url, &table, &rows);
+    let text = |k: &str| -> String {
+        let q = format!("SELECT (n, b, i, r, p, w)::text FROM {table} WHERE k = $1");
+        client().query_one(&q, &[&k]).unwrap().get(0)
+    };
+    let sql = |q: &str| client().batch_execute(&q.replace("$t", &table)).unwrap();
+    let untouched = text("b");
+    assert_eq!(untouched, format!("({})", row.replace(", ", ",")));
+    for (_, col, _) in WIDE {
+        m.inputs.insert(wide_cell(&m, col, "a"), Value::Number(5.0));
+    }
+    s.save_model(&m).unwrap();
+    assert_eq!(text("a"), "(5,5,5,5,5.00,5.00000000000000000000)");
+    assert_eq!(text("b"), untouched);
+
+    // Read rounded up to a number the column itself cannot hold: edited, and
+    // still a conflict once SQL changed it.
+    sql("UPDATE $t SET b = 5 WHERE k = 'e'");
+    let at = wide_cell(&m, "b", "e");
+    let was = m.inputs.insert(at.clone(), Value::Number(6.0)).unwrap();
+    let e = s.save_cells(&m, std::slice::from_ref(&at)).unwrap_err();
+    assert!(matches!(e, StoreError::Conflict(_)), "{e}");
+    m.inputs.insert(at, was);
+    for (_, col, _) in WIDE {
+        let at = wide_cell(&m, col, "d");
+        m.inputs.insert(at.clone(), Value::Number(5.0));
+        s.save_cells(&m, &[at])
+            .unwrap_or_else(|e| panic!("{col}: {e}"));
+    }
+    assert_eq!(text("d"), text("a"));
+
+    // Other digits that read as the same number are no change; any other
+    // number is one, whatever the column.
+    sql("UPDATE $t SET n = 0.33333333333333333334, b = 9007199254740992 WHERE k = 'b'");
+    for col in ["n", "b"] {
+        m.inputs.insert(wide_cell(&m, col, "b"), Value::Number(6.0));
+        s.save_cells(&m, &[wide_cell(&m, col, "b")]).unwrap();
+    }
+    sql(
+        "UPDATE $t SET n = 0.3333333333333334, b = 9007199254740994, i = 8, r = 0.2, \
+         p = 1.26, w = 0.1234567890123457 WHERE k = 'c'",
+    );
+    let theirs = text("c");
+    for (_, col, _) in WIDE {
+        let at = wide_cell(&m, col, "c");
+        let was = m.inputs.insert(at.clone(), Value::Number(6.0)).unwrap();
+        let e = s.save_cells(&m, std::slice::from_ref(&at)).unwrap_err();
+        assert!(matches!(e, StoreError::Conflict(_)), "{col}: {e}");
+        m.inputs.insert(at, was);
+    }
+    assert_eq!(text("c"), theirs);
+
+    // A column that rounds what it is given: the cell can be edited again,
+    // one whose row the first save made too.
+    m.add_item(ItemId(900), P, "new");
+    for (i, v) in [1.239, 1.241, 0.123456789].into_iter().enumerate() {
+        for (col, k) in [("r", "a"), ("p", "a"), ("p", "new")] {
+            let at = wide_cell(&m, col, k);
+            m.inputs.insert(at.clone(), Value::Number(v));
+            match i {
+                0 => s.save_model(&m).unwrap(),
+                _ => s.save_cells(&m, &[at]).unwrap(),
+            }
+        }
+    }
+    assert_eq!(text("a"), "(5,5,5,0.12345679,0.12,5.00000000000000000000)");
+    assert_eq!(text("new"), "(,,,,0.12,)");
+
+    // Without a snapshot every cell is written, but for those that read the
+    // same already.
+    sql("DELETE FROM $t WHERE k = 'e'; \
+         UPDATE $t SET n = 0.33333333333333333333 WHERE k = 'c'");
+    let m = s.load_model().unwrap();
+    s.set_snapshot(None);
+    s.save_model(&m).unwrap();
+    assert!(
+        text("c").starts_with("(0.33333333333333333333,"),
+        "{}",
+        text("c")
+    );
+    sql("DROP TABLE $t");
+}
+
+/// A whole number of any size is written as digits an integer column takes.
+/// One the column cannot hold is refused, and the message names its cell.
+#[test]
+fn whole_numbers_past_2_to_the_53_reach_integer_columns() {
+    let Some(url) = live("whole") else { return };
+    let table = format!("whole_{}", std::process::id());
+    let (mut s, mut m) = wide_model(
+        &url,
+        &table,
+        "('a', 1, 1, 1, 1, 1, 1), ('z', 1, 1, 1, 1, 1, 1)",
+    );
+    let big = [
+        (9007199254740992.0, "9007199254740992"),
+        (-9007199254740994.0, "-9007199254740994"),
+        (9999999999999998.0, "9999999999999998"),
+        (1e16, "10000000000000000"),
+        // As it was typed, not all the digits of the double.
+        (1234567890123456800.0, "1234567890123456800"),
+        (i64::MIN as f64, "-9223372036854775808"),
+        // What the largest bigint reads as: one past it, as a double.
+        (i64::MAX as f64, "9223372036854775807"),
+    ];
+    for (v, want) in big {
+        for col in ["b", "n"] {
+            let at = wide_cell(&m, col, "a");
+            m.inputs.insert(at.clone(), Value::Number(v));
+            s.save_cells(&m, &[at])
+                .unwrap_or_else(|e| panic!("{v} in {col}: {e}"));
+        }
+        let q = format!("SELECT b::text, n::text FROM {table} WHERE k = 'a'");
+        let r = client().query_one(&q, &[]).unwrap();
+        assert_eq!((r.get(0), r.get(1)), (want, want));
+        assert_eq!(s.load_model().unwrap(), m, "{v}");
+    }
+    for (col, v) in [
+        ("b", 1e19),
+        ("b", 2.5),
+        ("i", 2.5),
+        ("i", 1e10),
+        ("i", 1234567890123456768.0),
+        ("p", 1e10),
+    ] {
+        let mut bad = m.clone();
+        let (a, z) = (wide_cell(&m, col, "a"), wide_cell(&m, col, "z"));
+        bad.inputs.insert(z.clone(), Value::Number(v));
+        let refused = |e: StoreError, cell: &str| {
+            let named = e
+                .to_string()
+                .starts_with(&format!("{col}{cell} does not fit "));
+            assert!(matches!(e, StoreError::Refused(_)) && named, "{v}: {e}");
+        };
+        refused(
+            s.save_cells(&bad, std::slice::from_ref(&z)).unwrap_err(),
+            "[z]",
+        );
+        // Among others too, where Postgres quotes the value.
+        bad.inputs.insert(a.clone(), Value::Number(3.0));
+        let cell = if col == "p" {
+            ", one of 2 cells,"
+        } else {
+            "[z]"
+        };
+        refused(s.save_cells(&bad, &[a, z]).unwrap_err(), cell);
+    }
+    assert_eq!(s.load_model().unwrap(), m, "nothing was written");
+    client()
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .unwrap();
+}
+
+/// A numeric past the range of a double loads as #NUM!, as an infinity does,
+/// and not at all as a number: the model opens, the value stays until the
+/// cell is set, and the guard tells it from what SQL put there since. One
+/// too small for a double is 0.
+#[test]
+fn a_bound_number_past_a_doubles_range_is_edited() {
+    let Some(url) = live("range") else { return };
+    let table = format!("range_{}", std::process::id());
+    let rows = "('huge', 1e400, 1, 1, 1, 1, 1), ('low', -1e400, 1, 1, 1, 1, 1), \
+                ('tiny', 1e-400, 1, 1, 1, 1, 1), ('nan', 'NaN', 1, 1, 'NaN', 1, 1)";
+    let (mut s, mut m) = wide_model(&url, &table, rows);
+    let num = Value::Error(ValueError::new(ValueErrorKind::Num));
+    for (k, want) in [
+        ("huge", &num),
+        ("low", &num),
+        ("nan", &num),
+        ("tiny", &Value::Number(0.0)),
+    ] {
+        assert_eq!(&m.inputs[&wide_cell(&m, "n", k)], want, "{k}");
+    }
+    // Saves of other cells leave them be.
+    m.inputs
+        .insert(wide_cell(&m, "b", "huge"), Value::Number(2.0));
+    s.save_model(&m).unwrap();
+    let sql = |q: &str| client().batch_execute(&q.replace("$t", &table)).unwrap();
+    let kept = format!("SELECT count(*) FROM {table} WHERE n IN (1e400, -1e400, 1e-400, 'NaN')");
+    assert_eq!(client().query_one(&kept, &[]).unwrap().get::<_, i64>(0), 4);
+    // A number in the place of an error, or an error in the place of a
+    // number, is a change.
+    sql("UPDATE $t SET n = 3 WHERE k = 'low'; UPDATE $t SET n = 1e400 WHERE k = 'tiny'");
+    for (k, conflict) in [
+        ("huge", false),
+        ("nan", false),
+        ("low", true),
+        ("tiny", true),
+    ] {
+        let at = wide_cell(&m, "n", k);
+        let was = m.inputs.insert(at.clone(), Value::Number(5.0)).unwrap();
+        match s.save_cells(&m, std::slice::from_ref(&at)) {
+            Ok(()) => assert!(!conflict, "{k}"),
+            Err(e) => assert!(conflict && matches!(e, StoreError::Conflict(_)), "{k}: {e}"),
+        }
+        if conflict {
+            m.inputs.insert(at, was);
+        }
+    }
+    sql("DROP TABLE $t");
+}
+
 /// A NaN or an infinity in a bound column, and an unbound cell that an
 /// earlier release saved as null, load as #NUM!. Other edits save around
 /// them, and each can be given a number.

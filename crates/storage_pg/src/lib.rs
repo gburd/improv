@@ -170,6 +170,10 @@ pub enum StoreError {
     Conflict(String),
     #[error("postgres error: {0}")]
     Pg(String),
+    /// A value the column of a bound cell does not take: a fraction in an
+    /// integer column, say, or a number past its range.
+    #[error("{0}")]
+    Refused(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -288,8 +292,13 @@ fn vt_parse(s: &str) -> Result<ValueType> {
 /// a bound table through `jsonb_populate_recordset`.
 fn value_to_json(v: &Value) -> Result<serde_json::Value> {
     Ok(match v {
-        // Integral numbers as JSON integers, so an `int` fact column accepts them.
-        Value::Number(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => (*n as i64).into(),
+        // Whole numbers without the `.0` that no integer column takes; from
+        // 1e16 on serde_json writes an exponent, which jsonb turns into
+        // digits. Those of 2^63 are past a bigint's range, though both of its
+        // ends read as that: the cast gives the end.
+        Value::Number(n) if n.fract() == 0.0 && (n.abs() < 1e16 || n.abs() == 2f64.powi(63)) => {
+            (*n as i64).into()
+        }
         Value::Number(n) => serde_json::json!(n),
         Value::Boolean(b) => (*b).into(),
         Value::Text(s) => s.as_str().into(),
@@ -333,6 +342,27 @@ fn json_to_value(vt: ValueType, j: &serde_json::Value) -> Result<Value> {
             )))
         }
     })
+}
+
+/// The value of type `vt` in a bound column, from `to_jsonb`'s text of it. A
+/// numeric past the range of a double is an error, as an infinity is.
+fn bound_value(vt: ValueType, text: &str) -> Result<Value> {
+    match serde_json::from_str(text) {
+        Err(_) if vt == ValueType::Number => Ok(ValueError::new(ValueErrorKind::Num).into()),
+        j => json_to_value(vt, &j?),
+    }
+}
+
+/// What [`bound_value`] makes of the number `v`, in SQL: a float8, NaN for
+/// an error, NULL for no cell. From the same text, as a cast of a `real`
+/// has other digits; a cast of what no double holds fails, so not of that.
+fn read_number(v: &str) -> String {
+    format!(
+        "CASE WHEN to_jsonb({v}) BETWEEN '-2.5e-324' AND '2.5e-324' THEN 0 \
+         WHEN to_jsonb({v}) BETWEEN '-{max:e}' AND '{max:e}' THEN to_jsonb({v})::text::float8 \
+         WHEN {v} IS NOT NULL THEN 'NaN' END",
+        max = f64::MAX
+    )
 }
 
 /// The SQL aggregate call of a binding's `agg` over `v`. Postgres has no
@@ -809,6 +839,10 @@ fn write_items(
 /// Without a snapshot every cell is written, unchecked.
 /// `jsonb_populate_record` casts each JSON value to its column's type.
 ///
+/// Numbers are compared as a load reads them ([`read_number`]): the column
+/// can hold more digits than the double it was loaded as, and a row that
+/// reads the same keeps them.
+///
 /// `only`: write just these cells (see [`PgModelStore::save_cells`]), not
 /// every cell of the measure.
 fn write_bound(
@@ -886,12 +920,14 @@ fn write_bound(
         n.insert(b.value_col.clone(), json(*new)?);
         let mut x = serde_json::Map::from_iter([("n".to_string(), n.into())]);
         if base.is_some() {
-            // Loaded as an error: a NaN or an infinity, whichever it is.
-            let odd = matches!(old, Some(Value::Error(_)));
-            let old = if odd { None } else { *old };
-            let o = serde_json::Map::from_iter([(b.value_col.clone(), json(old)?)]);
+            let old = match old {
+                // A NaN, an infinity or a number past a double's range.
+                Some(Value::Error(_)) => "NaN".into(),
+                old => json(*old)?,
+            };
+            let o = serde_json::Map::from_iter([(b.value_col.clone(), old.clone())]);
             x.insert("o".into(), o.into());
-            x.insert("odd".into(), odd.into());
+            x.insert("read".into(), old);
         }
         xs.push(serde_json::Value::Object(x));
         labels.push(names.join(", "));
@@ -909,22 +945,41 @@ fn write_bound(
         "jsonb_array_elements($1::text::jsonb) WITH ORDINALITY e(x, i), \
          LATERAL jsonb_populate_record(NULL::{t}, e.x->'n') n"
     );
+    let number = measure.value_type == ValueType::Number;
+    let read = |row: &str| match number {
+        true => read_number(&format!("{row}.{v}")),
+        false => format!("{row}.{v}"),
+    };
     let guard = match base {
         Some(_) => {
-            format!(
-                "CASE WHEN (e.x->>'odd')::bool \
-                 THEN t.{v}::text IN ('NaN', 'Infinity', '-Infinity') ELSE t.{v} \
-                 IS NOT DISTINCT FROM (jsonb_populate_record(NULL::{t}, e.x->'o')).{v} END"
-            )
+            // As the column has it: what it made of a number saved to it,
+            // which a `numeric(10,2)` rounds.
+            let same = format!(
+                "t.{v} IS NOT DISTINCT FROM (jsonb_populate_record(NULL::{t}, e.x->'o')).{v}"
+            );
+            match number {
+                // Only when they do not read the same: a value rounded up
+                // as it was read can be past the column's range.
+                true => format!(
+                    "CASE WHEN {} IS NOT DISTINCT FROM (e.x->>'read')::float8 THEN true \
+                     ELSE {same} END",
+                    read("t")
+                ),
+                false => same,
+            }
         }
-        None => format!("t.{v} IS DISTINCT FROM n.{v}"),
+        None => format!("{} IS DISTINCT FROM {}", read("t"), read("n")),
+    };
+    let refused = |e| {
+        let sent = xs.iter().map(|x| &x["n"][&b.value_col]);
+        refusal(e, &measure.name.0, sent.zip(&labels))
     };
     // Rows each cell's UPDATE matched, by its 1-based ordinal.
     let mut hits = vec![0; diff.len()];
-    for r in tx.query(
-        &format!("UPDATE {t} t SET {v} = n.{v} FROM {src} WHERE {on} AND {guard} RETURNING e.i"),
-        &[&serde_json::to_string(&xs)?],
-    )? {
+    let update =
+        format!("UPDATE {t} t SET {v} = n.{v} FROM {src} WHERE {on} AND {guard} RETURNING e.i");
+    let rows = tx.query(&update, &[&serde_json::to_string(&xs)?]);
+    for r in rows.map_err(refused)? {
         hits[r.get::<_, i64>(0) as usize - 1] += 1;
     }
 
@@ -944,16 +999,15 @@ fn write_bound(
             .collect();
         let ncols: Vec<String> = cols.iter().map(|c| format!("n.{c}")).collect();
         let sub: Vec<&serde_json::Value> = added.iter().map(|&i| &xs[i]).collect();
-        for r in tx.query(
-            &format!(
-                "WITH ins AS (INSERT INTO {t} ({}) SELECT {} FROM {src} \
-                 WHERE NOT EXISTS (SELECT 1 FROM {t} t WHERE {on})) \
-                 SELECT e.i FROM {src} WHERE EXISTS (SELECT 1 FROM {t} t WHERE {on})",
-                cols.join(", "),
-                ncols.join(", ")
-            ),
-            &[&serde_json::to_string(&sub)?],
-        )? {
+        let insert = format!(
+            "WITH ins AS (INSERT INTO {t} ({}) SELECT {} FROM {src} \
+             WHERE NOT EXISTS (SELECT 1 FROM {t} t WHERE {on})) \
+             SELECT e.i FROM {src} WHERE EXISTS (SELECT 1 FROM {t} t WHERE {on})",
+            cols.join(", "),
+            ncols.join(", ")
+        );
+        let rows = tx.query(&insert, &[&serde_json::to_string(&sub)?]);
+        for r in rows.map_err(refused)? {
             taken[added[r.get::<_, i64>(0) as usize - 1]] = true;
         }
     }
@@ -970,6 +1024,39 @@ fn write_bound(
         ))),
         None => Ok(()),
     }
+}
+
+/// The error of a write of `cells` (the value sent and the cell's items) to
+/// the table `measure` is bound to. When the table does not take a value, it
+/// names the cell: the one whose value Postgres quotes, or the only one.
+/// Other text that Postgres quotes, and what a trigger says (it has a
+/// context), is not for whoever set the cell: it can be another row's.
+fn refusal<'a>(
+    e: postgres::Error,
+    measure: &str,
+    cells: impl ExactSizeIterator<Item = (&'a serde_json::Value, &'a String)>,
+) -> StoreError {
+    let said = (e.as_db_error())
+        .filter(|d| d.code().code().starts_with("22") && d.where_().is_none())
+        .map(|d| d.message());
+    let Some(said) = said else { return e.into() };
+    let n = cells.len();
+    let quoted = |v: &serde_json::Value| {
+        let sent = match v {
+            serde_json::Value::String(s) => s.clone(),
+            // jsonb writes an exponent out, as `f64` does.
+            v if v.is_f64() => v.as_f64().unwrap_or_default().to_string(),
+            v => v.to_string(),
+        };
+        said.contains(&format!("\"{sent}\""))
+    };
+    let mut named = cells.filter(|(v, _)| n == 1 || quoted(v));
+    let cell = match named.next() {
+        Some((v, at)) if quoted(v) || !said.contains('"') => format!("[{at}]"),
+        None if !said.contains('"') => format!(", one of {n} cells,"),
+        _ => return e.into(),
+    };
+    StoreError::Refused(format!("{measure}{cell} does not fit its table: {said}"))
 }
 
 /// A model store over one named model in a Postgres database.
@@ -1547,7 +1634,7 @@ impl PgModelStore {
                     };
                     dims.push((*cat, name));
                 }
-                rows.push((bi, dims, json_to_value(vt, &serde_json::from_str(v)?)?));
+                rows.push((bi, dims, bound_value(vt, v)?));
             }
         }
         tx.commit()?;

@@ -108,6 +108,7 @@ impl From<StoreError> for Refusal {
             StoreError::Conflict(m) => Refusal::conflict(format!(
                 "another writer changed the model ({m}); reload and try again"
             )),
+            StoreError::Refused(m) => Refusal::bad(m),
             e => Refusal::internal(e.to_string()),
         }
     }

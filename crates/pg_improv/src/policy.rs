@@ -2167,6 +2167,12 @@ fn write_cells(
             row.insert(dc.clone(), m.items[i].name.0.clone().into());
             on.push(format!("t.{0} = n.{0}", pm::quote_ident(dc)));
         }
+        // No integer column takes a whole number as `5.0`.
+        let whole = |n: &f64| value.is_f64() && n.fract() == 0.0 && n.abs() < 1e16;
+        let value = match value.as_f64().filter(whole) {
+            Some(n) => serde_json::Value::from(n as i64),
+            None => value,
+        };
         row.insert(col.clone(), value.clone());
         let v = pm::quote_ident(&col);
         let src = format!("jsonb_populate_record(NULL::{rel}, $1::text::jsonb) n");
@@ -2557,6 +2563,42 @@ mod tests {
             for t in ["same", "usame"] {
                 let sql = format!("SELECT value FROM improv_p.{t} WHERE k = 'a'");
                 assert_eq!(is(&sql), Some(true), "{t} {n}");
+            }
+        }
+    }
+
+    /// `set_cells` writes a whole number to an integer or numeric column as
+    /// digits it takes, past 2^53 too and given as `5.0`, over a value with
+    /// more digits than a double. The other rows keep theirs.
+    #[pg_test]
+    fn whole_edits_reach_integer_columns() {
+        for (ty, was) in [
+            ("bigint", "9007199254740993"),
+            ("numeric", "0.33333333333333333333"),
+        ] {
+            run(&format!(
+                "CREATE TABLE w_{ty} (k text PRIMARY KEY, v {ty});
+                 INSERT INTO w_{ty} VALUES ('a', {was}), ('b', {was});
+                 SELECT improv.create_model('w_{ty}');
+                 SELECT improv.bind_category('w_{ty}', 'K', 'w_{ty}', 'k');
+                 SELECT improv.bind_measure('w_{ty}', 'V', 'w_{ty}', 'v');
+                 SELECT improv.recalc('w_{ty}')"
+            ));
+            for (given, want) in [
+                ("5.0", "5"),
+                ("9007199254740992.0", "9007199254740992"),
+                ("9007199254740993", "9007199254740993"),
+                ("-9223372036854775808", "-9223372036854775808"),
+            ] {
+                run(&format!(
+                    "SELECT improv.set_cells('w_{ty}', \
+                     '[{{\"measure\": \"V\", \"coord\": {{\"K\": \"a\"}}, \"value\": {given}}}]')"
+                ));
+                let rows = text_as(
+                    None,
+                    &format!("SELECT string_agg(v::text, ' ' ORDER BY k) FROM w_{ty}"),
+                );
+                assert_eq!(rows, format!("{want} {was}"), "{ty} {given}");
             }
         }
     }

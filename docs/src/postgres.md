@@ -196,9 +196,18 @@ Price > 15')` makes `improv_plan.pricey` a `boolean` column. Result tables'
 Other column types are refused by `bind_measure`.
 
 Improv computes with `double precision` numbers. A `numeric` value with more
-digits than one holds (about 16), or a `bigint` beyond 2^53, is read rounded,
-and an edit of that cell in Improv is refused, because its guard compares the
-value it read with the one in the table. Change such a value in SQL.
+digits than one holds (about 16), or a `bigint` beyond 2^53, is read rounded.
+Improv writes only the cells you edit, so every other row keeps all its
+digits. An edited cell gets the number you gave it, and undoing the edit puts
+back the number Improv had read, not the digits it could not hold. An edit is
+refused as a conflict when the row now reads as another number than it did
+when the model was loaded; a change in SQL to digits that read as the same
+number is not noticed.
+
+A `numeric` beyond the range of a `double precision` (`1e400`) shows as
+`#NUM!` in the GUIs, the CLI and improv-server, as `NaN` does. A value the
+column cannot hold (`2.5` or `1e10` in an `int` column) is not saved, and the
+message names the cell.
 
 An item is named by the text of its column's value, always with ISO dates,
 in UTC, and with every digit of a float, whatever the `DateStyle`,
