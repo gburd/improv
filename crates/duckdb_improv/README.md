@@ -62,6 +62,16 @@ thing: `crates/storage_duckdb`, served by `improv-server` on a
   C API gives an extension a connection only at `LOAD`, and no word when the
   database is closed); with `IMPROV_DUCKDB_POOL=0` there is no pool, the
   database closes as usual, and `improv(...)` is an error.
+- **Do not close the pool late.** Two ways to let go of it were tried for
+  0.15.2 and dropped. Closing it once only the pool's own connections are left
+  happens after the user's close, and a client that opens the file again
+  without waiting then has two instances of it. With the close delayed in a
+  test, ADBC in a Python process left a corrupt file on both DuckDB versions;
+  a C program that closed an older instance late crashed on v1.5.6 and left a
+  corrupt file on v2.0.0. Python's `connect()` waits, but the extension cannot
+  know that nothing else in the process opens the file. A `CHECKPOINT` from a
+  C exit handler crashed the DuckDB CLI on every exit, on both versions: parts
+  of DuckDB are gone by then.
 - **model**: one item per line; blank lines and `#` / `--` comments skipped.
 
   ```text

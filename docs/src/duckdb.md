@@ -42,17 +42,17 @@ One binary loads into DuckDB v1.5.6 and later, v2.0 included.
 ### A database stays open after `LOAD improv`
 
 `improv(source, model)` reads its source on connections of its own, opened
-at `LOAD`, and DuckDB gives an extension no way to close them again. So a
+at `LOAD`, and DuckDB does not tell an extension when you close yours. So a
 database that has loaded `improv` stays open until the process ends, also
 after `con.close()`:
 
-- Connecting to the same file again from the same process waits forever, and
-  another process gets "Could not set lock on file". Keep one connection open
-  for as long as you need the file, or start a new process.
+- In Python, connecting to the same file again from the same process waits
+  forever, and another process gets "Could not set lock on file". Keep one
+  connection open for as long as you need the file, or start a new process.
 - The last changes stay in the `.wal` file beside the database, also after a
   normal exit. Nothing is lost while the two files stay together, and the
-  next open reads both. Run `CHECKPOINT` before you copy the database file
-  alone.
+  next open reads both. Run `CHECKPOINT` as your last statement, or at least
+  before you copy the database file alone.
 
 If you only use `improv_calc`, `improv_calc_text` and `improv_functions`,
 set the environment variable `IMPROV_DUCKDB_POOL=0` before `LOAD improv`.
