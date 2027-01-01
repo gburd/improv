@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "improv_core_model"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "chrono",
  "serde",
@@ -1191,14 +1191,14 @@ dependencies = [
 
 [[package]]
 name = "improv_data_source"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "improv_core_model",
 ]
 
 [[package]]
 name = "improv_engine"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "chrono",
  "differential-dataflow",
@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "improv_extfn"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "chrono",
  "improv_core_model",
@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "improv_nl_formula"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "improv_core_model",
  "thiserror",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "improv_pg_model"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "chrono",
  "improv_core_model",
@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "improv_policy"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "cedar-policy",
  "improv_core_model",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "improv_verified"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "vstd",
 ]

@@ -37,7 +37,7 @@ which to reach for and when.
 
 ## Status
 
-Version 0.15.1 builds and passes its tests on Linux, macOS and Windows;
+Version 0.15.2 builds and passes its tests on Linux, macOS and Windows;
 the Postgres extension supports Postgres 15 to 19. External functions in Python, R,
 Julia or Pure run under a bubblewrap sandbox on Linux; WebAssembly functions
 run in-process with fuel and memory limits. On other systems they are
