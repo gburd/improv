@@ -6,25 +6,44 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.2] - 2027-01-01
+
+Fixes for what 0.15.1 had left as documented limits: restoring a database
+with several jobs, bound tables on a Postgres without pg_improv, numbers with
+more digits than Improv reads, and `TEMP` tables in DuckDB.
+
+**After upgrading:**
+
+- pg_improv: run `ALTER EXTENSION pg_improv UPDATE` and restart Postgres.
+- If you ever restored a database with models with `pg_restore -j`, compare
+  the row counts of your own tables with the source. An earlier version could
+  lose the rows of a table that a `commit` model binds (see the [backup
+  runbook](docs/src/runbook-backup.md)).
+
+Not fixed: a DuckDB database that has loaded `improv` still stays open until
+the process ends. The ways to close it that we tried could damage the file, so
+the [guide](docs/src/duckdb.md#a-database-stays-open-after-load-improv) has
+the ways around it.
+
 ### Fixed
 
-- **pg_improv: `pg_restore` with several jobs keeps every model.** With
-  `-j 2` or more, models lost their items, measures and bindings, and nothing
-  synced afterwards: the extension's foreign keys exist before its rows load,
-  and refused the rows that came before their model. Such a restore could also
-  lose all rows of a table of your own that a commit-mode model binds, so check
-  your tables if you restored that way. Now any number of jobs
-  restores every model in every sync mode, also from a dump that an older
-  pg_improv made, as long as 0.15.2 is installed where you restore it. The
-  sync worker waits until the restore has ended. Before, it could make the
-  publication `improv_db` first, and then even a restore with one job ended
-  in an error. A restore that stops halfway can leave rows without their
-  model; `create_model` then refuses an id that has such rows. The backup
-  runbook says what to do, and keeps the repair for a database restored with
-  several jobs by an earlier version.
+- **pg_improv: `pg_restore` with several jobs keeps every model.** With `-j 2`
+  or more, models lost their items, measures and bindings, and nothing synced
+  afterwards: the extension's foreign keys exist before its rows load, and
+  refused the rows that came before their model. Such a restore could also
+  lose all rows of a table of your own that a commit-mode model binds, so
+  check your tables if you restored that way. Now any number of jobs restores
+  every model in every sync mode, also from a dump that an older pg_improv
+  made, as long as 0.15.2 is installed where you restore it. The sync worker
+  waits until the restore has ended. Before, it could make the publication
+  `improv_db` first, and then even a restore with one job ended in an error. A
+  restore that stops halfway can leave rows without their model;
+  `create_model` then refuses an id that has such rows. The backup runbook
+  says what to do, and keeps the repair for a database restored with several
+  jobs by an earlier version.
 - **pg_improv: `pg_restore --schema-only`, then `--data-only`, keeps your
-  tables.** The triggers of a trigger-mode model are there before the model
-  in that order. They failed the load of the table they are on, which stayed
+  tables.** The triggers of a trigger-mode model are there before the model in
+  that order. They failed the load of the table they are on, which stayed
   empty, even with one job.
 - **pg_improv: a logical model follows writes after the runbook's repair.**
   The repair loads the model's position in the old server's WAL. When that was
@@ -34,10 +53,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   such a model going again.
 - **DuckDB: `improv()` no longer reads another table than your query would.**
   It cannot read a `TEMP` table, and when a regular table had the same name it
-  read that one and said nothing: numbers from the wrong table.  The same
-  happened with a view or a table macro over the name.  A source that uses a
+  read that one and said nothing: numbers from the wrong table. The same
+  happened with a view or a table macro over the name. A source that uses a
   `TEMP` table or view now fails with an error that names it and says what to
-  do.  The check lists the tables of every attached database, so if one does
+  do. The check lists the tables of every attached database, so if one does
   not answer (a Postgres server that is down), `improv()` fails until you
   `DETACH` it.
 - **Postgres: cells with more digits than Improv reads can be edited.** An
@@ -49,26 +68,28 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **The server, the GUI and the TUI see what SQL does to a bound table without
   pg_improv.** On a Postgres database without the extension they showed the
   old values until some program saved the model, or you reloaded it. They
-  follow within about two seconds now, and later when the table is large.
-  Each looks at the bound tables at most once a second, on a connection of its
-  own. In improv-server only the first request after a quiet time waits for a
-  look, and it looks only while clients ask or a change stream is open. The
-  guide says [what that
+  follow within about two seconds now, and later when the table is large. Each
+  looks at the bound tables at most once a second, on a connection of its own.
+  In improv-server only the first request after a quiet time waits for a look,
+  and it looks only while clients ask or a change stream is open. The guide
+  says [what that
   costs](https://gburd.github.io/improv/server.html#bound-postgres-tables).
-- GUI and TUI with pg_improv: when SQL added a row for an item the model did not
-  have (a new product), its cells came in without the item, so they could not
-  be seen until a reload. The next change to the model's structure (a saved
-  view, say) deleted the item in the database, until pg_improv read the table
-  again and made it anew. The row in your table kept its value.
-- TUI with pg_improv: a value that SQL changed while an edit here was unsaved did
-  not come in after the save.
-- Postgres: a bound `numeric` too large for a double precision number (`1e400`)
-  kept the whole model from opening. It shows as `#NUM!`, as `NaN` does.
-- Postgres: when a bound column cannot hold a value (`2.5` in an `int` column),
-  the message names the cell, and improv-server answers 400 with that message
-  instead of 500 "internal error".
-- pg_improv: `improv.set_cells` takes a whole number written with a decimal
-  point (`5.0`) for an integer column.
+- **GUI and TUI with pg_improv: a new item comes in with its cells.** When SQL
+  added a row for an item the model did not have (a new product), the cells
+  came in without the item, so they could not be seen until a reload. The next
+  change to the model's structure (a saved view, say) deleted the item in the
+  database, until pg_improv read the table again and made it anew. The row in
+  your table kept its value.
+- **TUI with pg_improv: a value that SQL changed while an edit here was
+  unsaved comes in after the save.** It was dropped.
+- **Postgres: a bound `numeric` too large for a double precision number
+  (`1e400`) no longer keeps the whole model from opening.** It shows as
+  `#NUM!`, as `NaN` does.
+- **Postgres: when a bound column cannot hold a value (`2.5` in an `int`
+  column), the message names the cell.** improv-server then answers 400 with
+  that message instead of 500 "internal error".
+- **pg_improv: `improv.set_cells` takes a whole number written with a decimal
+  point (`5.0`) for an integer column.**
 
 ## [0.15.1] - 2027-01-01
 
@@ -4367,7 +4388,8 @@ Improv becomes buildable by anyone who clones it.
 - Project infrastructure: workspace, `rustfmt.toml`, `clippy.toml`, `deny.toml`,
   `.typos.toml`, CI, dual license (Apache-2.0 OR MIT), contributor guide.
 
-[Unreleased]: https://codeberg.org/gregburd/improv/compare/v0.15.1...main
+[Unreleased]: https://codeberg.org/gregburd/improv/compare/v0.15.2...main
+[0.15.2]: https://codeberg.org/gregburd/improv/compare/v0.15.1...v0.15.2
 [0.15.1]: https://codeberg.org/gregburd/improv/compare/v0.15.0...v0.15.1
 [0.15.0]: https://codeberg.org/gregburd/improv/compare/v0.14.0...v0.15.0
 [0.14.0]: https://codeberg.org/gregburd/improv/compare/v0.13.0...v0.14.0
