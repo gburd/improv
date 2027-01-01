@@ -203,10 +203,27 @@ for who in ed kit; do
 			"$(U=$who e "SELECT improv.define('m','${d/\%/Nope}', replace => true)" | sed 's/Nope/X/')" "$who: $d"
 	done
 done
-has "$(U=kit e "SELECT improv.define('m','L = LAMBDA(x, x * 2)', replace => true)")" "may not define L" \
-	"kit may not change what a formula over Price computes"
+for l in "L" "'L'" "L[Time]" "L[= LAMBDA(x, x)]" "l"; do
+	has "$(U=kit e "SELECT improv.define('m', \$\$$l = LAMBDA(x, x * 2)\$\$, replace => true)")" "may not define" \
+		"kit may not change what a formula over Price computes ($l)"
+done
 U=alice q "SELECT improv.drop_measure('m','Fee'); SELECT improv.drop_measure('m','L')" >/dev/null
 U=alice q "SELECT improv.set_policies('m', \$\$$POL\$\$)" >/dev/null
+# A hidden measure may have a category's name, and a formula reads the measure
+# where either could stand: the definition is checked as it will be read.
+q "CREATE TABLE odd (quarter text, product text, n float8, secret float8, PRIMARY KEY (quarter, product));
+   INSERT INTO odd VALUES ('Q1','Widget',1,111), ('Q2','Widget',2,222); GRANT SELECT ON odd TO alice"
+for s in "create_model('odd')" "bind_category('odd','Time','odd','quarter')" "bind_category('odd','Product','odd','product')" \
+	"bind_measure('odd','N','odd','n')" "bind_measure('odd','Product','odd','secret')"; do
+	U=alice q "SELECT improv.$s" >/dev/null 2>&1
+done
+SECRET=$(U=alice q "SELECT id FROM improv.measure WHERE name = 'Product'")
+U=alice q "SELECT improv.set_policies('odd', \$\$permit (principal == Improv::User::\"kit\", action, resource) unless { action == Improv::Action::\"Admin\" };
+forbid (principal, action in Improv::Action::\"Read\", resource in Improv::Measure::\"$SECRET\");\$\$)" >/dev/null
+eq "$(U=kit e "SELECT improv.define('odd','X = SUMPRODUCT(N OVER Time, Product)')")" \
+	"the change would break or reveal a part of the model you may not read" "a category's name that is a hidden measure's too"
+U=kit q "SELECT improv.define('odd','X = SUM(N OVER Time)')" >/dev/null
+U=alice q "SELECT improv.drop_model('odd')" >/dev/null
 echo "ok: hidden is missing"
 
 # ---- 5. edits and defines -----------------------------------------------------

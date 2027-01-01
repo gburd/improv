@@ -819,6 +819,12 @@ improv-server on a network.
   go to the server log only, as far as `log_min_messages` lets them. A role
   that writes the bound table by SQL no longer gets those its model's
   recompute raises.
+- **pg_improv: a role that may not redefine a LAMBDA's callers cannot change
+  the LAMBDA under another spelling.** With `replace => true`, `'Levy' =
+  LAMBDA(…)` and `Levy[Time] = LAMBDA(…)` redefined Levy without the check
+  that `Levy = LAMBDA(…)` gets. A hidden measure with the name of a category
+  could also be read through a formula where either name fits; such a
+  definition is now refused.
 - **Passwords stay out of messages and logs.** `improv init` and the TUI's
   "cannot open model" printed the whole database URL, password included.
   improv-server wrote it to its log when a store's policies could not be read

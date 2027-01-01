@@ -2193,6 +2193,9 @@ fn write_cells(
     Ok(unbound.into_iter().collect())
 }
 
+/// The refusal of a change whose own error would name something hidden.
+const REVEALS: &str = "the change would break or reveal a part of the model you may not read";
+
 /// A change run as the owner for the current role: the model, its owner,
 /// and the names the role may not read (`None`: it acts as the owner, and is
 /// told everything).
@@ -2222,7 +2225,7 @@ impl Gate {
     fn scrub(hidden: &[String], e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
         let msg = e.to_string();
         match hidden.iter().any(|h| names(&msg, h)) {
-            true => "the change would break or reveal a part of the model you may not read".into(),
+            true => REVEALS.into(),
             false => e,
         }
     }
@@ -2310,10 +2313,20 @@ pub(crate) fn define_gate(model: &str, definition: &str, replace: bool) -> Res<O
         }
     };
     let visible = r.visible(|m| r.session.formula_may_read(m));
-    parse(&visible).map_err(|e| format!("definition: {e}"))?;
+    let parsed = parse(&visible).map_err(|e| format!("definition: {e}"))?;
+    // It is stored as text, and read again with every name of the model: one
+    // the role may not use can be a category's too, and would win there.
+    if parse(&r.model).ok().as_ref() != Some(&parsed) {
+        return Err(REVEALS.into());
+    }
     // Redefining a LAMBDA changes every measure that calls it: each must
-    // be one the role may redefine, with the formula it has.
-    if let Some((id, _)) = r.model.lambda_by_name(target).filter(|_| replace) {
+    // be one the role may redefine, with the formula it has. Its name is the
+    // parser's: `'Levy' = ...` and `Levy[Time] = ...` are Levy too.
+    let old = match &parsed {
+        parser::Definition::Lambda(l) => r.model.lambda_by_name(&l.name.0),
+        _ => None,
+    };
+    if let Some((id, _)) = old.filter(|_| replace) {
         let (_, users) = r.model.lambda_users(id);
         if users.iter().any(|m| {
             !r.session.formula_writable(*m)
