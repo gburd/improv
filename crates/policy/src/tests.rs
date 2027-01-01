@@ -11,7 +11,7 @@ use improv_core_model::{
 use proptest::prelude::*;
 
 use crate::templates::{render, Who};
-use crate::{Action, Channel, Policies, Principal, Resource, Reveals, Session, SCHEMA};
+use crate::{Action, Channel, Policies, Principal, Readable, Resource, Reveals, Session, SCHEMA};
 
 const TIME: CategoryId = CategoryId(1);
 const PRODUCT: CategoryId = CategoryId(2);
@@ -460,6 +460,74 @@ fn hide_measures_hides_formulas_and_lint_reports_it() {
     );
 }
 
+/// A formula may read a measure its author may read a cell of, and no other:
+/// it is computed from all its cells. Lint says what a user who may define
+/// measures can read so.
+#[test]
+fn a_formula_reads_only_measures_with_a_readable_cell() {
+    let base = r#"permit (principal == Improv::User::"ann", action in [Improv::Action::"Read",
+        Improv::Action::"Build"], resource);"#;
+    let forbid = |action: &str, resource: &str| {
+        format!(
+            r#"{base} forbid (principal == Improv::User::"ann", action == Improv::Action::"{action}", resource in Improv::{resource});"#
+        )
+    };
+    let hidden = session(&forbid("ReadCell", r#"Measure::"100""#), "", "ann", &[]);
+    assert!(hidden.measure_visible(PRICE) && hidden.formula_visible(REVENUE));
+    assert_eq!(hidden.readable(PRICE), Readable::None);
+    assert!(!hidden.formula_may_read(PRICE) && hidden.formula_may_read(REVENUE));
+    assert!(!hidden.formula_writable(REVENUE), "it reads Price");
+    assert_eq!(hidden.lint(), vec![(REVENUE, Reveals::Measure(PRICE))]);
+    // Some of its cells hidden, one by one or with their item.
+    for text in [
+        forbid("ReadCell", r#"Item::"21""#),
+        forbid("ReadItem", r#"Item::"21""#),
+    ] {
+        let s = session(&text, "", "ann", &[]);
+        assert_eq!(s.readable(PRICE), Readable::Some);
+        assert!(s.formula_may_read(PRICE) && s.formula_writable(REVENUE));
+        let cells: Vec<MeasureId> = (s.lint().into_iter())
+            .filter(|(_, r)| *r == Reveals::Cells)
+            .map(|(m, _)| m)
+            .collect();
+        assert_eq!(
+            cells,
+            [PRICE, QUANTITY, REVENUE],
+            "Total has no hidden cell"
+        );
+        // Who may define nothing reads no more than the cells shown.
+        let text = text.replace(r#"Improv::Action::"Build""#, r#"Improv::Action::"Write""#);
+        let lint = session(&text, "", "ann", &[]).lint();
+        assert!(!lint.iter().any(|(_, r)| *r == Reveals::Cells), "{lint:?}");
+    }
+    // The right to redefine one formula is enough to read them.
+    let one = format!(
+        "{}\npermit (principal, action == Improv::Action::\"DefineMeasure\", resource == Improv::Measure::\"102\");",
+        forbid("ReadCell", r#"Item::"21""#).replace(r#"Improv::Action::"Build""#, r#"Improv::Action::"Write""#)
+    );
+    let lint = session(&one, "", "ann", &[]).lint();
+    assert!(lint.contains(&(PRICE, Reveals::Cells)), "{lint:?}");
+    // A category without items hides nothing yet, and what will be hidden
+    // is so before the first item comes.
+    let mut empty = model();
+    empty.items.clear();
+    let of = |text: &str| {
+        let p = Arc::new(Policies::parse(text, "").unwrap());
+        Session::new(Some(p), &empty, &Principal::user("ann"), Channel::Local)
+    };
+    for m in [PRICE, QUANTITY, REVENUE, BY_PRODUCT] {
+        assert_eq!(of(base).readable(m), Readable::All, "{m:?}");
+    }
+    for (action, resource) in [
+        ("ReadCell", r#"Measure::"100""#),
+        ("ReadCell", r#"Category::"2""#),
+        ("ReadItem", r#"Category::"2""#),
+    ] {
+        let s = of(&forbid(action, resource));
+        assert_eq!(s.readable(PRICE), Readable::None, "{action} {resource}");
+    }
+}
+
 #[test]
 fn templates_render_and_refuse() {
     let who = Who::Group("a \"q\"\\ \n\t\r\0\u{7}".into());
@@ -695,6 +763,37 @@ proptest! {
         qs.rotate_left(order.index(n));
         for (a, r) in &qs {
             prop_assert_eq!(s.allowed(*a, r), uncached(&p, &m, &who, *a, r), "{} on {:?}", a, r);
+        }
+    }
+
+    /// How much of a measure is readable, asked of one cell of each kind, is
+    /// what all its cells say.
+    #[test]
+    fn readable_is_what_every_cell_says(
+        m in arb_model(),
+        policies in prop::collection::vec(arb_policy(), 1..6),
+        u in 0..3u8, role: bool, open: bool,
+    ) {
+        let mut text = policies.join("\n");
+        if open {
+            text += r#" permit (principal, action in Improv::Action::"Read", resource);"#;
+        }
+        let p = Arc::new(Policies::parse(&text, "").unwrap());
+        let s = Session::new(Some(p), &m, &principal(u, role), Channel::Local);
+        let mut cells: BTreeMap<MeasureId, Vec<bool>> = BTreeMap::new();
+        for (a, r) in questions(&m) {
+            if let (Action::ReadCell, Resource::Cell(id, at)) = (a, &r) {
+                cells.entry(*id).or_default().push(s.cell_visible(*id, at));
+            }
+        }
+        for (id, shown) in cells {
+            let want = match (shown.contains(&true), shown.contains(&false)) {
+                (true, true) => Readable::Some,
+                (true, false) => Readable::All,
+                _ => Readable::None,
+            };
+            prop_assert_eq!(s.readable(id), want, "{:?}", id);
+            prop_assert_eq!(s.formula_may_read(id), shown.contains(&true), "{:?}", id);
         }
     }
 

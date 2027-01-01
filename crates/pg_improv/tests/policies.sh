@@ -13,7 +13,8 @@
 #      (improv.measure and the like show it nothing); totals stay
 #   4. hidden is missing: a hidden measure's and item's errors are
 #      byte-for-byte those of ones that do not exist; a hidden measure
-#      cannot be read through a new definition
+#      cannot be read through a new definition, nor one whose cells are
+#      all hidden
 #   5. edits and defines: allowed ones work (as the owner, recomputed) and
 #      are audited; denied ones are refused, write nothing, and are logged
 #   6. the owner is never locked out: a forbid-all document leaves the
@@ -188,6 +189,24 @@ eq "$(U=ann e "$(EDIT Quantity Falcon)" | sed 's/Falcon/X/')" "$(U=ann e "$(EDIT
 eq "$(U=ann e "SELECT improv.drop_measure('m','Secret')")" "$(U=ed e "SELECT improv.drop_measure('m','Price')" | sed 's/Price/Secret/')" \
 	"dropping a hidden measure answers as dropping a missing one"
 lacks "$(U=ann q "SELECT string_agg(name, ',') FROM improv.items('m')")" Falcon "ann's items"
+# kit sees that Price is there and may read none of its cells: no definition
+# of hers reads it, in words that do not say it exists.
+q "CREATE ROLE kit LOGIN; GRANT improv_reader TO kit"
+U=alice q "SELECT improv.define('m','L = LAMBDA(x, x)'); SELECT improv.define('m','Fee = L(Price)')" >/dev/null
+U=alice q "SELECT improv.set_policies('m', \$\$$POL
+@id(\"kit\") permit (principal == Improv::User::\"kit\", action, resource) unless { action == Improv::Action::\"Admin\" };
+@id(\"kit-no-cells\") forbid (principal == Improv::User::\"kit\", action == Improv::Action::\"ReadCell\", resource in Improv::Measure::\"$PRICE\");\$\$)" >/dev/null
+eq "$(U=kit q "SELECT count(*) || ':' || (SELECT count(*) FROM improv.cells('m','Price')) FROM improv.measures('m') WHERE name = 'Price'")" "1:0" "kit sees Price, without a cell"
+for who in ed kit; do
+	for d in "A = % * 2" "A = L(%)" "A = LAMBDA(x, x * %)" "Double = %"; do
+		eq "$(U=$who e "SELECT improv.define('m','${d/\%/Price}', replace => true)" | sed 's/Price/X/')" \
+			"$(U=$who e "SELECT improv.define('m','${d/\%/Nope}', replace => true)" | sed 's/Nope/X/')" "$who: $d"
+	done
+done
+has "$(U=kit e "SELECT improv.define('m','L = LAMBDA(x, x * 2)', replace => true)")" "may not define L" \
+	"kit may not change what a formula over Price computes"
+U=alice q "SELECT improv.drop_measure('m','Fee'); SELECT improv.drop_measure('m','L')" >/dev/null
+U=alice q "SELECT improv.set_policies('m', \$\$$POL\$\$)" >/dev/null
 echo "ok: hidden is missing"
 
 # ---- 5. edits and defines -----------------------------------------------------

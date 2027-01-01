@@ -47,6 +47,9 @@ pub trait Access: Send + Sync {
     /// Whether a policy names `what` by its id, in the model or not. Items
     /// of one category that none names must decide every cell alike.
     fn names(&self, what: &Resource) -> bool;
+    /// Whether a formula by this principal may read measure `m`: some cell of
+    /// it is readable.
+    fn formula_may_read(&self, m: MeasureId) -> bool;
 }
 
 /// No policy: everyone may do everything (Improv 0.12's behavior, and a
@@ -69,6 +72,9 @@ impl Access for Open {
     }
     fn names(&self, _: &Resource) -> bool {
         false
+    }
+    fn formula_may_read(&self, _: MeasureId) -> bool {
+        true
     }
 }
 
@@ -119,23 +125,35 @@ impl Gate<'_> {
                     .allowed(Action::EditCell, &Resource::Cell(m, at.clone())))
     }
 
+    /// The measures `m`'s formula reads.
+    fn reads(&self, m: MeasureId) -> Vec<MeasureId> {
+        match self.model.measures.get(&m).map(|x| &x.kind) {
+            Some(MeasureKind::Derived(f)) => f.referenced_measures(),
+            _ => Vec::new(),
+        }
+    }
+
     /// A formula may be shown: its measure and every measure it reads are
     /// readable.
     pub fn sees_formula(&self, m: MeasureId) -> bool {
-        let Some(x) = self.model.measures.get(&m) else {
-            return false;
-        };
-        let reads = match &x.kind {
-            MeasureKind::Derived(f) => f.referenced_measures(),
-            MeasureKind::Input => Vec::new(),
-        };
-        self.sees_measure(m) && reads.iter().all(|r| self.sees_measure(*r))
+        self.sees_measure(m) && self.reads(m).iter().all(|r| self.sees_measure(*r))
     }
 
-    /// The model as this principal may name it: every category and LAMBDA,
-    /// and the items and measures it may read, without cells. Formula text
-    /// is parsed against this, so a hidden name is unknown, exactly as one
-    /// the model lacks.
+    /// A formula this principal writes may read `m`. A measure it may name
+    /// and read no cell of is not one: the formula would show them all.
+    pub fn formula_may_read(&self, m: MeasureId) -> bool {
+        self.model.measures.contains_key(&m) && (self.open() || self.access.formula_may_read(m))
+    }
+
+    /// This principal could write `m`'s formula as it stands.
+    pub fn writes_formula(&self, m: MeasureId) -> bool {
+        self.sees_formula(m) && self.reads(m).iter().all(|r| self.formula_may_read(*r))
+    }
+
+    /// The model as this principal's formulas may name it: every category and
+    /// LAMBDA, the items it may read and the measures its formulas may, without
+    /// cells. Formula text is parsed against this, so any other name is
+    /// unknown, exactly as one the model lacks.
     pub fn visible(&self) -> Cow<'_, Model> {
         if self.open() {
             return Cow::Borrowed(self.model);
@@ -148,7 +166,7 @@ impl Gate<'_> {
         let items = self.model.items.iter().filter(|(i, _)| self.sees_item(**i));
         v.items = items.map(|(i, x)| (*i, x.clone())).collect();
         let measures = self.model.measures.values();
-        for x in measures.filter(|x| self.sees_measure(x.id)) {
+        for x in measures.filter(|x| self.formula_may_read(x.id)) {
             v.add_measure(x.clone());
         }
         v.lambdas.clone_from(&self.model.lambdas);
@@ -247,6 +265,10 @@ impl Access for DenyAccess {
             (Resource::Cell(_, at), Resource::Item(i)) => at.dims.values().any(|x| x == i),
             _ => r == what,
         })
+    }
+    /// Its cells are denied one by one, never all of a measure's.
+    fn formula_may_read(&self, m: MeasureId) -> bool {
+        self.allowed(Action::ReadMeasure, &Resource::Measure(m))
     }
 }
 

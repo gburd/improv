@@ -1987,6 +1987,17 @@ fn policy_commands() {
         &ok(&["policy", "lint", d, "--user", "ann"]),
         "no policies: nothing is hidden",
     );
+    // Ann may define measures, so a formula shows her each hidden cell.
+    let build = file(&dir, "build.cedar");
+    let text = r#"permit (principal == Improv::User::"ann", action, resource);
+forbid (principal, action == Improv::Action::"ReadItem", resource == Improv::Item::"21");"#;
+    std::fs::write(&build, text).unwrap();
+    ok(&["policy", "set", d, &build]);
+    stdout_has(
+        &ok(&["policy", "lint", d, "--user", "ann"]),
+        "measure Price (100) has cells hidden from ann, who may define measures",
+    );
+    ok(&["policy", "clear", d]);
     stdout_has(&ok(&["policy", "show", d]), "no policies");
 }
 

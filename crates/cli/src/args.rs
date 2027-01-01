@@ -537,7 +537,9 @@ pub enum PolicyCmd {
     ///
     /// Each readable derived measure that reads a measure the user cannot
     /// read, or totals over items the user cannot see: the total and the
-    /// visible items give the hidden items' sum.
+    /// visible items give the hidden items' sum. For a user who may define
+    /// measures, also each measure with hidden cells: a formula that reads
+    /// it can show them.
     Lint {
         #[arg(allow_hyphen_values = true, value_name = "db", help = DB)]
         db: String,

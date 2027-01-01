@@ -95,7 +95,7 @@ stored policies.
 | `ReadItem` | an item | Its name as a row or column, and its place in its category. |
 | `ReadCell` | a cell | Its value. |
 | `EditCell` | a cell | Setting or clearing an input cell. |
-| `DefineMeasure` | the model, or a measure | Adding, redefining, formatting or dropping measures. A definition can read only measures its author may read, and redefining a LAMBDA needs the right to redefine every measure that calls it. |
+| `DefineMeasure` | the model, or a measure | Adding, redefining, formatting or dropping measures. A definition can read only measures of which its author may read at least one cell (see [Formulas and hidden cells](#formulas-and-hidden-cells)), and redefining a LAMBDA needs the right to redefine every measure that calls it. |
 | `EditStructure` | the model, a category or an item | Adding, renaming, reordering and removing categories and items. |
 | `ManageViews` | the model, or a view | Saving, changing and dropping views. |
 | `Admin` | the model | Setting its policies and groups. |
@@ -198,6 +198,39 @@ $ improv policy lint sales.db --user ann
 measure Total (103) totals over category Product (2), including Falcon, hidden from ann: the total less the visible items is their sum
 ```
 
+## Formulas and hidden cells
+
+A formula is computed from every cell of the measures it reads, whoever
+wrote it. So **a user who may define measures can read, through a formula,
+the cells that a policy hides one by one**. With `ReadCell` forbidden on
+Price's cells for Falcon, `Copy = Price` shows Falcon's price, since Copy is
+another measure. Hiding Falcon in every measure does not help: Copy then
+shows nothing for it, but `SUM(Price OVER Product)` or `PREV(Price,
+Product)` still gives its value away.
+
+To keep cells from a user who may define measures, do one of these:
+
+- Forbid `ReadMeasure` on the measure, which hides all of it.
+- Do not permit `DefineMeasure`, on the model or on any derived measure. Of
+  the templates, only `admin` permits it.
+
+A definition cannot name a measure of which its author may read no cell at
+all, for example one with `ReadCell` forbidden on the whole measure. It is
+refused as an unknown measure, as if `ReadMeasure` were forbidden, though
+lists still show the name. Nor may that author redefine a LAMBDA that a
+formula over such a measure calls. Measures that others defined over it stay
+visible, and lint lists them.
+
+For a user who may define measures, `improv policy lint` also lists each
+measure with hidden cells. With `permit (principal == Improv::User::"ben",
+action, resource);` and a forbid of `ReadItem` on Falcon:
+
+```text
+$ improv policy lint sales.db --user ben
+measure Price (100) has cells hidden from ben, who may define measures: a formula that reads it can show them
+measure Quantity (101) has cells hidden from ben, who may define measures: a formula that reads it can show them
+```
+
 ## In Postgres
 
 A Postgres model's policies live in pg_improv's `improv.policy` table.
@@ -232,10 +265,10 @@ Everyone else reads the model through what the policies allow:
 It changes the model where `EditCell` and `DefineMeasure` allow:
 `improv.set_cells` edits input cells, and `improv.define` and
 `improv.drop_measure` define, redefine and drop measures, all run as the
-owner. A definition cannot read a measure the role may not. When a table
-refuses the change (a constraint, a trigger, a dependent view), the role
-learns the kind of failure and its SQLSTATE, and nothing of the row: the
-server log has the details. What the owner's triggers and
+owner. A definition cannot read a measure of which the role may read no
+cell. When a table refuses the change (a constraint, a trigger, a dependent
+view), the role learns the kind of failure and its SQLSTATE, and nothing of
+the row: the server log has the details. What the owner's triggers and
 functions raise meanwhile (`RAISE NOTICE`, `WARNING`, `INFO`) can quote a row
 too, so it goes to the server log alone, as far as `log_min_messages` lets
 it; the default leaves NOTICE and INFO out. The owner still sees all of it.

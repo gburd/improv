@@ -1,7 +1,7 @@
 //! Decisions: one Cedar question ([`Policies::authorize`]), and a
 //! [`Session`], one principal's cached view of one model.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -59,6 +59,9 @@ fn entity(
     // Only string and entity attributes, which cannot fail to evaluate.
     Entity::new(uid, attrs, parents.into_iter().collect()).expect("plain attributes")
 }
+
+/// A resource's uid, and the entities a request about it needs.
+type Slice = (EntityUid, Vec<Entity>);
 
 /// What a session needs of the model's structure: copied once, so a
 /// session outlives the `Model` it was built from.
@@ -122,20 +125,30 @@ impl Structure {
         ))
     }
 
-    /// An item's entity and its category's.
-    fn item_entities(&self, i: ItemId) -> Result<[Entity; 2], String> {
-        let c = *self
-            .items
-            .get(&i)
-            .ok_or_else(|| format!("no item {}", i.0))?;
+    /// The entity of category `c`'s item `id` (as policies name it), and the
+    /// category's.
+    fn item_entities(&self, id: &str, c: CategoryId) -> Result<[Entity; 2], String> {
         Ok([
-            entity(
-                uid("Item", &i.0.to_string()),
-                [uid("Category", &c.0.to_string())],
-                vec![],
-            ),
+            entity(uid("Item", id), [uid("Category", &c.0.to_string())], vec![]),
             self.category_entity(c)?,
         ])
+    }
+
+    /// The uid of a cell of `m` and the entities a request about it needs,
+    /// from its items: each one's id and its category, in `m`'s order.
+    fn cell_slice(&self, m: MeasureId, items: &[(&str, CategoryId)]) -> Result<Slice, String> {
+        let measure = self.measure_entity(m)?;
+        let ids: Vec<&str> = items.iter().map(|(i, _)| *i).collect();
+        let cell_uid = uid("Cell", &format!("{}:{}", m.0, ids.join(",")));
+        let mut parents = vec![measure.uid()];
+        let mut es = vec![measure, entity(model_uid(), [], vec![])];
+        for (i, c) in items {
+            let [item, cat] = self.item_entities(i, *c)?;
+            parents.push(item.uid());
+            es.extend([item, cat]);
+        }
+        es.push(entity(cell_uid.clone(), parents, vec![]));
+        Ok((cell_uid, es))
     }
 
     /// The coordinate's items, in the measure's category order, after
@@ -160,7 +173,7 @@ impl Structure {
 
     /// The resource's uid and the entities a request about it needs: it,
     /// its ancestors, and what its attributes point at.
-    fn slice(&self, r: &Resource) -> Result<(EntityUid, Vec<Entity>), String> {
+    fn slice(&self, r: &Resource) -> Result<Slice, String> {
         let model = entity(model_uid(), [], vec![]);
         Ok(match r {
             Resource::Model => (model_uid(), vec![model]),
@@ -169,7 +182,8 @@ impl Structure {
                 (e.uid(), vec![e, model])
             }
             Resource::Item(i) => {
-                let [item, cat] = self.item_entities(*i)?;
+                let c = (self.items.get(i)).ok_or_else(|| format!("no item {}", i.0))?;
+                let [item, cat] = self.item_entities(&i.0.to_string(), *c)?;
                 (item.uid(), vec![item, cat, model])
             }
             Resource::Measure(m) => {
@@ -194,19 +208,10 @@ impl Structure {
             }
             Resource::Cell(m, at) => {
                 let items = self.cell_items(*m, at)?;
-                let measure = self.measure_entity(*m)?;
-                let id: Vec<String> = items.iter().map(|i| i.0.to_string()).collect();
-                let cell_uid = uid("Cell", &format!("{}:{}", m.0, id.join(",")));
-                let mut parents = vec![measure.uid()];
-                let mut es = vec![measure, model];
-                for i in items {
-                    let [item, cat] = self.item_entities(i)?;
-                    parents.push(item.uid());
-                    es.extend([item, cat]);
-                }
-                let cell = entity(cell_uid.clone(), parents, vec![]);
-                es.push(cell);
-                (cell_uid, es)
+                let ids: Vec<String> = items.iter().map(|i| i.0.to_string()).collect();
+                let of = items.iter().map(|i| self.items[i]);
+                let items: Vec<_> = ids.iter().map(String::as_str).zip(of).collect();
+                self.cell_slice(*m, &items)?
             }
         })
     }
@@ -283,14 +288,12 @@ fn base_entities(principal: &Entity) -> Entities {
 fn ask(
     set: &PolicySet,
     base: &Entities,
-    structure: &Structure,
+    (resource, slice): Slice,
     principal: &Entity,
     channel: Channel,
     action: Action,
-    resource: &Resource,
 ) -> Result<Decision, String> {
     static AUTHORIZER: OnceLock<Authorizer> = OnceLock::new();
-    let (resource, slice) = structure.slice(resource)?;
     let context = Context::from_pairs([(
         "channel".to_string(),
         RestrictedExpression::new_string(channel.name().into()),
@@ -344,15 +347,8 @@ impl Policies {
     ) -> Result<Decision, String> {
         let me = principal_entity(principal, &self.groups().of(&principal.user));
         let base = base_entities(&me);
-        ask(
-            &self.set,
-            &base,
-            &Structure::of(model),
-            &me,
-            channel,
-            action,
-            resource,
-        )
+        let slice = Structure::of(model).slice(resource)?;
+        ask(&self.set, &base, slice, &me, channel, action)
     }
 }
 
@@ -370,14 +366,46 @@ enum Class {
     Cell(MeasureId, Vec<ItemId>),
 }
 
-/// What a finding of [`Session::lint`] says a readable derived measure
-/// reveals.
+/// How much of a measure a principal may read: [`Session::readable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readable {
+    /// No cell.
+    None,
+    /// At least one cell, and not all of them, as far as the first 1,024
+    /// kinds of cell tell.
+    Some,
+    /// Every cell.
+    All,
+    /// None of the first 1,024 kinds of cell, and there are more.
+    Unknown,
+}
+
+/// The most kinds of cell [`Session::readable`] asks Cedar about.
+// shortcut: about 0.1 s for a measure with that many, all hidden (80 items
+// named, release build), once per session; decide from the policies' scopes
+// if models with hundreds of such measures turn up.
+const MAX_KINDS: usize = 1024;
+
+/// One category's items, for [`Session::readable`].
+#[derive(Default)]
+struct Kinds {
+    /// The id of one readable item of each kind: each item that a policy
+    /// about ReadCell names is a kind, and all others are one (`None`).
+    readable: BTreeMap<Option<ItemId>, String>,
+    /// Whether the category has an item the principal may not read.
+    hidden: bool,
+}
+
+/// What a finding of [`Session::lint`] says a readable measure reveals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reveals {
     /// It reads this hidden measure (directly, or through hidden measures).
     Measure(MeasureId),
     /// It aggregates over this category, which has these hidden items.
     Items(CategoryId, Vec<ItemId>),
+    /// Some of its own cells are hidden, and the principal may define
+    /// measures: a formula that reads it is computed from those cells too.
+    Cells,
 }
 
 /// One principal's view of one model under one policy version: decisions
@@ -395,6 +423,9 @@ pub struct Session {
     structure: Structure,
     named_items: HashSet<ItemId>,
     cache: Mutex<HashMap<(Action, Class), bool>>,
+    /// [`Session::look`]'s answers.
+    readable: Mutex<HashMap<(MeasureId, bool), Readable>>,
+    kinds: OnceLock<HashMap<CategoryId, Kinds>>,
 }
 
 impl Session {
@@ -424,6 +455,8 @@ impl Session {
             structure: Structure::of(model),
             named_items,
             cache: Mutex::new(HashMap::new()),
+            readable: Mutex::new(HashMap::new()),
+            kinds: OnceLock::new(),
         }
     }
 
@@ -487,22 +520,33 @@ impl Session {
     /// Ask Cedar, uncached, of the policies that can apply to this
     /// principal and `action`.
     fn ask(&self, policies: &Policies, action: Action, r: &Resource) -> Result<Decision, String> {
-        let set = {
-            let mut sets = self.sets.lock().unwrap_or_else(PoisonError::into_inner);
-            let set = sets
-                .entry(action)
-                .or_insert_with(|| Arc::new(applicable(policies, &self.principal, action)));
-            set.clone()
-        };
+        self.ask_slice(policies, action, self.structure.slice(r)?)
+    }
+
+    fn ask_slice(
+        &self,
+        policies: &Policies,
+        action: Action,
+        slice: Slice,
+    ) -> Result<Decision, String> {
+        let set = self.applicable(policies, action);
         ask(
             &set,
             &self.base,
-            &self.structure,
+            slice,
             &self.principal,
             self.channel,
             action,
-            r,
         )
+    }
+
+    /// The policies that can apply to this principal and `action`.
+    fn applicable(&self, policies: &Policies, action: Action) -> Arc<PolicySet> {
+        let mut sets = self.sets.lock().unwrap_or_else(PoisonError::into_inner);
+        let set = sets
+            .entry(action)
+            .or_insert_with(|| Arc::new(applicable(policies, &self.principal, action)));
+        set.clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(Action, Class), bool>> {
@@ -643,6 +687,134 @@ impl Session {
                 .is_some_and(|(_, _, reads)| reads.iter().all(|r| self.measure_visible(*r)))
     }
 
+    /// How much of measure `m` the principal may read, decided from one cell
+    /// of each kind: cells whose items differ only in ones that no policy
+    /// about ReadCell names are decided alike. A category without items
+    /// counts as if it had one, so that the answer does not change when its
+    /// first item comes. `None` for a measure the model lacks.
+    pub fn readable(&self, m: MeasureId) -> Readable {
+        self.look(m, false)
+    }
+
+    /// A formula the principal writes may read `m`: they may read at least
+    /// one of its cells. A formula is computed from every cell of what it
+    /// reads, so one that reads a measure with no readable cell would show
+    /// them what the policies hide. False too for [`Readable::Unknown`].
+    pub fn formula_may_read(&self, m: MeasureId) -> bool {
+        matches!(self.look(m, true), Readable::Some | Readable::All)
+    }
+
+    /// [`Session::readable`], kept; with `any`, `Some` as soon as one readable
+    /// cell is found, which most often is the first one asked about.
+    fn look(&self, m: MeasureId, any: bool) -> Readable {
+        let Some(policies) = &self.policies else {
+            return match self.structure.measures.contains_key(&m) {
+                true => Readable::All,
+                false => Readable::None,
+            };
+        };
+        let kept = || self.readable.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(r) = kept().get(&(m, any)) {
+            return *r;
+        }
+        let r = match self.measure_visible(m) {
+            true => self.look_at_kinds(policies, m, any),
+            false => Readable::None,
+        };
+        kept().insert((m, any), r);
+        r
+    }
+
+    fn look_at_kinds(&self, policies: &Policies, m: MeasureId, any: bool) -> Readable {
+        let cats = &self.structure.measures[&m].1;
+        let kinds = self.kinds.get_or_init(|| self.kinds(policies));
+        let (mut lists, mut hidden) = (Vec::with_capacity(cats.len()), false);
+        for c in cats {
+            let Some(k) = kinds.get(c) else {
+                return Readable::None; // the model lacks the category: no cells
+            };
+            lists.push(k.readable.values().collect::<Vec<_>>());
+            hidden |= k.hidden;
+        }
+        let total = lists.iter().fold(1usize, |n, l| n.saturating_mul(l.len()));
+        let mut shown = false;
+        for n in 0..total.min(MAX_KINDS) {
+            // The n-th combination: n's digits, one per category.
+            let mut rest = n;
+            let items: Vec<(&str, CategoryId)> = (lists.iter().zip(cats))
+                .map(|(l, c)| {
+                    let i = rest % l.len();
+                    rest /= l.len();
+                    (l[i].as_str(), *c)
+                })
+                .collect();
+            let d = (self.structure.cell_slice(m, &items))
+                .and_then(|s| self.ask_slice(policies, Action::ReadCell, s));
+            match d.is_ok_and(|d| d.allow) {
+                true => shown = true,
+                false => hidden = true,
+            }
+            if shown && (any || hidden || total > MAX_KINDS) {
+                return Readable::Some;
+            }
+        }
+        match shown {
+            true => Readable::All,
+            false if total > MAX_KINDS => Readable::Unknown,
+            false => Readable::None,
+        }
+    }
+
+    /// Each category's [`Kinds`].
+    fn kinds(&self, policies: &Policies) -> HashMap<CategoryId, Kinds> {
+        let named: HashSet<String> = (self.applicable(policies, Action::ReadCell).policies())
+            .flat_map(|p| p.entity_literals())
+            .filter(|u| u.type_name().to_string() == "Improv::Item")
+            .map(|u| u.id().unescaped().to_string())
+            .collect();
+        let mut of: HashMap<CategoryId, Kinds> = HashMap::new();
+        let mut asked = HashSet::new();
+        for (i, c) in &self.structure.items {
+            // An item no policy names at all is as readable as its like.
+            if !self.item_named(*i) && !asked.insert(*c) {
+                continue;
+            }
+            let (k, id) = (of.entry(*c).or_default(), i.0.to_string());
+            match self.item_visible(*i) {
+                true => {
+                    let kind = named.contains(&id).then_some(*i);
+                    k.readable.entry(kind).or_insert(id);
+                }
+                false => k.hidden = true,
+            }
+        }
+        for c in &self.structure.categories {
+            of.entry(*c).or_insert_with(|| {
+                // An item's id is a number, so no policy is about this one.
+                let id = format!("none of {}", c.0);
+                let slice = self.structure.item_entities(&id, *c).map(|[item, cat]| {
+                    let model = entity(model_uid(), [], vec![]);
+                    (item.uid(), vec![item, cat, model])
+                });
+                let d = slice.and_then(|s| self.ask_slice(policies, Action::ReadItem, s));
+                let readable = d.is_ok_and(|d| d.allow);
+                Kinds {
+                    readable: readable.then_some((None, id)).into_iter().collect(),
+                    hidden: !readable,
+                }
+            });
+        }
+        of
+    }
+
+    /// The principal could write `m`'s formula as it stands: it is visible
+    /// and may read all it reads. Needed to change a LAMBDA that `m` calls,
+    /// which changes what `m` shows of them.
+    pub fn formula_writable(&self, m: MeasureId) -> bool {
+        self.formula_visible(m)
+            && (self.structure.measures[&m].2.iter()).all(|r| self.formula_may_read(*r))
+    }
+
     /// Every question [`Session::allowed`] asks, uncached, with the
     /// policies that decided each, stopping at the first denial. For a
     /// model without policies, one allowing step that names no policy.
@@ -690,19 +862,33 @@ impl Session {
         Ok(out)
     }
 
-    /// What the readable derived measures reveal of what is hidden: each
+    /// What the readable measures reveal of what is hidden. A derived one
     /// reads a hidden measure (directly, or through hidden measures it
     /// reads), or aggregates over a category with hidden items (it lacks a
     /// category an input it reads has). A total over hidden items is
     /// computed over all of them, so the visible items and the total give
-    /// the hidden ones' sum. Sorted by measure.
+    /// the hidden ones' sum. Any measure with hidden cells reveals them to a
+    /// principal who may define a formula that reads it. A measure none of
+    /// whose cells is readable is a hidden one here. Sorted by measure.
     pub fn lint(&self) -> Vec<(MeasureId, Reveals)> {
         let mut out = Vec::new();
         let mut ids: Vec<MeasureId> = self.structure.measures.keys().copied().collect();
         ids.sort_unstable();
+        let defines = self.allowed(Action::DefineMeasure, &Resource::Model)
+            || ids.iter().any(|m| {
+                !self.input(*m)
+                    && self.formula_visible(*m)
+                    && self.allowed(Action::DefineMeasure, &Resource::Measure(*m))
+            });
         for m in ids {
             let (input, cats, _) = &self.structure.measures[&m];
-            if *input || !self.measure_visible(m) {
+            if self.readable(m) == Readable::None {
+                continue;
+            }
+            if defines && self.readable(m) == Readable::Some {
+                out.push((m, Reveals::Cells));
+            }
+            if *input {
                 continue;
             }
             let (hidden, inputs) = self.reaches(m);
@@ -745,7 +931,7 @@ impl Session {
                 inputs.insert(at);
             }
             for r in reads {
-                let visible = self.measure_visible(*r);
+                let visible = self.formula_may_read(*r);
                 if report && !visible {
                     hidden.insert(*r);
                 }

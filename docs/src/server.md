@@ -168,9 +168,13 @@ allow.
 - **A formula names only what its author may see.** A formula, a LAMBDA or
   a redefinition that names a hidden measure is refused as one naming a
   measure that does not exist, so `Copy = Salary` cannot show a hidden
-  Salary. No refusal or hint names a hidden measure: one that breaks
-  something hidden (a cycle through it, a delete it stands in the way of)
-  says only that.
+  Salary. So is one that names a measure of which the author may read no
+  cell. Where a policy hides only some of a measure's cells, a formula
+  still reads them all: see
+  [Formulas and hidden cells](./policies.md#formulas-and-hidden-cells).
+  No refusal or hint names a hidden measure: one that breaks something
+  hidden (a cycle through it, a delete it stands in the way of) says only
+  that.
 - **A shared view keeps its hidden parts.** A view is shown without the
   matrices, page items and filter items the caller may not see. Renaming
   it, or saving the matrices shown, leaves those as they were.

@@ -37,7 +37,7 @@ use std::sync::Arc;
 use improv_core_model::{parser, CategoryId, Coordinate, ItemId, MeasureId, Model};
 use improv_engine::CellValue;
 use improv_pg_model as pm;
-use improv_policy::{Action, Channel, Policies, Principal, Resource, Session};
+use improv_policy::{Action, Channel, Policies, Principal, Readable, Resource, Session};
 use pgrx::prelude::*;
 use pgrx::{JsonB, PgLogLevel, PgMemoryContexts, PgSqlErrorCode, PgTriggerOperation};
 
@@ -348,9 +348,6 @@ struct Restricted {
     /// Per measure, what a row check of its result table looks up, built
     /// at its first row (see [`Rows`]).
     rows: RefCell<HashMap<MeasureId, Rc<Rows>>>,
-    /// Per measure, whether every row naming the model's items is shown
-    /// ([`Rows::all_shown`]).
-    all: RefCell<HashMap<MeasureId, bool>>,
     /// (newest item id, item generation) of the catalog this session was
     /// built from, when the build saw exactly that generation's items.
     items: Option<(i64, i64)>,
@@ -408,15 +405,12 @@ struct Rows {
     strides: Vec<u64>,
     /// Per combination below [`DENSE`]: 0 not asked yet, 1 hidden, 2 shown.
     decided: Vec<Cell<u8>>,
-    /// No row can be shown: a category of the measure has no item the role
-    /// may read.
-    none: bool,
 }
 
 impl Rows {
     fn new(r: &Restricted, m: MeasureId) -> Option<Rows> {
         let cats = r.model.measures.get(&m)?.categories.clone();
-        let (mut dims, mut strides, mut none) = (Vec::new(), Vec::new(), false);
+        let (mut dims, mut strides) = (Vec::new(), Vec::new());
         let mut total = 1u64;
         for c in &cats {
             let mut items: Vec<_> = (r.model.items.values())
@@ -425,7 +419,6 @@ impl Rows {
                 .collect();
             // The unnamed items first: one of them decides for all.
             items.sort_by_key(|(named, i)| (*named, i.id));
-            none = none || !items.iter().any(|(_, i)| r.session.item_visible(i.id));
             let mut map = HashMap::default();
             let mut named = 0u32;
             for (is_named, i) in items {
@@ -449,7 +442,6 @@ impl Rows {
             dims,
             strides,
             decided,
-            none,
         })
     }
 
@@ -481,89 +473,9 @@ impl Rows {
         }
         shown
     }
-
-    /// Whether no row of the table can be shown: `ViewModel` or
-    /// `ReadMeasure` denied, a category with no item the role may read, or
-    /// every combination of decision classes (at most [`PROVE`]) hidden.
-    /// False when it cannot tell.
-    fn none_shown(&self, session: &Session) -> bool {
-        if self.none
-            || !session.allowed(Action::ViewModel, &Resource::Model)
-            || !session.measure_visible(self.measure)
-        {
-            return true;
-        }
-        self.every_combination(|at| !session.cell_visible(self.measure, at)) == Some(true)
-    }
-
-    /// Whether every row that names the model's items is shown: the measure
-    /// and each item readable, and every combination of decision classes
-    /// shown.  False when it cannot tell (past [`PROVE`] combinations).
-    fn all_shown(&self, r: &Restricted) -> bool {
-        let s = &r.session;
-        let items = |c: &CategoryId| {
-            let c = *c;
-            r.model.items.values().filter(move |i| i.category == c)
-        };
-        s.allowed(Action::ViewModel, &Resource::Model)
-            && s.measure_visible(self.measure)
-            && (self.cats.iter()).all(|c| items(c).all(|i| s.item_visible(i.id)))
-            && self.every_combination(|at| s.cell_visible(self.measure, at)) == Some(true)
-    }
-
-    /// Whether `f` holds for one cell of each combination of decision
-    /// classes; `None` past [`PROVE`] of them.
-    fn every_combination(&self, f: impl Fn(&Coordinate) -> bool) -> Option<bool> {
-        let reps = self.representatives()?;
-        let mut at = vec![0usize; reps.len()];
-        loop {
-            let dims = (self.cats.iter().zip(&reps).zip(&at))
-                .map(|((c, r), k)| (*c, r[*k]))
-                .collect();
-            if !f(&Coordinate { dims }) {
-                return Some(false);
-            }
-            // The next combination (odometer order); done after the last.
-            let mut k = 0;
-            loop {
-                if k == at.len() {
-                    return Some(true);
-                }
-                at[k] += 1;
-                if at[k] < reps[k].len() {
-                    break;
-                }
-                at[k] = 0;
-                k += 1;
-            }
-        }
-    }
-
-    /// One item of each decision class, per dimension; `None` past
-    /// [`PROVE`] combinations. A category with no item at all has none,
-    /// and no row (see `none`).
-    fn representatives(&self) -> Option<Vec<Vec<ItemId>>> {
-        let mut total = 1u64;
-        let mut out = Vec::with_capacity(self.dims.len());
-        for map in &self.dims {
-            let mut by: BTreeMap<u32, ItemId> = BTreeMap::new();
-            for (class, i) in map.values() {
-                let e = by.entry(*class).or_insert(*i);
-                *e = (*e).min(*i);
-            }
-            total = total.saturating_mul(by.len() as u64);
-            out.push(by.into_values().collect());
-        }
-        (total <= PROVE).then_some(out)
-    }
 }
 
 impl Restricted {
-    /// [`Rows::all_shown`] of measure `m`, kept per session.
-    fn all_shown(&self, m: MeasureId, rows: &Rows) -> bool {
-        *(self.all.borrow_mut().entry(m)).or_insert_with(|| rows.all_shown(self))
-    }
-
     /// The row check of measure `m`'s result table; `None` when the model
     /// has no such measure.
     fn rows(&self, m: MeasureId) -> Option<Rc<Rows>> {
@@ -599,10 +511,10 @@ impl Restricted {
         measures.chain(items).collect()
     }
 
-    /// The model as this role may name it: every category, the items and
-    /// measures it may read, every LAMBDA. A name it may not read parses
-    /// as one the model lacks.
-    fn visible(&self) -> Model {
+    /// The model as this role may name it: every category and LAMBDA, the
+    /// items it may read, and the measures `shown` says. Any other name
+    /// parses as one the model lacks.
+    fn visible(&self, shown: impl Fn(MeasureId) -> bool) -> Model {
         let mut v = Model::new();
         for c in self.model.categories.values() {
             v.add_category(c.id, c.name.0.clone());
@@ -616,7 +528,7 @@ impl Restricted {
             v.add_item(i.id, i.category, i.name.0.clone());
         }
         for m in self.model.measures.values() {
-            if self.session.measure_visible(m.id) {
+            if shown(m.id) {
                 v.add_measure(m.clone());
             }
         }
@@ -920,7 +832,6 @@ fn build(mid: i64, key: &Key, text: &str, groups: &str) -> Res<Access> {
         model,
         names,
         rows: RefCell::default(),
-        all: RefCell::default(),
         items: exact.then_some(((key.0).2, (key.0).3)),
     })))
 }
@@ -1041,10 +952,6 @@ fn cell_visible(model: i64, measure: i64, dims: pgrx::Array<&str>) -> Res<bool> 
     })
 }
 
-/// The most combinations of decision classes [`cell_rule`] asks the
-/// session about to prove that no row of a table can be shown.
-const PROVE: u64 = 1024;
-
 /// The result tables' qual, once per statement (an InitPlan): 0 when every
 /// row is shown, 1 when none is, 3 when [`row_visible`] decides each row.
 /// Each answer is exactly what [`cell_visible`] would say of every row of
@@ -1057,9 +964,9 @@ const PROVE: u64 = 1024;
 ///   rewrite of every table, since the last such rewrite ([`clear_stale`]);
 ///   and this session was built from that very catalog. Else a row whose
 ///   name the model lacks, which `cell_visible` hides, would be shown.
-/// - 1: policies that cannot be used; `ViewModel` or `ReadMeasure`
-///   denied; a category of the measure with no item the role may read; or
-///   every combination of the items' decision classes denied.
+/// - 1: policies that cannot be used, or ones that let the role read no cell
+///   of the measure, the rule by which its formulas may not read it either
+///   ([`Session::readable`]).
 ///
 /// Never 2, which told a policy made before 0.15.1 to compare the rows with
 /// [`cell_name`]'s names.
@@ -1070,11 +977,10 @@ fn cell_rule(model: i64, measure: i64) -> Res<i32> {
         Access::Closed(_) => 1,
         Access::Policy(r) => {
             let m = MeasureId(super::id32(measure)?);
-            match r.rows(m) {
-                None => 1,
-                Some(rows) if rows.none_shown(&r.session) => 1,
-                Some(rows) if r.all_shown(m, &rows) && clean(model, r.items)? => 0,
-                Some(_) => 3,
+            match r.session.readable(m) {
+                Readable::None => 1,
+                Readable::All if clean(model, r.items)? => 0,
+                _ => 3,
             }
         }
     })
@@ -2116,7 +2022,10 @@ fn set_cells(model: &str, edits: JsonB) -> Res<i64> {
     };
     let full = structure(mid)?;
     // A restricted role names only what it may read.
-    let named = r.as_ref().map_or_else(|| full.clone(), |r| r.visible());
+    let named = r.as_ref().map_or_else(
+        || full.clone(),
+        |r| r.visible(|m| r.session.measure_visible(m)),
+    );
     let parsed = pm::parse_edits(&named, &text)
         .map_err(|e| e.to_string().replacen("what_if edit", "edit", 1))?;
     if let Some(r) = &r {
@@ -2334,10 +2243,10 @@ fn names(msg: &str, name: &str) -> bool {
 /// For `define` by a role that may not act as model `model`'s owner: when
 /// the model has policies and they allow `DefineMeasure` on the model (a
 /// new measure or LAMBDA) or on the measure (a redefinition), and the
-/// definition reads only measures the role may read, the [`Gate`] (the
-/// definition then runs as the owner). `None` for everyone `define`
+/// definition reads only measures the role may read a cell of, the [`Gate`]
+/// (the definition then runs as the owner). `None` for everyone `define`
 /// already serves (the owner; anyone, for a model without policies, whom
-/// its own check then refuses). An error, logged, for a refusal; a hidden
+/// its own check then refuses). An error, logged, for a refusal; any other
 /// measure answers as one that does not exist.
 pub(crate) fn define_gate(model: &str, definition: &str, replace: bool) -> Res<Option<Gate>> {
     let Some(Found {
@@ -2384,25 +2293,30 @@ pub(crate) fn define_gate(model: &str, definition: &str, replace: bool) -> Res<O
             return Err(refused(target));
         }
     }
-    // A formula is parsed as the role sees the model, so it cannot read a
-    // hidden measure: one answers as a measure the model lacks. A LAMBDA's
-    // body reads only its parameters.
+    // The definition is parsed with the names the role's formulas may use, so
+    // a hidden measure, or one it may read no cell of, answers as one the
+    // model lacks.
     let rhs = rhs.trim_start();
     let lambda = rhs
         .get(..6)
         .is_some_and(|h| h.eq_ignore_ascii_case("lambda"))
         && rhs[6..].trim_start().starts_with('(');
-    if !lambda {
-        let visible = r.visible();
-        let probe = visible.with_provisional(MeasureId(u32::MAX), target);
-        parser::parse_definition(&probe, definition).map_err(|e| format!("definition: {e}"))?;
-    }
+    let parse = |m: &Model| match lambda || named.is_some() {
+        true => parser::parse_definition(m, definition),
+        // A new measure may read itself (a PREV recurrence).
+        false => {
+            let m = m.with_provisional(MeasureId(u32::MAX), target);
+            parser::parse_definition(&m, definition)
+        }
+    };
+    let visible = r.visible(|m| r.session.formula_may_read(m));
+    parse(&visible).map_err(|e| format!("definition: {e}"))?;
     // Redefining a LAMBDA changes every measure that calls it: each must
-    // be one the role may redefine.
+    // be one the role may redefine, with the formula it has.
     if let Some((id, _)) = r.model.lambda_by_name(target).filter(|_| replace) {
         let (_, users) = r.model.lambda_users(id);
         if users.iter().any(|m| {
-            !r.session.formula_visible(*m)
+            !r.session.formula_writable(*m)
                 || !r
                     .session
                     .allowed(Action::DefineMeasure, &Resource::Measure(*m))

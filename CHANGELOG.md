@@ -835,16 +835,24 @@ improv-server on a network.
   application that let its users name the table gave them write access.  A
   source is now one table or one query, and anything else is refused before
   it runs.
-- **A formula can no longer read a measure its author may not see, on
-  improv-server.** Under access policies a user who could define measures
-  could write `Copy = Salary` and read a hidden Salary through the copy. A
-  hidden name in a formula, a LAMBDA or a redefinition is now unknown, as in
-  pg_improv. Hints ("did you mean …?"), the reason a measure cannot be
-  deleted, and cycle errors no longer name hidden measures either. **If a
-  model served by improv-server has policies, look for measures defined since
-  that read a hidden one**: they stay readable until they are deleted or
-  forbidden (`improv policy lint MODEL --user U` lists, for a user, each
-  readable measure that reads a hidden one).
+- **A formula can no longer read a measure its author may not read, on
+  improv-server and in pg_improv.** Under access policies a user who could
+  define measures could write `Copy = Salary` and read a hidden Salary through
+  the copy: on improv-server whatever hid it, in pg_improv when the policy
+  forbade only `ReadCell` on all of Salary. A measure of which the author may
+  read no cell is now unknown in their formulas, LAMBDAs and redefinitions.
+  On improv-server, hints ("did you mean …?"), the reason a measure cannot be
+  deleted, and cycle errors no longer name hidden measures either.
+  **A policy that hides only some cells of a measure still does not keep them
+  from a user who may define measures,** because a formula is computed from
+  all its cells. `improv policy lint`, which said that such a user could infer
+  nothing hidden, now lists those measures: forbid `ReadMeasure` on them, or
+  do not permit `DefineMeasure` (see
+  [Formulas and hidden cells](docs/src/policies.md#formulas-and-hidden-cells)).
+  **If your model has policies, look for measures already defined over a
+  hidden one**: they stay readable until they are deleted or forbidden
+  (`improv policy lint MODEL --user U` lists, for a user, each readable
+  measure that reads a hidden one).
 - **Redefining a LAMBDA needs the right to redefine every measure that calls
   it, on improv-server** (403 otherwise), as in pg_improv. A policy that kept
   a user from redefining a measure did not hold when the measure called a

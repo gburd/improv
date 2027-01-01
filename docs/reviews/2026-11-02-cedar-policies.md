@@ -369,7 +369,8 @@ remote and filtered and never holds the full input set. What that implementation
   items is the hidden value. With several hidden items, their sum. `improv
   policy lint --user U` reports, for a principal, each readable derived
   measure that reads a hidden measure or aggregates over a category with
-  hidden items.
+  hidden items; and for one who may define measures, each measure with
+  hidden cells, which a formula over it can show.
 - Not offered: totals over visible items only (each user would see
   different numbers, and the engine would run per user), and small-cell
   suppression. Both are possible later as a per-measure option.
@@ -725,9 +726,11 @@ Each stage lands green on its own (fmt, clippy, tests, docs, CHANGELOG).
   granted act through Cedar, as everyone else's calls do.
 - **Changes through Cedar.** `define` and `drop_measure` check
   `DefineMeasure` (on the model for a new measure or a LAMBDA, on the
-  measure to redefine or drop it), parse the formula against what the
-  role may read, and refuse a LAMBDA redefinition unless the role may
-  redefine every measure that calls it; then they run as the owner.
+  measure to redefine or drop it), parse the formula against the items
+  the role may read and the measures of which it may read some cell
+  (since 0.15.1; before, every measure it may see), and refuse a LAMBDA
+  redefinition unless the role may redefine every measure that calls it;
+  then they run as the owner.
   `set_cells` (new) edits input cells that pass `EditCell`. Structure
   changes (`bind_*`) and `recalc`, `what_if` stay the owner's.
 - **Audit.** `improv.policy_audit` rows for every `set_policies` and

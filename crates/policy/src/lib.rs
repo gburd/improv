@@ -29,7 +29,7 @@ pub mod templates;
 
 pub use cache::{SessionKey, Sessions};
 pub use doc::{Diagnostic, Groups, Invalid, Policies, MAX_GROUPS, MAX_POLICIES, MAX_TEXT};
-pub use session::{Check, Decision, Reveals, Session};
+pub use session::{Check, Decision, Readable, Reveals, Session};
 
 use improv_core_model::{CategoryId, Coordinate, ItemId, MeasureId, ViewId};
 

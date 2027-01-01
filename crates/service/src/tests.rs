@@ -743,6 +743,9 @@ fn a_request_asks_the_policy_for_one_session_not_one_per_cell() {
         fn names(&self, _: &Resource) -> bool {
             false
         }
+        fn formula_may_read(&self, _: MeasureId) -> bool {
+            true
+        }
     }
     let path = temp_path("m.db");
     improv_store::Store::open(&path)
@@ -2199,14 +2202,25 @@ fn layoff_model() -> Model {
     m
 }
 
-/// A formula cannot read a measure its author may not see: the name is
-/// unknown, in the words a name no measure has gets, by `Name = formula`,
-/// by PUT, in English and in a LAMBDA.
+/// A formula cannot read a measure its author may not see, or may read no
+/// cell of: the name is unknown, in the words a name no measure has gets, by
+/// `Name = formula`, by PUT, in English, and in or through a LAMBDA.
 #[test]
 fn a_formula_cannot_read_a_hidden_measure() {
+    let hidden = hidden_from_ann(100);
+    formulas_cannot_read_salary(&hidden);
+    formulas_cannot_read_salary(&hidden.replace(
+        "action, resource in",
+        r#"action == Improv::Action::"ReadCell", resource in"#,
+    ));
+}
+
+fn formulas_cannot_read_salary(policies: &str) {
     let mut m = revenue_model();
     m.measures.get_mut(&MeasureId(100)).unwrap().name = Name("Salary".into());
-    let mut a = cedar_over(&m, &hidden_from_ann(100));
+    let mut a = cedar_over(&m, policies);
+    a.serve(&root(), "r", define("Same = LAMBDA(x, x)"))
+        .unwrap();
     a.serve(&root(), "r", define("Twice = Quantity * 2"))
         .unwrap();
     let put = |f: &str| {
@@ -2222,6 +2236,8 @@ fn a_formula_cannot_read_a_hidden_measure() {
         &(|n: &str| define(&format!("Leak = {n}"))) as &dyn Fn(&str) -> Request,
         &|n| define(&format!("Leak = {n} times Quantity")),
         &|n| define(&format!("Leak = LAMBDA(x, x * {n})")),
+        &|n| define(&format!("Leak = Same({n})")),
+        &|n| define(&format!("Twice = {n}")),
         &|n| put(n),
     ] {
         let hidden = a.serve(&ann(), "s", req("Salary")).unwrap_err();
@@ -2319,6 +2335,38 @@ forbid (principal == Improv::User::"ann", action == Improv::Action::"DefineMeasu
     // One nothing of hers is kept from calls.
     a.serve(&ann(), "s", define("Other = LAMBDA(x, x + 2)"))
         .unwrap();
+    // Once a formula calls it with a measure she may read no cell of, hers
+    // would show them: LAMBDA(x, x).
+    a.serve(&root(), "r", define("Fee = Other(Price)")).unwrap();
+    let cells = r#"forbid (principal == Improv::User::"ann", action == Improv::Action::"ReadCell", resource in Improv::Measure::"100");"#;
+    set_policies(&path, Some(&format!("{text}{cells}")), "");
+    let r = a
+        .serve(&ann(), "s", define("Other = LAMBDA(x, x)"))
+        .unwrap_err();
+    assert_eq!(said(r), (403, "not allowed".into()));
+}
+
+/// Who may read only some of a measure's cells may still write formulas that
+/// read it, which are computed from all of them (policies.md says so).
+#[test]
+fn a_formula_may_read_a_measure_with_some_cells_hidden() {
+    let one_cell = hidden_from_ann(100).replace(
+        r#"resource in Improv::Measure::"100");"#,
+        r#"resource in Improv::Measure::"100") when { resource in Improv::Item::"21" };"#,
+    );
+    let one_cell = one_cell.replace(
+        "action, resource in",
+        r#"action == Improv::Action::"ReadCell", resource in"#,
+    );
+    let mut a = cedar_over(&revenue_model(), &one_cell);
+    let id = a.serve(&ann(), "s", define("Copy = Price")).unwrap();
+    let Response::Done(d) = id else { panic!() };
+    let all = WindowReq::default();
+    assert_eq!(a.window(&ann(), 100, &all).unwrap().cells.len(), 1);
+    assert_eq!(
+        a.window(&ann(), d.id.unwrap(), &all).unwrap().cells.len(),
+        2
+    );
 }
 
 /// A structural undo that would take back what another session built since

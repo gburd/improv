@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use improv_core_model::Model;
+use improv_core_model::{MeasureId, Model};
 use improv_policy::{Channel, Policies, Session, SessionKey, Sessions};
 use improv_store::Store;
 
@@ -37,6 +37,10 @@ impl Access for Session {
     fn names(&self, what: &Resource) -> bool {
         Session::names(self, what)
     }
+
+    fn formula_may_read(&self, m: MeasureId) -> bool {
+        Session::formula_may_read(self, m)
+    }
 }
 
 /// Fails closed: everything is denied. A session made while the stored
@@ -51,6 +55,9 @@ impl Access for Closed {
         true
     }
     fn names(&self, _: &Resource) -> bool {
+        false
+    }
+    fn formula_may_read(&self, _: MeasureId) -> bool {
         false
     }
 }

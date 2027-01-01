@@ -1017,7 +1017,7 @@ the filtered functions below refuse everyone but the owner's side.
 | `improv.categories`, `items`, `measures`, `cells` | What it may read; a hidden measure or item is absent, and asking for one answers exactly as for one that does not exist. |
 | The catalog (`improv.measure`, `binding`, `view`, `lambda`, `category`, `sync_state`; `item` and `cell` as before) | Nothing: the model is read through the functions. |
 | `improv.set_cells` | Edits input cells `EditCell` allows (each must be readable too), as the owner. A Postgres error in this or the next row (a constraint, a trigger) reaches the role as its kind and SQLSTATE alone, since its text can quote the whole row; the server log has the rest. What the owner's triggers and functions raise meanwhile (NOTICE, WARNING, INFO) goes to the server log alone. |
-| `improv.define`, `drop_measure` | Defines, redefines or drops measures and LAMBDAs `DefineMeasure` allows, as the owner. A definition is parsed against what the role may read, so it cannot read a hidden measure; redefining a LAMBDA needs `DefineMeasure` on every measure that calls it. |
+| `improv.define`, `drop_measure` | Defines, redefines or drops measures and LAMBDAs `DefineMeasure` allows, as the owner. A definition is parsed with the items the role may read and the measures of which it may read some cell, so any other measure is unknown to it. It is computed from every cell of what it reads, the hidden ones too; redefining a LAMBDA needs `DefineMeasure` on every measure that calls it. |
 | `bind_*`, `recalc`, `set_sync_mode`, `what_if`, `drop_model` | Refused, as in 0.12: the owner's. |
 
 Derived values are computed over all the data, as the owner sees it, then

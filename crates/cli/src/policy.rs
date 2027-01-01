@@ -357,6 +357,10 @@ fn lint(db: &str, user: &str, roles: Vec<String>) -> Result<(), String> {
                 "{what} reads {}, hidden from {user}",
                 describe(&model, &Resource::Measure(h))
             ),
+            Reveals::Cells => println!(
+                "{what} has cells hidden from {user}, who may define measures: \
+                 a formula that reads it can show them"
+            ),
             Reveals::Items(c, items) => {
                 let names: Vec<String> = (items.iter())
                     .map(|i| {
