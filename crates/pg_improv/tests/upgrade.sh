@@ -16,8 +16,9 @@
 # (none set; one set filters the results), that the worker still follows
 # writes and the trigger, commit and manual models still recompute, that
 # define() still works, that pg_dump now keeps the model, and that the model
-# then moves to commit sync (0.10.0) and recomputes at COMMIT; and that
-# the updated catalog is a fresh one's. From before
+# then moves to commit sync (0.10.0) and recomputes at COMMIT; that the
+# updated catalog is a fresh one's; and that the old release's dump, restored
+# with pg_restore -j 2, 4 and 8, keeps every model. From before
 # 0.11.0: the per-model slot and publication give way to the shared
 # improv_db, and the model stays in sync through the switch.
 # Postgres runs from a private copy of PG_CONFIG's install, so the system's
@@ -125,6 +126,13 @@ model() { # name, relation
 as() { "$PG_BIN/psql" -h "$W" -p "$P" -U "$1" -d "$DB" -qAtX -v ON_ERROR_STOP=1 -c "$2"; }
 IDS="1, 2" # the one model p, and its measure Twice
 TOLD="SELECT string_agg(DISTINCT improv.cell_name($IDS, d, s), ',') FROM generate_series(0, 2) d, generate_series(0, 3) s"
+# The rows of each table of the catalog that every release since 0.9.0 dumps.
+COUNTS="SELECT string_agg(t || '=' || n, ' ' ORDER BY t) FROM (SELECT 'model' t, count(*) n FROM improv.model
+  UNION ALL SELECT 'category', count(*) FROM improv.category UNION ALL SELECT 'item', count(*) FROM improv.item
+  UNION ALL SELECT 'measure', count(*) FROM improv.measure UNION ALL SELECT 'binding', count(*) FROM improv.binding
+  UNION ALL SELECT 'category_binding', count(*) FROM improv.category_binding
+  UNION ALL SELECT 'model_version', count(*) FROM improv.model_version
+  UNION ALL SELECT 'sync_state', count(*) FROM improv.sync_state) x"
 # The catalog, object by object: an updated one must be a fresh one.
 SHAPE="SELECT format('trigger %s %s %s', tgenabled, tgrelid::regclass, pg_get_triggerdef(oid)) FROM pg_trigger
     WHERE NOT tgisinternal AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'improv'::regnamespace AND relname NOT LIKE 'sales%')
@@ -241,6 +249,15 @@ for from in "$@"; do
 		"$PG_BIN/pg_dump" -h "$W" -p "$P" -U improv -Fc p >"$W/p.dump"
 	fi
 
+	# The old release's dump, restored below where the new one is installed.
+	# (Before 0.9.0 pg_dump left the models out.)
+	old_dump=
+	if ! older "$fv" 0.9.0; then
+		old_dump=1
+		"$PG_BIN/pg_dump" -h "$W" -p "$P" -U improv -Fc t >"$W/t.dump"
+		counts=$(q "$COUNTS")
+	fi
+
 	# The new release over the old: SQL scripts side by side, the new .so.
 	"$PG_BIN/pg_ctl" -D "$W/data" -w stop -m fast >/dev/null
 	add "$W/new"
@@ -281,6 +298,21 @@ for from in "$@"; do
 	DB=fresh q "$SHAPE" >"$W/shape.fresh"
 	q "$SHAPE" >"$W/shape.updated"
 	diff "$W/shape.fresh" "$W/shape.updated" >"$W/shape.diff" || fail "an updated catalog is not a fresh one: $(head -20 "$W/shape.diff")"
+	# 0.15.2: the old release's dump restored with several jobs: CREATE
+	# EXTENSION in it names no version, so it makes the new one.
+	if [ -n "$old_dump" ]; then
+		for j in 2 4 8; do
+			"$PG_BIN/createdb" -h "$W" -p "$P" -U improv "par$j"
+			"$PG_BIN/pg_restore" -h "$W" -p "$P" -U improv -d "par$j" -j "$j" --exit-on-error "$W/t.dump" 2>"$W/par.err" || fail "pg_restore -j $j of $fv's dump: $(grep ERROR "$W/par.err")"
+			eq "$(DB=par$j q "$COUNTS")" "$counts" "pg_restore -j $j of $fv's dump: the catalog's rows"
+			for m in $(modes "$fv"); do eq "$(DB=par$j rev "$m")" 1100 "pg_restore -j $j of $fv's dump: the $m model's results"; done
+			DB=par$j q "UPDATE improv.sales2 SET qty = 250 WHERE quarter='Q1' AND product='Widget'"
+			DB=par$j q "SELECT improv.recalc('plan_manual')" >/dev/null
+			for m in $(modes "$fv"); do eq "$(DB=par$j rev "$m")" 2750 "pg_restore -j $j of $fv's dump: the $m model follows a write"; done
+			DB=par$j q "SELECT improv.recalc('plan')" >/dev/null # the worker serves t
+			eq "$(DB=par$j q "$REV")" 1100 "pg_restore -j $j of $fv's dump: the logical model recalcs"
+		done
+	fi
 	# 0.15.1: the policies the old release made, in place and restored from its
 	# dump: the same rows, no name, and a hidden name answers as a missing one.
 	if [ -n "$old_policies" ]; then

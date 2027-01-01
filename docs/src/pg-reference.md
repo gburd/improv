@@ -199,6 +199,7 @@ handler, or from its row-level security policies). Do not call them.
 | `on_change()` | trigger | Trigger mode's sync trigger: recomputes the changed inputs' dependents in the writer's transaction, as the model's owner. |
 | `plimprov_call_handler()` | language_handler | The `LANGUAGE improv` call handler. |
 | `plimprov_validator(oid)` | void | The `LANGUAGE improv` validator: checks the signature, and the body when `check_function_bodies` is on. |
+| `restore_rows()` | trigger | Statement trigger on the catalog's tables: while a `pg_dump` script loads them, by a role that may set `session_replication_role`, a model's rows may come before the model, as with `pg_restore -j`; and the sync worker waits until that session ends. |
 | `result_written()` | trigger | Statement trigger on a filtered result table: a write marks the model's result rows stale (`improv.stale`) until a recalc checks them. |
 | `row_visible(model bigint, measure bigint, VARIADIC dims "any")` | boolean | Row-level security on a result table, per row under `cell_rule` 3: `cell_visible`'s answer for the row's dimension values (text, in the measure's category order), from a decision table kept for the query. |
 | `unrestricted(model bigint)` | boolean | Row-level security on the catalog: whether the caller may read model `model`'s measures, bindings, views and lambdas. True without access policies (0.12's rule) and for the owner's side. |

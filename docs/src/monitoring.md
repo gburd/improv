@@ -161,6 +161,7 @@ The worker logs at `LOG` level into the server log. Every line starts with
 | `FATAL: terminating background worker "pg_improv sync" due to administrator command` | It received SIGTERM (shutdown, or `pg_terminate_backend`) and stopped at its next interrupt check, mid-poll if need be. It exits with status 1, so the postmaster starts it again 5 s later and it resumes from the slot position. | none |
 | `pg_improv sync worker stopping` | The postmaster died. | see why the server went down |
 | `pg_improv sync: listing models: <error>` | It could not read the catalog this poll. | check the error; it retries next poll |
+| `pg_improv sync: waiting for a session that restores a dump (improv.status names it) to end`, then `the restore has ended` | A `pg_restore`, or a dump run in `psql`, loaded models here. Nothing syncs until its sessions have ended. | none; if it stays, end that session |
 | `pg_improv sync: dropping improv_db: <error>` | No logical model is left, and dropping the slot failed. | drop it by hand if it stays |
 | `pg_improv sync: creating the slot improv_db: <error>` | Slot creation failed, usually `max_replication_slots` reached or `wal_level` not `logical`. No logical model is updated until it succeeds. | fix the setting and restart |
 | `pg_improv sync: creating the publication improv_db: <error>` | The publication was missing (dropped by hand) and recreating it failed. | run `SELECT improv.sync_publication()` and read its error |

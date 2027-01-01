@@ -642,6 +642,22 @@ pub(crate) fn pre_commit() {
             Ok(m) => m,
             Err(e) => error!("improv: commit-mode sync could not read its catalog: {e}"),
         };
+        // Only now: a restored binding is seen while the session that loaded
+        // it has its lock, which it took before the binding committed.
+        match restoring() {
+            Ok(false) => {}
+            Ok(true) => {
+                let names: Vec<&str> = models.iter().map(|(n, _)| n.as_str()).collect();
+                notice!(
+                    "improv: this session restores a dump, so its COMMIT did not recompute the \
+                     models in sync_mode commit ({}): their results come from the dump. A write \
+                     from another session, or improv.recalc, recomputes them",
+                    names.join(", ")
+                );
+                break;
+            }
+            Err(e) => error!("improv: commit-mode sync could not read its catalog: {e}"),
+        }
         for (name, measures) in models {
             // The catalog as the extension (the writer needs no privilege on
             // `improv`), the model as its owner; a writer who is not hears
@@ -684,6 +700,30 @@ pub(crate) fn pre_commit() {
     // SAFETY: pops the snapshot pushed above.
     unsafe { pg_sys::PopActiveSnapshot() };
     forget();
+}
+
+/// Whether this session is one of a `pg_restore` (by the settings
+/// `improv.restore_rows` goes by) while one loads the catalog here.  With
+/// several jobs a bound table's rows may commit beside a half loaded catalog:
+/// a recompute would fail and take the table's rows with it, or mint items
+/// under ids that the dump's own rows are about to use.  The dump carries the
+/// results.  Not psql: it runs a script in one session and in its order, where
+/// [`unkeyed_results`] is enough, and may go on to other writes after it.
+fn restoring() -> Res<bool> {
+    let setting = |name: &std::ffi::CStr| {
+        // SAFETY: a setting's current text, copied before anything changes it.
+        unsafe {
+            let v = pg_sys::GetConfigOption(name.as_ptr(), true, false);
+            (!v.is_null()).then(|| std::ffi::CStr::from_ptr(v).to_owned())
+        }
+    };
+    if setting(c"check_function_bodies").as_deref() != Some(c"off")
+        || setting(c"search_path").as_deref() != Some(c"")
+        || setting(c"application_name").as_deref() == Some(c"psql")
+    {
+        return Ok(false);
+    }
+    super::owner::as_catalog(super::worker::restoring)
 }
 
 /// Give SPI an active snapshot that sees this transaction's own writes (an

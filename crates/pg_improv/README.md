@@ -45,21 +45,19 @@ with a model in each sync mode, on each supported Postgres major.
 
 **Backups:** `pg_dump` keeps your models (the `improv.*` catalog is
 registered with `pg_extension_config_dump`) and their result tables, and
-`pg_restore` (with or without `--single-transaction`) or `psql -f` of a
-plain dump brings them back in every sync mode; `tests/txn.sh` restores a
-model of each mode both ways and checks each follows writes afterwards.
-**`pg_restore -j` in one step loses the models** (their items, measures and
-bindings; not your tables): the catalog's foreign keys exist before its data
-loads, and `pg_restore` does not know their order. Restore the `improv` rows
-with one job and the rest with many, or repair a restore that went wrong, as
-in the [backup runbook](../../docs/src/runbook-backup.md#restoring-with-several-jobs).
-Restore the roles first (`pg_dumpall --globals-only`): a model's owner is
-dumped by name, and its catalog row does not load without that role. A
-restored logical-mode model's worker creates a fresh
-replication slot and catches up with one recompute. While a restore loads
-the data, a commit-mode model's result tables have no primary key yet (it
-is added after the data), so its recompute at each COMMIT is skipped with a
-NOTICE; its results come from the dump, and the next write recomputes.
+`pg_restore` (with or without `--single-transaction`, and from 0.15.2 on with
+any number of jobs, `-j`) or `psql -f` of a plain dump brings them back in
+every sync mode; `tests/txn.sh` restores a model of each mode each way and
+checks each follows writes afterwards. Before 0.15.2, `pg_restore -j` with
+two or more jobs lost the models' items, measures and bindings: the
+[backup runbook](../../docs/src/runbook-backup.md#restoring-with-several-jobs)
+has the repair. Restore as a superuser, and restore the roles first
+(`pg_dumpall --globals-only`): a model's owner is dumped by name, and its
+catalog row does not load without that role. The sync worker waits until the
+restore's sessions have ended, then makes a fresh replication slot and
+catches each logical-mode model up with one recompute. A commit-mode model is
+not recomputed at the restore's own COMMITs; its results come from the dump,
+and the next write recomputes.
 Before 0.9.0 a dump restored every model empty.
 
 

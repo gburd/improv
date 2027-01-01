@@ -21,9 +21,11 @@
 #      --single-transaction) and by psql -f of a plain dump: both succeed
 #      (a commit-mode recompute is skipped while its result tables have no
 #      primary key yet) and every model follows writes afterwards
-#   4c. the same dump restored with several jobs, by the runbook's four
-#      commands, and a plain pg_restore -j repaired by its two: every
-#      catalog row is there once, and every model follows writes
+#   4c. the same dump restored by a plain pg_restore -j 2, 4 and 8, with and
+#      without --exit-on-error, also into the database the worker serves:
+#      no error, every catalog row is there once, and every model follows
+#      writes; the catalog's foreign keys hold for everyone else; and the
+#      runbook's repair of a database that 0.15.1 restored that way
 #   5. changing a model in use, beside its writers, in trigger, commit and
 #      logical mode: no statement of any session fails (no deadlock)
 # Usage: tests/txn.sh   (needs pg_improv installed into $PG_BIN's install)
@@ -61,7 +63,7 @@ outside=$(q "SELECT count(*) FROM pg_depend d JOIN pg_extension e ON e.oid = d.r
                 OR (d.classid = 'pg_class'::regclass AND (SELECT relnamespace FROM pg_class WHERE oid = d.objid) <> 'improv'::regnamespace)
                 OR (d.classid = 'pg_type'::regclass AND (SELECT typnamespace FROM pg_type WHERE oid = d.objid) <> 'improv'::regnamespace)")
 eq "$outside" 0 "extension objects outside schema improv"
-eq "$(q "SELECT count(*) FROM pg_proc WHERE pronamespace = 'improv'::regnamespace")" 37 "functions in improv"
+eq "$(q "SELECT count(*) FROM pg_proc WHERE pronamespace = 'improv'::regnamespace")" 38 "functions in improv"
 q "CREATE TABLE sales (quarter text, product text, price float8, qty float8, PRIMARY KEY (quarter, product))"
 q "INSERT INTO sales VALUES ('Q1','Widget',10,100), ('Q1','Gadget',20,30)"
 for s in "create_model('plan')" "bind_category('plan','Time','sales','quarter')" \
@@ -283,28 +285,142 @@ done
 echo "ok: a plain pg_restore and psql -f restore every sync mode; each follows writes"
 
 # ---- 4c. a parallel restore --------------------------------------------------
-# docs/src/runbook-backup.md, "Restoring with several jobs": the extension's
-# tables refer to each other, and pg_restore -j does not know the order.
-restore() { "$PG_BIN/pg_restore" -h "$D" -p "$P" -U improv -d "$1" "${@:2}" "$D/s.dump"; }
-"$PG_BIN/createdb" -h "$D" -p "$P" -U improv r3
-{ restore r3 --section=pre-data && restore r3 --section=data -n improv &&
-	restore r3 --section=data -N improv -j 4 && restore r3 --section=post-data -j 4; } 2>"$D/r3.err" ||
-	fail "the runbook's parallel restore: $(cat "$D/r3.err")"
-"$PG_BIN/createdb" -h "$D" -p "$P" -U improv r4
-restore r4 -j 4 2>"$D/r4.err" || true # loses catalog rows, more or fewer by timing
-echo "   pg_restore -j 4 alone: $(grep -c "violates foreign key" "$D/r4.err" || true) tables of the catalog lost"
-DB=r4 q "TRUNCATE improv.model, improv.policy_audit CASCADE"
-restore r4 -a -n improv 2>"$D/r4.err" || fail "the runbook's repair: $(cat "$D/r4.err")"
+# CREATE EXTENSION makes the catalog's foreign keys before any row, and
+# pg_restore -j does not know the order they need (improv.restore_rows).
+restore() { "$PG_BIN/pg_restore" -h "$D" -p "$P" -U improv -d "$1" "${@:2}" "$D/s.dump" 2>"$D/$1.err"; }
 CATALOG=$(DB=s q "SELECT string_agg(format('SELECT %L, count(*) FROM %s', c.oid::regclass, c.oid::regclass), ' UNION ALL ')
   FROM pg_extension e, unnest(e.extconfig) t(oid) JOIN pg_class c USING (oid) WHERE e.extname = 'pg_improv' AND c.relkind = 'r'")
-for db in r3 r4; do
-	eq "$(DB=$db q "$CATALOG ORDER BY 1")" "$(DB=s q "$CATALOG ORDER BY 1")" "$db: every catalog row, once"
-	for m in lg tg cm mn; do DB=$db q "UPDATE public.f_$m SET v = 3 WHERE k = 'a'"; done
-	for m in mn lg; do DB=$db q "SELECT improv.recalc('$m')" >/dev/null; done
-	for m in lg tg cm mn; do eq "$(DB=$db q "$W improv_$m.w")" "a=-2,b=-3" "$db: $m follows a write"; done
-	DB=$db q "SELECT improv.create_model('fresh')" >/dev/null # ids keep minting
+restored() { # database, how, whether the worker serves it
+	eq "$(DB=$1 q "$CATALOG ORDER BY 1")" "$(DB=s q "$CATALOG ORDER BY 1")" "$2: every catalog row, once"
+	for m in lg tg cm mn; do
+		eq "$(DB=$1 q "$W improv_$m.w")" "a=-4,b=-3" "$2: $m's restored results"
+		DB=$1 q "UPDATE public.f_$m SET v = 3 WHERE k = 'a'"
+	done
+	DB=$1 q "SELECT improv.recalc('mn')" >/dev/null
+	if [ -z "${3:-}" ]; then
+		DB=$1 q "SELECT improv.recalc('lg')" >/dev/null
+	else
+		for _ in $(seq 200); do [ "$(DB=$1 q "$W improv_lg.w")" = "a=-2,b=-3" ] && break; sleep 0.05; done
+	fi
+	for m in lg tg cm mn; do eq "$(DB=$1 q "$W improv_$m.w")" "a=-2,b=-3" "$2: $m follows a write"; done
+	DB=$1 q "SET client_min_messages = error; SELECT improv.create_model('fresh')" >/dev/null # ids keep minting
+}
+for round in 1 2 3; do
+	for j in 2 4 8; do
+		for how in "" --exit-on-error; do
+			"$PG_BIN/createdb" -h "$D" -p "$P" -U improv par
+			restore par -j $j $how || fail "pg_restore -j $j $how, round $round: $(grep ERROR "$D/par.err")"
+			restored par "pg_restore -j $j $how, round $round"
+			"$PG_BIN/dropdb" -h "$D" -p "$P" -U improv --force par
+		done
+	done
 done
-echo "ok: a parallel restore by the runbook's commands, and its repair of pg_restore -j, keep every model"
+serve() { # the worker's database, without the slot of the one before
+	start "shared_preload_libraries = 'pg_improv'
+		wal_level = logical
+		improv.database = '$1'
+		improv.poll_ms = 50"
+	for _ in $(seq 200); do
+		q "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE database <> '$1'" >/dev/null 2>&1 && break
+		sleep 0.05
+	done
+}
+for j in 1 2 4 8; do
+	"$PG_BIN/createdb" -h "$D" -p "$P" -U improv "served$j"
+	serve "served$j"
+	restore "served$j" -j $j || fail "pg_restore -j $j beside the worker: $(grep ERROR "$D/served$j.err")"
+	restored "served$j" "pg_restore -j $j beside the worker" served
+done
+echo "ok: pg_restore -j 2, 4 and 8 keep every model, in every sync mode, also beside the sync worker"
+
+# The order that loses the most, step by step: the bound tables commit while
+# the catalog has the bindings and not yet the items. Commit mode must neither
+# fail that COMMIT (the table would lose its rows) nor mint the items itself.
+"$PG_BIN/createdb" -h "$D" -p "$P" -U improv half
+restore half --section=pre-data || fail "pre-data: $(cat "$D/half.err")"
+FIRST="model category category_binding measure binding"
+# shellcheck disable=SC2046,SC2086
+{ "$PG_BIN/pg_restore" -a -n improv $(printf -- '-t %s ' $FIRST) -f - "$D/s.dump"; echo "SELECT pg_catalog.pg_sleep(3);"; } >"$D/half.sql"
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d half -qAtX -v ON_ERROR_STOP=1 -f "$D/half.sql" >/dev/null &
+sleep 1
+restore half -a -N improv -j 2 || fail "the tables beside a half loaded catalog: $(cat "$D/half.err")"
+eq "$(DB=half q "SELECT count(*) FROM improv.item")" 0 "no item is minted beside a restore"
+wait
+"$PG_BIN/pg_restore" -l "$D/s.dump" | grep -vE "TABLE DATA improv (${FIRST// /|}) " >"$D/rest.list"
+restore half -a -n improv -L "$D/rest.list" || fail "the rest of the catalog: $(cat "$D/half.err")"
+restore half --section=post-data || fail "post-data: $(cat "$D/half.err")"
+restored half "the tables before the catalog's items"
+echo "ok: a bound table restored before its model's items keeps its rows, and the model its items"
+
+# A session that loaded a dump and stays open holds the worker, and says so.
+{ sed -n '/^SET\|^SELECT pg_catalog.set_config/p' "$D/s.sql"; echo "INSERT INTO improv.view SELECT id, 1, 'v', '{}' FROM improv.model WHERE name = 'lg';"
+  echo "SELECT pg_catalog.pg_sleep(3);"; } >"$D/open.sql"
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d served8 -qAtX -v ON_ERROR_STOP=1 -f "$D/open.sql" >/dev/null &
+sleep 1
+eq "$(DB=served8 q "SELECT last_error LIKE 'the sync worker waits for session %' FROM improv.status('lg')")" t "status names the session that restores"
+wait
+eq "$(DB=served8 q "SELECT last_error IS NULL FROM improv.status('lg')")" t "and no longer once it ended"
+
+# What the keys keep, in a restored database.
+DB=served8 q "CREATE ROLE loader LOGIN BYPASSRLS; GRANT USAGE ON SCHEMA improv TO loader; GRANT INSERT ON improv.meta TO loader"
+# (Any role may take the lock a restore holds: only one that may load a dump
+# past the keys makes the worker wait.)
+"$PG_BIN/psql" -h "$D" -p "$P" -U loader -d served8 -qAtX -c "SELECT pg_advisory_lock_shared(hashtext('improv.restore'))" -c "SELECT pg_sleep(3)" >/dev/null &
+sleep 0.5
+DB=served8 q "UPDATE public.f_lg SET v = 7 WHERE k = 'a'"
+for _ in $(seq 40); do [ "$(DB=served8 q "$W improv_lg.w")" = "a=2,b=-3" ] && break; sleep 0.05; done
+eq "$(DB=served8 q "$W improv_lg.w")" "a=2,b=-3" "the worker beside an ordinary role that holds the lock"
+wait
+ORPHAN="INSERT INTO improv.meta VALUES (999, '{}')"
+SCRIPT="SET check_function_bodies = false; SELECT pg_catalog.set_config('search_path', '', false)"
+for who in "improv SELECT 1" "loader $SCRIPT"; do
+	err=$("$PG_BIN/psql" -h "$D" -p "$P" -U "${who%% *}" -d served8 -qAtX -v ON_ERROR_STOP=1 -c "${who#* }" -c "$ORPHAN" 2>&1) && fail "a row without its model, by $who"
+	case $err in *'violates foreign key constraint "meta_model_id_fkey"'*) ;; *) fail "a row without its model, by $who: $err" ;; esac
+done
+eq "$("$PG_BIN/psql" -h "$D" -p "$P" -U improv -d served8 -qAtX -v ON_ERROR_STOP=1 -c "$SCRIPT" \
+	-c "BEGIN; $ORPHAN; SHOW session_replication_role; ROLLBACK" | tail -1)" origin "the role is the session's own again after the statement"
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d served8 -qAtX -c "BEGIN; DELETE FROM improv.model WHERE name = 'fresh'; SELECT pg_sleep(1); COMMIT" >/dev/null &
+sleep 0.4
+err=$(DB=served8 q "INSERT INTO improv.view SELECT id, 1, 'v', '{}' FROM improv.model WHERE name = 'fresh'" 2>&1) && fail "a row for a model that is being deleted"
+case $err in *"violates foreign key"*) ;; *) fail "a row for a model that is being deleted: $err" ;; esac
+wait
+DB=served8 q "DELETE FROM improv.category c USING improv.model m WHERE m.id = c.model_id AND m.name = 'tg'"
+eq "$(DB=served8 q "SELECT count(*) FROM improv.category_binding b JOIN improv.model m ON m.id = b.model_id WHERE m.name = 'tg'")" 0 "a category's bindings go with it"
+# By the model's owner, with no right on any other table.
+mn=$(DB=served8 q "SELECT id FROM improv.model WHERE name = 'mn'")
+DB=served8 q "CREATE ROLE ann LOGIN; GRANT USAGE ON SCHEMA improv TO ann; GRANT SELECT, DELETE ON improv.model TO ann; UPDATE improv.model SET owner = 'ann' WHERE id = $mn"
+ROWS=$(DB=served8 q "SELECT string_agg(format('SELECT %L FROM %s WHERE model_id = $mn', a.attrelid::regclass, a.attrelid::regclass), ' UNION ')
+  FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'improv'::regnamespace AND c.relkind = 'r' AND a.attname = 'model_id'
+  AND c.relname <> 'policy_audit'")
+eq "$(DB=served8 q "SELECT count(*) > 7 FROM ($ROWS) x")" t "the model has rows in the other tables"
+"$PG_BIN/psql" -h "$D" -p "$P" -U ann -d served8 -qAtX -v ON_ERROR_STOP=1 -c "DELETE FROM improv.model WHERE name = 'mn'"
+eq "$(DB=served8 q "$ROWS")" "" "a deleted model's rows go with it"
+echo "ok: the catalog's keys hold outside a restore, and a deleted model takes its rows along"
+
+# The runbook's repair of what pg_restore -j made before 0.15.2, in the
+# database the worker serves.
+serve served4
+DB=served4 q "DELETE FROM improv.item; DELETE FROM improv.measure; DELETE FROM improv.binding; DELETE FROM improv.category_binding"
+DB=served4 q "SET client_min_messages = warning; TRUNCATE improv.model, improv.policy_audit CASCADE"
+eq "$(DB=served4 q "$ROWS")" "" "TRUNCATE ... CASCADE empties the catalog"
+restore served4 -a -n improv || fail "the runbook's repair: $(cat "$D/served4.err")"
+eq "$(DB=served4 q "$CATALOG ORDER BY 1")" "$(DB=s q "$CATALOG ORDER BY 1")" "the repair: every catalog row, once"
+for m in lg tg cm mn; do DB=served4 q "UPDATE public.f_$m SET v = 4 WHERE k = 'a'"; done
+DB=served4 q "SELECT improv.recalc('mn')" >/dev/null
+for _ in $(seq 200); do [ "$(DB=served4 q "$W improv_lg.w")" = "a=-1,b=-3" ] && break; sleep 0.05; done
+for m in lg tg cm mn; do eq "$(DB=served4 q "$W improv_$m.w")" "a=-1,b=-3" "the repair: $m follows a write"; done
+# A session that was open all along (it has cached which tables commit mode
+# follows) sees the bindings that were loaded meanwhile.
+DB=served4 q "CREATE TABLE public.other (x int); CREATE TABLE public.kept AS SELECT b.* FROM improv.binding b JOIN improv.model m ON m.id = b.model_id WHERE m.name = 'cm'"
+DB=served4 q "DELETE FROM improv.binding b USING public.kept k WHERE b.model_id = k.model_id"
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d served4 -qAtX -v ON_ERROR_STOP=1 -c "INSERT INTO public.other VALUES (1)" \
+	-c "SELECT pg_sleep(1.5)" -c "UPDATE public.f_cm SET v = 5 WHERE k = 'a'" >/dev/null &
+sleep 0.5
+"$PG_BIN/psql" -h "$D" -p "$P" -U improv -d served4 -qAtX -v ON_ERROR_STOP=1 -c "$SCRIPT" -c "INSERT INTO improv.binding SELECT * FROM public.kept" >/dev/null
+wait
+eq "$(DB=served4 q "$W improv_cm.w")" "a=0,b=-3" "the repair: a session open all along follows the restored bindings"
+echo "ok: the runbook's repair of an earlier pg_restore -j brings every model back"
+serve t
 
 # ---- 5. changing a model in use -----------------------------------------------
 # Three writers update a row each of one bound table while its models change.

@@ -418,7 +418,7 @@ echo "ok: clearing restores 0.12's behavior"
 U=alice q "SELECT improv.set_policies('m', \$\$$POL\$\$)" >/dev/null
 "$PG_BIN/pg_dump" -h "$D" -p "$P" -U postgres -Fc t >"$D/t.dump"
 "$PG_BIN/createdb" -h "$D" -p "$P" -U postgres r
-"$PG_BIN/pg_restore" -h "$D" -p "$P" -U postgres -d r "$D/t.dump" 2>"$D/restore.err" || fail "restore: $(cat "$D/restore.err")"
+"$PG_BIN/pg_restore" -h "$D" -p "$P" -U postgres -d r -j 4 "$D/t.dump" 2>"$D/restore.err" || fail "restore: $(cat "$D/restore.err")"
 eq "$(DB=r q "SELECT version FROM improv.policy")" "$(ver)" "the policies survive a dump and restore"
 eq "$(DB=r U=ann q "SELECT count(*) FROM improv_m.revenue")" 4 "and are enforced"
 eq "$(DB=r q "SELECT count(*) > 0 FROM improv.policy_audit")" t "the audit trail survives"

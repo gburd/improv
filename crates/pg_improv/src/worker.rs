@@ -501,7 +501,8 @@ fn status_row(model: &str) -> Res<StatusRow> {
     let open = super::policy::unrestricted(mid)?;
     let read = |c: &pgrx::spi::SpiClient<'_>| -> Res<_> {
         let t = c.select(
-            "SELECT m.sync_mode, s.slot, \
+            &format!(
+                "SELECT m.sync_mode, s.slot, \
                     (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() \
                           ELSE pg_current_wal_lsn() END - r.confirmed_flush_lsn)::int8, \
                     r.confirmed_flush_lsn::text, s.last_applied_at, s.rows_applied, \
@@ -521,6 +522,9 @@ fn status_row(model: &str) -> Res<StatusRow> {
                                current_database()::text THEN \
                       'no sync worker serves this database (improv.database = ' \
                       || coalesce($2, 'unset: pg_improv is not preloaded') || ')' END, \
+                    CASE WHEN m.sync_mode = 'logical' THEN (SELECT \
+                      'the sync worker waits for session ' || r.pid || ', which restored a dump \
+                       here, to end' FROM ({RESTORING}) r) END, \
                     CASE WHEN m.sync_mode = 'logical' AND NOT $3 AND NOT pg_is_in_recovery() \
                           AND pg_postmaster_start_time() < now() - interval '10 s' THEN \
                       'the sync worker is not running: if the server log says \"too many \
@@ -534,7 +538,8 @@ fn status_row(model: &str) -> Res<StatusRow> {
              LEFT JOIN improv.sync_state s ON s.model_id = m.id AND $4 \
              LEFT JOIN pg_replication_slots r ON r.slot_name = s.slot \
                AND r.database = current_database() \
-             WHERE m.id = $1",
+             WHERE m.id = $1"
+            ),
             None,
             &[
                 mid.into(),
@@ -759,7 +764,8 @@ const RETRY_MAX: Duration = Duration::from_secs(60);
 fn sweep() {
     release_slot();
     let listed = match listing() {
-        Ok(m) => m,
+        Ok(Some(m)) => m,
+        Ok(None) => return,
         Err(e) => return log!("pg_improv sync: listing models: {e}"),
     };
     let listed: &[Listed] = &listed;
@@ -1109,6 +1115,27 @@ fn drop_queued() {
 /// transaction holds shared before it reads a catalog table.
 const UPDATE_LOCK: &std::ffi::CStr = c"improv.update";
 
+/// The session that loads the catalog from a dump, if one does: it holds this
+/// advisory lock from before its first row commits until it ends
+/// (`improv.restore_rows`).  Any role can take an advisory lock, so one counts
+/// only when its holder is, or may become (`pg_restore --role`), a role that
+/// loads the catalog past its keys.
+const RESTORING: &str = "SELECT l.pid FROM pg_locks l \
+     JOIN pg_database d ON d.oid = l.database AND d.datname = current_database() \
+     JOIN pg_stat_activity a ON a.pid = l.pid \
+     WHERE l.locktype = 'advisory' AND l.objid = hashtext('improv.restore')::oid \
+       AND l.objsubid = 1 AND l.mode = 'ShareLock' AND l.granted \
+       AND EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(a.usesysid, r.oid, 'MEMBER') \
+         AND has_parameter_privilege(r.oid, 'session_replication_role', 'SET')) LIMIT 1";
+
+/// Whether [`RESTORING`] finds a session.
+pub(crate) fn restoring() -> Res<bool> {
+    Spi::connect(|c| {
+        let t = c.select(&format!("SELECT EXISTS ({RESTORING})"), None, &[])?;
+        Ok(t.first().get::<bool>(1)? == Some(true))
+    })
+}
+
 /// Wait out a running `ALTER EXTENSION pg_improv UPDATE` before this
 /// transaction touches the catalog. The update locks catalog tables one
 /// after another (an `ALTER POLICY` is an ACCESS EXCLUSIVE lock), and a
@@ -1159,21 +1186,52 @@ fn installed() -> bool {
 /// every xid below `next` (read before it) completed saw all of them, so
 /// it holds while `next` is still the next xid. A transaction left open
 /// across the listing fails that test: nothing is kept.
-fn listing() -> Result<Rc<[Listed]>, String> {
+///
+/// `None` while a session restores a dump here.
+fn listing() -> Result<Option<Rc<[Listed]>>, String> {
     // SAFETY: reads shared memory under its lock, on the worker's thread.
     let next = unsafe { pg_sys::ReadNextFullTransactionId() }.value;
     if let Some(kept) = LISTED
         .with(|l| l.borrow().clone())
         .filter(|(at, _)| *at == next)
     {
-        return Ok(kept.1);
+        return Ok(Some(kept.1));
     }
-    let (listed, settled) = in_txn(list_models)?;
+    let (listed, settled, free) = in_txn(|| {
+        let (listed, settled) = list_models()?;
+        // While a dump loads, the publication, bound tables and results are
+        // still to come, and the restore fails on what the worker made or
+        // wrote first.  Asked after the listing: the session that loaded a
+        // listed model's sync state still has the lock, or has ended.
+        // The try alone answers almost every poll, without reading pg_locks.
+        let free = Spi::connect(|c| -> Res<bool> {
+            let t = c.select(
+                "SELECT pg_try_advisory_xact_lock(hashtext('improv.restore'))",
+                None,
+                &[],
+            )?;
+            Ok(t.first().get::<bool>(1)? == Some(true))
+        })? || !restoring()?;
+        Ok((listed, settled, free))
+    })?;
+    if WAITS.replace(!free) == free {
+        log!(
+            "pg_improv sync: {}",
+            if free {
+                "the restore has ended"
+            } else {
+                "waiting for a session that restores a dump (improv.status names it) to end"
+            }
+        );
+    }
+    if !free {
+        return Ok(None);
+    }
     debug1!("pg_improv sync: listed {} models", listed.len());
     let listed: Rc<[Listed]> = listed.into();
     let keep = settled == Some(next);
     LISTED.with(|l| *l.borrow_mut() = keep.then(|| (next, listed.clone())));
-    Ok(listed)
+    Ok(Some(listed))
 }
 
 /// A logical-mode model with sync state, as one poll sees it.
@@ -1490,6 +1548,8 @@ thread_local! {
     /// The last listing, while the next xid is still the one it holds for
     /// ([`listing`]).
     static LISTED: RefCell<Option<(u64, Rc<[Listed]>)>> = const { RefCell::new(None) };
+    /// The last listing found a restore running ([`RESTORING`]): logged once.
+    static WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A model kept loaded between polls, with its live engine.

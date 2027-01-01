@@ -55,8 +55,10 @@ Works for databases with models in any sync mode.
    ```
 
    Use `--single-transaction` on every version. It is the safe procedure in
-   any case, since a failed restore leaves nothing half-done. On 0.10.0 and
-   on `main` it is also required when any model is in `commit` mode. A
+   any case, since a failed restore leaves nothing half-done. It does not
+   combine with `-j`: see [several jobs](#restoring-with-several-jobs). On
+   0.10.0 and on `main` it is also required when any model is in `commit`
+   mode. A
    restore without it (or `psql -f` of a plain-format dump) fails with
    `improv: model "<m>" (sync_mode commit) could not recompute before
    COMMIT, … there is no unique or exclusion constraint matching the ON
@@ -98,45 +100,65 @@ Works for databases with models in any sync mode.
 
 ### Restoring with several jobs
 
-**Do not run `pg_restore -j` in one step on a database with models.** The
-extension's tables refer to each other with foreign keys, which
-`CREATE EXTENSION` makes before any data loads, and `pg_restore` does not
-know their order. With two or more jobs it starts `improv.measure` before
-`improv.model` is in, prints `violates foreign key constraint
-"measure_model_id_fkey"`, goes on, and ends with `errors ignored on
-restore`. Your tables and the result tables are complete, but the models
-have lost their items, measures and bindings, and nothing syncs.
-
-Restore in four steps instead. Only the extension's own rows, which are
-few, load with one job:
+From pg_improv 0.15.2 on, `pg_restore -j` keeps every model, in every sync
+mode, with any number of jobs:
 
 ```sh
 createdb shop
-pg_restore -d shop --section=pre-data shop.dump
-pg_restore -d shop --section=data -n improv shop.dump
-pg_restore -d shop --section=data -N improv -j 8 shop.dump
-pg_restore -d shop --section=post-data -j 8 shop.dump
+pg_restore -j 8 --exit-on-error -d shop shop.dump
 ```
 
-**To repair** a database that a parallel restore has already damaged, empty
-the extension's tables and load them again with one job. Your tables and the
-results are not touched. Models created since the restore are lost, so do
-this first:
+What counts is the version installed on the target server. A dump names no
+version of the extension, so one made with an older pg_improv (0.9.0 or
+later) restores the same way where 0.15.2 is installed.
 
-```sh
-psql -d shop -c "TRUNCATE improv.model, improv.policy_audit CASCADE"
-pg_restore -d shop -a -n improv shop.dump
-```
+Restore as a superuser: `CREATE EXTENSION` in the dump needs one.
 
-**Verify** either one with the queries of step 5 above, and that no model
-came back empty:
+The sync worker leaves the database alone until the sessions that restore it
+have ended. If you load a plain dump with `\i` in `psql` and stay connected,
+logical models do not follow writes until you disconnect; their `last_error`
+in `improv.status` names your session.
+
+If a restore stops halfway, or prints an error for the table `model` (`role
+"ann" does not exist`, when a model's owner was not restored first), drop the
+database and start again, or empty the extension's tables and load them again
+as below. The foreign keys are not checked while a dump loads, so the rows of
+a model that failed to load are there without it. They do no harm to other
+models, but a second load of the same rows fails on them.
+
+#### A database restored with several jobs before 0.15.2
+
+Before 0.15.2, `pg_restore` with two or more jobs printed `violates foreign
+key constraint "measure_model_id_fkey"`, went on, and ended with `errors
+ignored on restore`. The tables and the results are complete, but models have
+lost their items, measures or bindings, and do not sync. This lists models
+without a measure:
 
 ```sql
 SELECT m.name FROM improv.model m
  WHERE NOT EXISTS (SELECT 1 FROM improv.measure s WHERE s.model_id = m.id);
 ```
 
-`tests/txn.sh` runs both procedures on every Postgres version CI covers.
+**To repair it**, install 0.15.2, restart Postgres and update the extension.
+Then empty the extension's tables and load them again from the dump. Your
+tables and the results are not touched. Models created since the restore are
+lost, so do this before you make new ones:
+
+```sh
+psql -d shop -c "ALTER EXTENSION pg_improv UPDATE"
+psql -d shop -c "TRUNCATE improv.model, improv.policy_audit CASCADE"
+pg_restore -d shop -a -n improv shop.dump
+```
+
+Then recompute, which also brings in what was written since the restore, and
+verify with the queries of step 5 above:
+
+```sql
+SELECT improv.recalc(name) FROM improv.model;
+```
+
+`tests/txn.sh` runs the restores and the repair on every Postgres version CI
+covers, and `tests/upgrade.sh` restores the dump of every earlier release.
 
 ## Base backups and point-in-time recovery
 

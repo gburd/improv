@@ -333,7 +333,8 @@ body and 0.24 µs for `bonus` above. See
 
 pg_improv supports Postgres 15–19. To upgrade, install the new release,
 restart Postgres, then run `ALTER EXTENSION pg_improv UPDATE`. `pg_dump`
-keeps the models and their results. A restored database's worker makes a
+keeps the models and their results, and `pg_restore` brings them back, with
+any number of jobs from 0.15.2 on. A restored database's worker makes a
 new replication slot and catches up with one recompute. Updating to 0.11.0
 moves logical-mode models from one slot each (`improv_<model>`) to the
 shared `improv_db`: the update drops the old publications, the worker
