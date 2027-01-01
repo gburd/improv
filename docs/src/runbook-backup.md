@@ -129,47 +129,80 @@ second load of the same rows fails.
 
 #### A database restored with several jobs before 0.15.2
 
-Before 0.15.2, `pg_restore` with two or more jobs printed `violates foreign
-key constraint "measure_model_id_fkey"`, went on, and ended with `errors
-ignored on restore`. The tables and the results are complete, but models have
-lost their items, measures or bindings, and do not sync. This lists models
-without a measure:
+Before 0.15.2, `pg_restore` with two or more jobs went on after errors that
+cost rows, and ended with `errors ignored on restore`. Two kinds of rows can be
+missing:
 
-```sql
-SELECT m.name FROM improv.model m
- WHERE NOT EXISTS (SELECT 1 FROM improv.measure s WHERE s.model_id = m.id);
+- **Rows of the models**: items, measures, bindings. The output has lines such
+  as `violates foreign key constraint "measure_model_id_fkey"`. These models do
+  not sync.
+- **All rows of a table of your own** that a model in `commit` mode binds. The
+  output has `could not commit database transaction`, followed by `improv: model
+  "plan" (sync_mode commit) could not recompute before COMMIT`. The runbook of
+  0.15.1 said that your tables are complete after such a restore. That was wrong.
+
+A restore in two parts, `--schema-only` and then `--data-only`, could also
+empty a table that a model in `trigger` mode binds, even with one job. Its output
+has `improv.on_change: improv model "plan" does not exist`.
+
+**Find out what is missing.** If you still have the output of the restore, look
+for those lines. If not, count the rows of every table in the source and in the
+restored database, and compare:
+
+```sh
+count() {
+  psql -X -At -d "$1" <<'SQL'
+SELECT format('SELECT %L, count(*) FROM %s', c.oid::regclass, c.oid::regclass)
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE c.relkind = 'r' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+ ORDER BY n.nspname, c.relname \gexec
+SQL
+}
+diff <(count "$SOURCE") <(count "$RESTORED")
 ```
 
-**To repair it**, install 0.15.2, restart Postgres and update the extension.
-Then empty the extension's tables and load them again from the dump. Your
-tables and the results are not touched. Models created since the restore are
-lost, so do this before you make new ones:
+Set the two variables to the databases' names or connection strings. Rows
+written since the dump differ too. A table of your own that is empty in the
+restored database and not in the source is one that was lost.
+
+**The safe repair is to restore again**, into a new database on a server with
+0.15.2 installed, by the command at the top of this section. On an older version
+use one job: `pg_restore --single-transaction --exit-on-error`. Copy over what
+was written to the damaged database since.
+
+**The short repair** loads only the extension's own tables again. It is right
+only if every table of your own has all its rows, so check that first: it does
+not bring them back. Install 0.15.2, restart Postgres, and run the commands
+below. Models created since the restore are lost, so do this before you make new
+ones:
 
 ```sh
 psql -d shop -c "ALTER EXTENSION pg_improv UPDATE"
 psql -d shop -c "TRUNCATE improv.model, improv.policy_audit CASCADE"
 pg_restore -d shop -a -n improv shop.dump
+psql -d shop -c "SELECT improv.recalc(name) FROM improv.model"
 ```
 
-Then recompute, which also brings in what was written since the restore, and
-verify with the queries of step 5 above:
+The `recalc` brings in what was written since the restore. Then verify with the
+queries of step 5 above.
 
-```sql
-SELECT improv.recalc(name) FROM improv.model;
-```
-
-**If you ran this repair on 0.15.1**, check that each logical model follows a
-write. The dump holds the model's position in the old server's WAL. When that
-is ahead of the new server's, the worker skipped every change, and
-`last_error` stayed empty. This makes it rebuild the models and follow again
-(a repair on 0.15.2 does not need it):
+**If you ran this repair on 0.15.1**, count the rows of your tables as above,
+and check that each logical model follows a write. The dump holds the model's
+position in the old server's WAL. When that is ahead of the new server's, the
+worker skipped every change, and `last_error` stayed empty. This makes it rebuild
+the models and follow again (a repair on 0.15.2 does not need it):
 
 ```sql
 UPDATE improv.sync_state SET confirmed_lsn = NULL, last_applied_at = NULL;
 ```
 
-`tests/txn.sh` runs the restores and the repair on every Postgres version CI
-covers, and `tests/upgrade.sh` restores the dump of every earlier release.
+**If you restored with the four steps of 0.15.1's runbook**, no rows of yours
+were lost, but a result without dimensions of a `commit` mode model can be there
+twice. The next write to one of the model's tables puts it right. The four
+steps are not needed from 0.15.2 on.
+
+`tests/txn.sh` runs the restores and the short repair on every Postgres version
+CI covers, and `tests/upgrade.sh` restores the dump of every earlier release.
 
 ## Base backups and point-in-time recovery
 

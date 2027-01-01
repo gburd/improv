@@ -11,7 +11,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 - **pg_improv: `pg_restore` with several jobs keeps every model.** With
   `-j 2` or more, models lost their items, measures and bindings, and nothing
   synced afterwards: the extension's foreign keys exist before its rows load,
-  and refused the rows that came before their model. Now any number of jobs
+  and refused the rows that came before their model. Such a restore could also
+  lose all rows of a table of your own that a commit-mode model binds, so check
+  your tables if you restored that way. Now any number of jobs
   restores every model in every sync mode, also from a dump that an older
   pg_improv made, as long as 0.15.2 is installed where you restore it. The
   sync worker waits until the restore has ended. Before, it could make the

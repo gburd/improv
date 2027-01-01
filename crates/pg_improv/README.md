@@ -49,9 +49,10 @@ registered with `pg_extension_config_dump`) and their result tables, and
 any number of jobs, `-j`) or `psql -f` of a plain dump brings them back in
 every sync mode; `tests/txn.sh` restores a model of each mode each way and
 checks each follows writes afterwards. Before 0.15.2, `pg_restore -j` with
-two or more jobs lost the models' items, measures and bindings: the
+two or more jobs lost the models' items, measures and bindings, and could
+empty a table that a commit-mode model binds: the
 [backup runbook](../../docs/src/runbook-backup.md#restoring-with-several-jobs)
-has the repair. Restore as a superuser, and restore the roles first
+says how to find out and what to do. Restore as a superuser, and restore the roles first
 (`pg_dumpall --globals-only`): a model's owner is dumped by name, and its
 catalog row does not load without that role. The sync worker waits until the
 restore's sessions have ended, then makes a fresh replication slot and
