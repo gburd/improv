@@ -1422,8 +1422,9 @@ impl Authority {
 
     /// Undo (or redo) `session`'s last step. A structure step restores the
     /// structure (refused when another change moved it since, when it would
-    /// drop cells set since, or when it no longer builds); a cell step writes
-    /// the cells back ([`Authority::put_back`]). A refused step is spent.
+    /// drop cells set since, when it brings back a formula `who` may no longer
+    /// write, or when it no longer builds); a cell step writes the cells back
+    /// ([`Authority::put_back`]). A refused step is spent.
     fn undo(&mut self, who: &Principal, session: &str, redo: bool) -> Answer<Done> {
         let done = if redo { "redone" } else { "undone" };
         // A session with no history gets none: it would push one out.
@@ -1462,6 +1463,9 @@ impl Authority {
                 if self.structure_version != after {
                     return too_late("the model's structure changed");
                 }
+                if g.access.restricted() && self.restores_hidden(who, &before, version) {
+                    return Err(Refusal::forbidden());
+                }
                 if self.drops_others(&before, &moved) {
                     return too_late("cells it would remove were set");
                 }
@@ -1489,6 +1493,27 @@ impl Authority {
             message,
             id: None,
         })
+    }
+
+    /// Whether going back to the structure `before`, at `version`, brings back
+    /// a formula that reads what `who`'s may not, by the policies as they are
+    /// now: one the model lacks or has otherwise, or one that calls a LAMBDA
+    /// of which that holds.
+    fn restores_hidden(&self, who: &Principal, before: &Model, version: u64) -> bool {
+        // Asked of `before`, which has the measures it brings back.
+        let access = self.policy.session(before, version, who);
+        let g = Gate {
+            access: &*access,
+            model: before,
+        };
+        let now = &self.model;
+        let formulas = (before.measures.iter())
+            .filter(|(id, x)| now.measures.get(id).map(|y| &y.kind) != Some(&x.kind))
+            .map(|(id, _)| *id);
+        let callers = (before.lambdas.iter())
+            .filter(|(id, l)| now.lambdas.get(id) != Some(l))
+            .flat_map(|(id, _)| before.lambda_users(*id).1);
+        formulas.chain(callers).any(|m| !g.formula_may_be(m))
     }
 
     /// Whether the structure `before` has no place for a cell that is not

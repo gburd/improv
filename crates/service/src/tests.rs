@@ -2376,6 +2376,83 @@ forbid (principal == Improv::User::"ann", action == Improv::Action::"DefineMeasu
     assert_eq!(said(r), (403, "not allowed".into()));
 }
 
+/// An undo or a redo brings back no formula its author may no longer write,
+/// whether the step added it, changed it, or changed a LAMBDA it calls; the
+/// step is refused, and nothing changes. Any other step goes through.
+#[test]
+fn undo_and_redo_bring_back_no_formula_over_a_hidden_measure() {
+    let build = r#"permit (principal == Improv::User::"root", action, resource);
+permit (principal == Improv::User::"ann", action, resource) unless { action == Improv::Action::"Admin" };"#;
+    let del = || Request::DeleteMeasure(103);
+    // What root defines; ann's steps; whether she then undoes or redoes;
+    // and whether that is refused once Price is hidden.
+    let recurrence = "Run = PREV(Run, Time, 1, 0) + Quantity";
+    let fold = "Sum = REDUCE(0, Quantity OVER Time, LAMBDA(acc, v, acc + v))";
+    let cases: Vec<(&[&str], Vec<Request>, Request, bool)> = vec![
+        (
+            &[],
+            vec![define("Leak = Price"), Request::Undo],
+            Request::Redo,
+            true,
+        ),
+        (
+            &[],
+            vec![define("Leak = Price"), del()],
+            Request::Undo,
+            true,
+        ),
+        (
+            &[],
+            vec![define("Leak = Price"), define("Leak = Quantity")],
+            Request::Undo,
+            true,
+        ),
+        (
+            &["L = LAMBDA(x, x * 0)", "Fee = L(Price)"],
+            vec![define("L = LAMBDA(x, x)"), Request::Undo],
+            Request::Redo,
+            true,
+        ),
+        // It takes the formula away, or never touched it.
+        (&[], vec![define("Leak = Price")], Request::Undo, false),
+        (
+            &["Root = Price"],
+            vec![define("Mine = Quantity")],
+            Request::Undo,
+            false,
+        ),
+        // A formula that reads itself, and one with values of its own.
+        (&[], vec![define(recurrence), del()], Request::Undo, false),
+        (&[], vec![define(fold), del()], Request::Undo, false),
+    ];
+    for action in ["ReadCell", "ReadMeasure"] {
+        let hide = format!(
+            r#"{build} forbid (principal == Improv::User::"ann", action == Improv::Action::"{action}", resource in Improv::Measure::"100");"#
+        );
+        for (i, (roots, steps, last, refused)) in cases.iter().enumerate() {
+            let path = stored(&revenue_model());
+            set_policies(&path, Some(build), "");
+            let mut a = cedar(&path);
+            for def in *roots {
+                a.serve(&root(), "r", define(def)).unwrap();
+            }
+            for step in steps {
+                a.serve(&ann(), "s", step.clone()).unwrap();
+            }
+            set_policies(&path, Some(&hide), "");
+            let before = a.model().clone();
+            let r = a.serve(&ann(), "s", last.clone());
+            let what = format!("{action}, case {i}: {r:?}");
+            assert_eq!(r.is_err(), *refused, "{what}");
+            if let Err(r) = r {
+                assert_eq!(said(r), (403, "not allowed".into()), "{what}");
+                assert_eq!(a.model().measures, before.measures, "{what}");
+                assert_eq!(a.model().lambdas, before.lambdas, "{what}");
+            }
+        }
+    }
+}
+
 /// Who may read only some of a measure's cells may still write formulas that
 /// read it, which are computed from all of them (policies.md says so).
 #[test]

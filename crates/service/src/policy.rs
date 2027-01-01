@@ -148,9 +148,14 @@ impl Gate<'_> {
         self.model.measures.contains_key(&m) && (self.open() || self.access.formula_may_read(m))
     }
 
+    /// A formula this principal writes may read all that `m`'s reads.
+    pub fn formula_may_be(&self, m: MeasureId) -> bool {
+        self.reads(m).iter().all(|r| self.formula_may_read(*r))
+    }
+
     /// This principal could write `m`'s formula as it stands.
     pub fn writes_formula(&self, m: MeasureId) -> bool {
-        self.sees_formula(m) && self.reads(m).iter().all(|r| self.formula_may_read(*r))
+        self.sees_formula(m) && self.formula_may_be(m)
     }
 
     /// The model as this principal's formulas may name it: every category and

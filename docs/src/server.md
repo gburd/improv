@@ -90,7 +90,9 @@ it. The answer's `message` says how many did (`undone, but for 1 cell
 changed since`, or `nothing undone: 1 cell changed since`). When another
 session or program has changed the structure since, or set a cell that a
 structural undo would remove, that undo is refused with 409 and changes
-nothing, since it would take their change back too. A redo follows the
+nothing, since it would take their change back too. Under access policies
+one that brings back a formula the caller may no longer write (see [Access
+policies](#access-policies)) is refused with 403. A redo follows the
 same rules, and a refused step is spent. For each caller (a token's name)
 the server keeps the 100 sessions used last, 100 steps in each, and
 500,000 cells in all; past that the oldest steps go. A restart forgets
@@ -172,6 +174,9 @@ allow.
   cell. Where a policy hides only some of a measure's cells, a formula
   still reads them all: see
   [Formulas and hidden cells](./policies.md#formulas-and-hidden-cells).
+  Undo and redo follow the policies as they are now: they bring back no
+  formula over such a measure, whoever wrote it. So a user who deletes one
+  cannot take that back.
   No refusal or hint names a hidden measure: one that breaks something
   hidden (a cycle through it, a delete it stands in the way of) says only
   that.

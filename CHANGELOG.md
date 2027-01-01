@@ -853,6 +853,8 @@ improv-server on a network.
   the copy: on improv-server whatever hid it, in pg_improv when the policy
   forbade only `ReadCell` on all of Salary. A measure of which the author may
   read no cell is now unknown in their formulas, LAMBDAs and redefinitions.
+  Undo and redo on improv-server no longer bring such a formula back after
+  the policies changed: the step is refused (403).
   On improv-server, hints ("did you mean …?"), the reason a measure cannot be
   deleted, and cycle errors no longer name hidden measures either.
   **A policy that hides only some cells of a measure still does not keep them
